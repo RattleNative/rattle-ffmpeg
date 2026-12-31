@@ -110,7 +110,7 @@ fn predictor(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usize,
     (median(a.0,b.0,c.0), median(a.1,b.1,c.1))
 }
 
-pub fn partition(dx: i64, dy: i64, src: &[u8], y: &mut [u8], u: &mut [u8],
+pub fn partition(dx: i64, dy: i64, src: &[u8], weights: &super::weight::Table, y: &mut [u8], u: &mut [u8],
              v: &mut [u8], width: usize, vectors: &mut [(i64,i64,u8)], x: usize,
              top: usize, bw: usize, bh: usize, skip: bool, tag: u8) -> Option<()> {
     let (px,py) = predictor(vectors, width/4, x, top, bw, bh, skip, tag);
@@ -123,10 +123,14 @@ pub fn partition(dx: i64, dy: i64, src: &[u8], y: &mut [u8], u: &mut [u8],
     predict(&src[..size], y, width, x, top, bw, bh, 4, mx, my);
     predict(&src[size..size+size/4], u, width/2, x, top, bw, bh, 2, mx, my);
     predict(&src[size+size/4..], v, width/2, x, top, bw, bh, 2, mx, my);
+    let index = (tag-2) as usize;
+    weights.apply(index, 0, y, width, x*4, top*4, bw*4, bh*4);
+    weights.apply(index, 1, u, width/2, x*2, top*2, bw*2, bh*2);
+    weights.apply(index, 2, v, width/2, x*2, top*2, bw*2, bh*2);
     Some(())
 }
 
-pub fn decode(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: &[usize],
+pub fn decode(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: &[usize], weights: &super::weight::Table,
               dst: &mut [u8], width: usize,
               mut run: usize, mut qp: i64, offset: i64, filter: bool, a: i64, b: i64) -> Option<()> {
     let active = order.len();
@@ -181,7 +185,7 @@ pub fn decode(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: 
                 let top = row*4+(k/2)*2+(part*bw/span)*bh;
                 let index = if groups == 4 { refs[k] } else { refs[part] };
                 let (dx,dy) = if skip { (0i64,0i64) } else { (bits.se()?,bits.se()?) };
-                partition(dx, dy, buffer.get(order[index])?, y, u, v, width, &mut vectors,
+                partition(dx, dy, buffer.get(order[index])?, weights, y, u, v, width, &mut vectors,
                           x, top, bw, bh, skip, 2+index as u8)?;
             }
         }

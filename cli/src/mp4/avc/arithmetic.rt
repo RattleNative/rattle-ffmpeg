@@ -82,7 +82,7 @@ fn pattern(dec: &mut Decoder, bits: &mut Bits, patterns: &[u8], at: usize,
 
 pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
               width: usize, mut qp: i64, offset: i64, quantizers: &mut Vec<u8>,
-              buffer: Option<&super::dpb::Buffer>, order: &[usize], mut dec: Decoder,
+              buffer: Option<&super::dpb::Buffer>, order: &[usize], weights: &super::weight::Table, mut dec: Decoder,
               leading: usize, filter: bool, alpha: i64, beta: i64) -> Option<()> {
     let count = luma.len()/256;
     let cols = width/16;
@@ -116,7 +116,7 @@ pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
             let kind = if skip { 0usize } else { predicted::kind(&mut dec, bits)? };
             inter = kind < 5;
             if inter {
-                predicted::predict(&mut dec, bits, source, order, luma, u, v, width,
+                predicted::predict(&mut dec, bits, source, order, weights, luma, u, v, width,
                                    &mut vectors, &mut diffs, x/4, y/4, kind, skip)?;
             } else {
                 motion::fill(&mut vectors, width/4, x/4, y/4, 4, 4, (0,0,1));

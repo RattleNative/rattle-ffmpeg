@@ -8,6 +8,7 @@ mod deblock;
 mod dpb;
 mod intra;
 mod motion;
+mod weight;
 mod picture;
 mod vlc;
 mod cavlc;

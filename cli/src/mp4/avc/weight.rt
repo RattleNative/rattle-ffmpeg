@@ -1,0 +1,67 @@
+// Explicit single-list prediction for progressive 8-bit 4:2:0 (H.264 8.4.2.3).
+use super::bits::Bits;
+
+#[derive(Drop)]
+pub struct Table {
+    // Each list entry holds (scale, offset, shift) for Y, Cb, and Cr.
+    entries: [[(i64,i64,usize);3];16],
+}
+
+pub fn identity() -> Table {
+    Table { entries: [[(1i64,0i64,0usize);3];16] }
+}
+
+fn component(bits: &mut Bits, shift: usize) -> Option<(i64,i64,usize)> {
+    let scale = bits.se()?;
+    let offset = bits.se()?;
+    if scale < -128 || scale > 127 || offset < -128 || offset > 127 { return None; }
+    Some((scale,offset,shift))
+}
+
+impl Table {
+    pub fn read(&mut self, bits: &mut Bits, active: usize) -> Option<()> {
+        let y = bits.ue()?;
+        let c = bits.ue()?;
+        if y > 7 || c > 7 { return None; }
+        for i in 0..active {
+            if bits.take(1)? != 0 { self.entries[i][0] = component(bits,y)?; }
+            if bits.take(1)? != 0 {
+                self.entries[i][1] = component(bits,c)?;
+                self.entries[i][2] = component(bits,c)?;
+            }
+        }
+        Some(())
+    }
+
+    pub fn apply(&self, index: usize, plane: usize, pixels: &mut [u8], stride: usize,
+                 x: usize, y: usize, w: usize, h: usize) {
+        let (scale,offset,shift) = self.entries[index][plane];
+        let divisor = 1i64 << shift;
+        if scale == divisor && offset == 0 { return; }
+        for row in y..y+h {
+            let start = row*stride+x;
+            for pixel in pixels[start..start+w].iter_mut() {
+                let value = (*pixel as i64*scale + divisor/2) >> shift;
+                *pixel = (value+offset).clamp(0,255) as u8;
+            }
+        }
+    }
+
+    // A weighted skip can change the prediction even with zero motion.
+    pub fn skip(&self, buffer: &mut super::dpb::Buffer, source: usize) -> Option<()> {
+        let mut changed = false;
+        for i in 0..3 {
+            let (scale,offset,shift) = self.entries[0][i];
+            if scale != 1i64 << shift || offset != 0 { changed = true; }
+        }
+        if changed {
+            let mut next = buffer.get(source)?.to_vec();
+            let size = next.len()/3*2;
+            self.apply(0,0,&mut next[..size], size, 0,0,size,1);
+            self.apply(0,1,&mut next[size..size+size/4], size/4, 0,0,size/4,1);
+            self.apply(0,2,&mut next[size+size/4..], size/4, 0,0,size/4,1);
+            buffer.advance(Some(next), 0);
+        } else { buffer.advance(None, source); }
+        Some(())
+    }
+}
