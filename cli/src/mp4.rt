@@ -8,6 +8,7 @@ pub struct Movie {
     pub ticks: u64,
     pub scale: u64,
     pub tracks: Vec<Track>,
+    media: Vec<Region>,
 }
 
 #[derive(Drop)]
@@ -16,6 +17,7 @@ pub struct Track {
     pub tag: [u8; 4],
     pub width: u16,
     pub height: u16,
+    table: Region,
 }
 
 #[derive(Copy, Clone, Drop)]
@@ -91,7 +93,7 @@ fn track(file: &mut File, area: Region) -> Option<Track> {
     let mut data = [0u8; 28];
     read(file, entry, &mut data)?;
     Some(Track {
-        video, tag,
+        video, tag, table,
         width: u16::from_be_bytes([data[24], data[25]]),
         height: u16::from_be_bytes([data[26], data[27]]),
     })
@@ -120,9 +122,14 @@ pub fn probe(file: &mut File) -> Option<Movie> {
     let size = file.seek(SeekFrom::End(0)).ok()?;
     let mut root = Region { start: 0, end: size };
     let mut movie = None;
+    let mut media = Vec::new();
     while root.start < size {
         let (tag, body) = next_box(file, &mut root, true)?;
         if &tag[..] == b"moof" { return None; }
+        if &tag[..] == b"mdat" {
+            if media.len() >= 4096 { return None; }
+            media.push(body);
+        }
         if &tag[..] == b"moov" {
             if movie.is_some() { return None; }
             movie = Some(body);
@@ -145,5 +152,5 @@ pub fn probe(file: &mut File) -> Option<Movie> {
     }
     if tracks.is_empty() { return None; }
     let (scale, ticks) = clock?;
-    Some(Movie { size, ticks, scale, tracks })
+    Some(Movie { size, ticks, scale, tracks, media })
 }
