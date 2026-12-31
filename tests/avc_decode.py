@@ -96,6 +96,7 @@ def check_decode(folder):
     check_skip(folder)
     check_motion(folder)
     check_weights(folder)
+    check_weighted_fade(folder)
     check_poc_cycle(folder)
     check_reference_window(folder)
     check_multi(folder)
@@ -826,3 +827,22 @@ def check_poc_cycle(folder):
     if frames[:384] == frames[384:768] or frames[768:] != frames[:384]*2:
         raise AssertionError('PPS update lost the IDR reference')
     print('Type 1 POC and midstream PPS replacement preserve reference pictures')
+
+
+def check_weighted_fade(folder):
+    path = folder / 'weighted-fade.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                    'testsrc2=s=320x180:r=16:d=1,fade=t=in:st=0:d=0.8',
+                    '-c:v', 'libx264', '-profile:v', 'main', '-crf', '23',
+                    '-x264-params', 'threads=1:ref=3:scenecut=0:bframes=0:weightp=2:cabac=1',
+                    path], check=True, timeout=10)
+    trace = subprocess.run(['ffmpeg', '-v', 'info', '-i', path, '-c', 'copy',
+                            '-bsf:v', 'trace_headers', '-f', 'null', '-'],
+                           check=True, capture_output=True, text=True, timeout=10)
+    if not any('luma_weight_l0_flag' in line and line.endswith(' = 1')
+               for line in trace.stderr.splitlines()):
+        raise AssertionError('Fade fixture did not signal explicit luma weights')
+    data = subprocess.check_output(command(path), timeout=10)
+    if len(data) != 16*320*180*3//2 or data != reference(path):
+        raise AssertionError('Weighted CABAC fade mismatch')
+    print('Weighted CABAC fade matches FFmpeg across 16 pictures')

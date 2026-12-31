@@ -188,7 +188,7 @@ impl Picture {
         let mut quantizers = Vec::new();
         let size = self.width * self.height;
         if inter {
-            // An all-skip picture reuses every filtered sample. All edge strengths are zero.
+            // All-skip pictures have zero edge strengths but can still apply weights.
             if self.params.cabac {
                 let mut dec = super::cabac::start_p(&mut bits, qp, init)?;
                 let mut leading = 0usize;
