@@ -1,0 +1,61 @@
+"""High profile syntax around independently encoded x264 4x4 slices."""
+import re
+import subprocess
+
+from avc_decode import command, compare_motion, nal, pack, se, ue
+
+
+def promote(stream, extension):
+    # Preserve the slice NALs. Add the High profile 4:2:0 fields after SPS id 0.
+    parts = re.split(b'\x00\x00\x00?\x01', stream)
+    result = bytearray()
+    for unit in parts[1:]:
+        kind = unit[0] & 31
+        if kind not in (7, 8):
+            result.extend(b'\x00\x00\x00\x01' + unit)
+            continue
+        raw = unit[1:].replace(b'\x00\x00\x03', b'\x00\x00')
+        bits = ''.join(f'{byte:08b}' for byte in raw).rstrip('0')
+        if kind == 7:
+            assert bits[24] == '1'
+            bits = '0110010000000000' + bits[16:25] + ue(1) + ue(0)*2 + '00' + bits[25:]
+        elif extension:
+            # x264 psy=0 gives equal zero offsets for Cb and Cr.
+            bits = bits[:-1] + '00' + se(0) + '1'
+        result.extend(nal(unit[0], pack(bits)))
+    return result
+
+
+def check_high(folder):
+    for cabac in (0, 1):
+        stream = subprocess.check_output([
+            'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=128x80:r=6:d=1',
+            '-c:v', 'libx264', '-qp', '24', '-profile:v', 'main', '-x264-params',
+            f'threads=1:ref=1:bframes=0:psy=0:weightp=0:cabac={cabac}',
+            '-f', 'h264', '-'], timeout=10)
+        for extension in (False, True):
+            path = folder / f'high-{cabac}-{extension}.mp4'
+            compare_motion(path, promote(stream, extension), 6*128*80*3//2)
+            data = path.read_bytes()
+            assert data[data.index(b'avcC') + 5] == 100
+    print('High profile 4x4 CAVLC and CABAC I/P frames match FFmpeg')
+
+    # avcC carries one SPS and one PPS. Mutate the actual parameter sets,
+    # leaving the container's profile and bit depth indications unchanged.
+    config = data.index(b'avcC') + 4
+    sps = config + 8
+    pps_size = sps + int.from_bytes(data[sps-2:sps], 'big') + 1
+    last = pps_size + 1 + int.from_bytes(data[pps_size:pps_size+2], 'big')
+    assert data[sps+4] == 0xac and data[last] & 15 == 3
+    for name, idx, mask in [
+            ('chroma', sps+4, 0x10), ('luma-depth', sps+4, 8),
+            ('chroma-depth', sps+4, 4), ('bypass', sps+4, 2),
+            ('sequence-scaling', sps+4, 1), ('transform-8x8', last, 8),
+            ('picture-scaling', last, 4), ('missing-offset', last, 2),
+            ('missing-stop', last, 1)]:
+        broken = bytearray(data)
+        broken[idx] ^= mask
+        bad = folder / f'high-{name}.mp4'
+        bad.write_bytes(broken)
+        result = subprocess.run(command(bad), capture_output=True, timeout=5)
+        assert result.returncode == 1 and not result.stdout, name

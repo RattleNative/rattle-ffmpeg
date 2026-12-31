@@ -82,6 +82,12 @@ impl Bits {
         Some(())
     }
 
+    // Only rbsp_stop_one_bit and alignment zeros remain at the end of a PPS.
+    pub fn trailing(&self) -> bool {
+        self.at/8 + 1 == self.data.len() &&
+            self.data[self.at/8] & (255u8 >> (self.at%8)) == (128u8 >> (self.at%8))
+    }
+
     pub fn finish(&mut self) -> Option<()> {
         if self.take(1)? != 1 { return None; }
         self.align()?;

@@ -12,6 +12,7 @@ from hls import check_hls, check_layouts, reject_hls
 from outputs import check_outputs
 from raw import check_raw
 from avc_decode import check_decode
+from high_profile import check_high
 
 ROOT = Path(__file__).resolve().parents[1]
 FIELDS = 'stream=index,time_base,codec_type,codec_tag_string,width,height:format=size,duration'
@@ -155,6 +156,7 @@ def bench(pair, rounds):
 def check(folder, rounds):
     check_raw(folder)
     check_decode(folder)
+    check_high(folder)
     av = folder / 'movie.mp4'
     ff = ['ffmpeg', '-nostdin', '-v', 'error']
     subprocess.run(ff + ['-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=3',

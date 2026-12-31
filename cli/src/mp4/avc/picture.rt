@@ -39,9 +39,13 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     if sets.len() != 2 { return None; }
     let mut s = payload(&sets[0])?;
     let profile = s.take(8)?;
-    if profile != 66 && profile != 77 && profile != 88 { return None; }
+    if profile != 66 && profile != 77 && profile != 88 && profile != 100 { return None; }
     s.take(16)?; // Constraint flags and level.
     let id = s.ue()?;
+    if profile == 100 {
+        // 8-bit 4:2:0, no transform bypass or sequence scaling lists.
+        if s.ue()? != 1 || s.ue()? != 0 || s.ue()? != 0 || s.take(2)? != 0 { return None; }
+    }
     let frame_bits = s.ue()? + 4;
     let (poc_bits, poc_delta) = match s.ue()? {
         0 => (s.ue()? + 4, false),
@@ -117,7 +121,7 @@ fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool) -> Option
     if pps > 255 || p.ue()? != id { return None; }
     let cabac = p.take(1)? == 1;
     let bottom_delta = p.take(1)? != 0;
-    if (cabac && (profile != 77 || interlaced)) || (bottom_delta && !interlaced) || p.ue()? != 0 { return None; }
+    if (cabac && ((profile != 77 && profile != 100) || interlaced)) || (bottom_delta && !interlaced) || p.ue()? != 0 { return None; }
     let default_refs = p.ue()? + 1;
     let backward_refs = p.ue()?+1;
     if default_refs > 32 || backward_refs > 32 { return None; }
@@ -132,6 +136,10 @@ fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool) -> Option
     let filter_control = p.take(1)? != 0;
     let constrained = p.take(1)?;
     if p.take(1)? != 0 { return None; }
+    if profile == 100 && !p.trailing() {
+        // The current reconstruction and filter share a single chroma offset.
+        if p.take(2)? != 0 || p.se()? != chroma_offset { return None; }
+    }
     p.finish()?;
     Some(Parameters { pps, qp, chroma_offset, filter_control, bottom_delta, cabac, default_refs, backward_refs, bipred,
                       weighted: weighted != 0, allow_inter: constrained == 0 })

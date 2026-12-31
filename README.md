@@ -1,6 +1,6 @@
 # rattle-ffmpeg
 
-Two native Rattle tools for local MP4, M4A, and raw video. `rffprobe` reports metadata and packet indexes as JSON. `rffmpeg` cuts and repacks MP4 files, writes fMP4 HLS previews, and extracts H.264 video or AAC-LC audio. It also converts and scales raw frames and includes an experimental H.264 decoder for subsets of Baseline, Main, and Extended profiles. Both run without FFmpeg libraries or subprocesses. Stream copy preserves compressed samples without decoding or re-encoding them.
+Two native Rattle tools for local MP4, M4A, and raw video. `rffprobe` reports metadata and packet indexes as JSON. `rffmpeg` cuts and repacks MP4 files, writes fMP4 HLS previews, and extracts H.264 video or AAC-LC audio. It also converts and scales raw frames and includes an experimental H.264 decoder for subsets of Baseline, Main, Extended, and High profiles. Both run without FFmpeg libraries or subprocesses. Stream copy preserves compressed samples without decoding or re-encoding them.
 
 ## Build and run
 
@@ -95,7 +95,7 @@ The [preview benchmark](docs/preview-bench.md) compares FFmpeg and Rattle stream
 
 ## Experimental H.264 decoding
 
-The native decoder handles subsets of H.264 Baseline, Main, and Extended profiles in MP4. Most camera recordings and web videos use unsupported coding tools. To try a known input, generate three moving test frames as IDR pictures with x264, decode them with Rattle, and compare the raw bytes with FFmpeg.
+The native decoder handles subsets of H.264 Baseline, Main, Extended, and High profiles in MP4. Most camera recordings and web videos use unsupported coding tools. To try a known input, generate three moving test frames as IDR pictures with x264, decode them with Rattle, and compare the raw bytes with FFmpeg.
 
 ```sh
 ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=3:d=1 \
@@ -113,6 +113,10 @@ The middle command runs entirely in Rattle. Use `-` instead of `decoded.yuv` to 
 - The in-loop deblocking filter runs on the reconstructed Y, U, and V planes before cropping. It honors the slice alpha and beta offsets. Mode 1 disables filtering. Mode 2 filters edges within each slice and skips edges between slices. If the PPS omits filter controls, the decoder uses mode 0 with zero offsets.
 - Progressive CAVLC and CABAC I, P, and B pictures may contain multiple slices of the same type in raster order. Each slice can start mid-row. The decoder resets prediction and entropy state at each boundary, then filters the complete picture. Only reference pictures enter the reference buffer.
 - Arbitrary slice ordering and flexible macroblock ordering remain unsupported. An error after a valid picture can leave earlier frames on stdout. Named outputs follow the cleanup behavior above.
+
+### High profile subset
+
+The decoder accepts progressive 8-bit 4:2:0 High profile streams with 4x4 transforms, flat scaling, no transform bypass and equal Cb and Cr quantizer offsets. Both CAVLC and CABAC use the existing prediction and filtering paths. A PPS that enables 8x8 transforms is currently rejected. The HLS writer can copy such streams without decoding them.
 
 ### Main profile CABAC
 
