@@ -266,7 +266,7 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
             } else if let Some(source) = buffer {
                 block.read_motion(bits,kind,skip,&active,&fields,&vectors,&mut tiles,colocated,&mut still)?;
                 block.predict(source,&tiles,lists,&mut luma,&mut cb,&mut cr)?;
-                if !skip { ctx.inter(bits,&mut luma,&mut cb,&mut cr,stride,x,top,&mut qp,offset)?; }
+                if !skip { ctx.inter(bits,&mut luma,&mut cb,&mut cr,stride,x,top,&mut qp,offset,false)?; }
                 quantizers.push(qp as u8);
             }
             if inter {

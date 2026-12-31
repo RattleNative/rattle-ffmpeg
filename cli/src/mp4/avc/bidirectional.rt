@@ -275,7 +275,7 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                         }
                     }
                 }
-                if !cabac && !skip { context.inter(bits,y,u,v,width,col*4,row*4,&mut qp,offset)?; }
+                if !cabac && !skip { context.inter(bits,y,u,v,width,col*4,row*4,&mut qp,offset,false)?; }
             }
             let mut filter_qp = qp as u8;
             if let Some(dec) = &mut decoder {

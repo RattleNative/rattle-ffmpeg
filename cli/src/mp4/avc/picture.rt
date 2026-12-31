@@ -672,8 +672,8 @@ impl Picture {
         let idr = nal[0] & 31 == 5;
         let first = bits.ue()?;
         let slice = bits.ue()?;
-        // Only I slices currently parse transform_size_8x8_flag.
-        if self.params.transform_mode && !matches!(slice, 2 | 7) { return None; }
+        // CABAC P slices still require 4x4 transforms.
+        if self.params.transform_mode && self.params.cabac && !matches!(slice, 2 | 7) { return None; }
         bits.transform_mode = self.params.transform_mode;
         if bits.ue()? != self.params.pps { return None; }
         let frame = bits.take(self.frame_bits)?;

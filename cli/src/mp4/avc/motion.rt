@@ -197,8 +197,8 @@ pub fn slice(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: &
         let skip = run != 0;
         let kind = if skip { run -= 1; 0usize } else { bits.ue()? };
         if kind >= 5 {
-            context.reconstruct(bits, y, u, v, width, col*16, row*16, kind-5, &mut qp, offset)?;
-            quantizers.push(qp as u8);
+            let eight = context.reconstruct(bits, y, u, v, width, col*16, row*16, kind-5, &mut qp, offset)?;
+            quantizers.push(super::deblock::mark(qp, eight));
             fill(vectors, width/4, col*4, row*4, 4, 4, (0,0,1));
             if i+1 < end { run = bits.ue()?; }
             continue;
@@ -240,12 +240,15 @@ pub fn slice(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: &
                           x, top, bw, bh, skip, 2+index as u8, first, shift)?;
             }
         }
+        let mut eight = false;
         if !skip {
-            context.inter(bits, y, u, v, width, col*16, row*16, &mut qp, offset)?;
+            let allow8 = groups == 1 || modes == [0usize;4];
+            eight = context.inter(bits, y, u, v, width, col*16, row*16, &mut qp, offset, allow8)?;
             if i+1 < end { run = bits.ue()?; }
         }
-        quantizers.push(qp as u8);
+        quantizers.push(super::deblock::mark(qp, eight));
     }
+    if bits.transform_mode { context.merge_counts(width/4, quantizers, first, end); }
     bits.finish()
 }
 
