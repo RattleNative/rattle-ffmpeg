@@ -1,4 +1,5 @@
 """High profile syntax around independently encoded x264 4x4 slices."""
+import os
 import re
 import subprocess
 
@@ -182,6 +183,14 @@ def check_truncated8(folder, cabac):
     assert result.returncode == 1 and not dest.exists()
 
 
+def traced_decode(src, dest='-', *, parallel=True):
+    result = subprocess.run(command(src, dest), capture_output=True, timeout=10,
+                            env={**os.environ, 'RFFMPEG_TRACE_DECODE': '1'})
+    mode = b'parallel' if parallel else b'sequential'
+    assert b'AVC decoder: ' + mode in result.stderr.splitlines(), result.stderr
+    return result
+
+
 def check_pipeline(folder):
     # Cross the in-flight limit and IDR boundaries with a cropped picture.
     for filtering in (0, 1):
@@ -193,7 +202,8 @@ def check_pipeline(folder):
                         '-x264-params', opts, src], check=True, timeout=10)
         expected = reference(src)
         assert len(expected) == 382*254*48*3//2
-        assert subprocess.check_output(command(src), timeout=10) == expected
+        result = traced_decode(src)
+        assert result.returncode == 0 and result.stdout == expected
 
     # Truncate an early reference inside the CABAC payload while preserving
     # the sample table and the following packets' file positions.
@@ -201,14 +211,19 @@ def check_pipeline(folder):
                                       'packet=pos,size', '-of', 'csv=p=0', src], text=True)
     size, pos = map(int, report.splitlines()[2].split(','))
     data = bytearray(src.read_bytes())
-    entry = data.index(b'stsz', data.index(b'moov')) + 16 + 2*4
-    assert int.from_bytes(data[entry:entry+4], 'big') == size
     assert int.from_bytes(data[pos:pos+4], 'big') == size-4 and data[pos+4] & 31 == 1
-    data[entry:entry+4] = (size//2).to_bytes(4, 'big')
-    data[pos:pos+4] = (size//2-4).to_bytes(4, 'big')
+    # Changing stsz would shift subsequent NALs within the same MP4 chunk.
+    # Fill the unused space with a length-prefixed filler_data NAL instead.
+    cut = size//2
+    while data[pos+cut-1] in (0, 3):
+        cut += 1
+    spare = size-cut
+    assert spare >= 6
+    data[pos:pos+4] = (cut-4).to_bytes(4, 'big')
+    data[pos+cut:pos+size] = (spare-4).to_bytes(4, 'big') + b'\x0c' + b'\xff'*(spare-6) + b'\x80'
     bad = folder / 'pipeline-truncated.mp4'
     bad.write_bytes(data)
     dest = bad.with_suffix('.yuv')
-    result = subprocess.run(command(bad, dest), capture_output=True, timeout=10)
+    result = traced_decode(bad, dest)
     assert result.returncode == 1 and not dest.exists()
     print('Concurrent CABAC frames match FFmpeg and release waiters on a truncated reference')

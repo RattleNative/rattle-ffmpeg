@@ -118,6 +118,8 @@ The middle command runs entirely in Rattle. Use `-` instead of `decoded.yuv` to 
 
 The decoder automatically pipelines eligible progressive CABAC streams with one slice per frame, IDR and reference P pictures, and a fixed parameter set. Workers wait for the required rows of earlier frames to finish deblocking. Output stays in picture order. Up to 16 frames can run concurrently, including two groups of up to eight when a suitable IDR boundary is available.
 
+Set `RFFMPEG_TRACE_DECODE=1` to print the selected AVC decoder path on stderr.
+
 The fast path preflights up to 2,048 video samples and 32 MiB of compressed video. It requires a coded height of at least 128 and at most 4,096 × 2,160 coded pixels in total. Larger inputs and other supported layouts use the sequential decoder. The [throughput and memory comparison](docs/decode-bench.md#concurrent-cabac-decoding) includes the slowest of 20 runs and the CPU cost.
 
 ### High profile subset

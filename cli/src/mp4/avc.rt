@@ -155,9 +155,11 @@ pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Optio
     let mut picture = picture::configure(&params, track.width as usize, track.height as usize)?;
     let mut output = io::BufWriter::new(sink);
     let index = packets::ordered(file, movie, stream, 64 * 1024 * 1024)?;
+    let trace = std::env::var_os("RFFMPEG_TRACE_DECODE").is_some();
     if picture.can_pipeline() && index.len() >= 4 {
         if let Some(samples) = single_slices(file,&index,stream,width) {
             if let Some(plan) = picture.plan(&samples) {
+                if trace { eprintln!("AVC decoder: parallel"); }
                 picture.parallel(plan,&mut output)?;
                 return output.flush().ok();
             }
@@ -165,6 +167,7 @@ pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Optio
         }
     }
     let mut sample = Vec::new();
+    if trace { eprintln!("AVC decoder: sequential"); }
     let mut ended = false;
     for p in index.iter() {
         if p.stream != stream { continue; }
