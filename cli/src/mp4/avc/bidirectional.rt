@@ -30,15 +30,14 @@ fn index(bits: &mut Bits, active: usize) -> Option<u8> {
     Some(2+n as u8)
 }
 
-// CAVLC MBAFF uses spatial direct prediction with 8x8 inference. The
+// MBAFF uses spatial direct prediction with 8x8 inference. The
 // caller has already mapped the neighboring vectors into the current tile.
 pub fn mbaff_vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y: usize,
                      pitch: usize, grids: &mut [Vec<(i64,i64,u8)>;2], active: &[usize;2],
-                     colocated: &[(i16,i16,u8)], corners: &[(i64,i64,u8)]) -> Option<bool> {
-    let mut decoder = None;
-    let mut diffs = [Vec::new(),Vec::new()];
+                     colocated: &[(i16,i16,u8)], corners: &[(i64,i64,u8)],
+                     decoder: &mut Option<Decoder>, diffs: &mut [Vec<(i64,i64,u8)>;2]) -> Option<bool> {
     vectors(bits,kind,p_kind,x,y,pitch,grids,active,colocated,true,true,&[0i64;16],0,0,
-            corners,&mut decoder,&mut diffs)
+            corners,decoder,diffs)
 }
 
 // H.264 Tables 7-14 and 7-18. Decode all reference indices before any MVD.
@@ -55,7 +54,8 @@ fn vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y: usi
         for i in 0..4 {
             let sub = if p_kind.is_some() {
                 // P subpartitions use list 0 with the same four shapes.
-                *[1usize,4,5,10].get(bits.ue()?)?
+                let code = if let Some(dec) = decoder { predicted::split(dec,bits)? } else { bits.ue()? };
+                *[1usize,4,5,10].get(code)?
             } else if let Some(dec) = decoder { dec.b_sub(bits)? } else { bits.ue()? };
             if sub > 12 { return None; }
             modes[i] = [0usize,1,2,3,1,1,2,2,3,3,1,2,3][sub];

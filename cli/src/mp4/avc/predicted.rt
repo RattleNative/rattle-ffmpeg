@@ -9,7 +9,7 @@ pub fn kind(dec: &mut Decoder, bits: &mut Bits) -> Option<usize> {
     Some(2-dec.bin(bits, 17)?)
 }
 
-fn split(dec: &mut Decoder, bits: &mut Bits) -> Option<usize> {
+pub fn split(dec: &mut Decoder, bits: &mut Bits) -> Option<usize> {
     if dec.bin(bits, 21)? != 0 { return Some(0); }
     if dec.bin(bits, 22)? == 0 { return Some(1); }
     Some(3-dec.bin(bits, 23)?)
