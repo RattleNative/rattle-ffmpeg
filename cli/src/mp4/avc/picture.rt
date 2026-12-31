@@ -8,7 +8,7 @@ pub struct Picture {
     height: usize, // Rows per coded frame or field.
     fields: bool,
     mbaff: bool,
-    mb_motion: Vec<u8>,
+    mb_motion: Vec<(i16,i16,u8)>,
     bottom: bool,
     pending_field: Vec<u8>,
     pending_b: bool,

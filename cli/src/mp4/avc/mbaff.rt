@@ -190,7 +190,7 @@ impl Block {
 
     fn read_motion(&self, bits: &mut Bits, kind: usize, skip: bool, active: &[usize;2],
                    fields: &[u8], vectors: &[Vec<(i64,i64,u8)>;2], tiles: &mut [Vec<(i64,i64,u8)>;2],
-                   colocated: &[u8], still: &mut [(i16,i16,u8)],
+                   colocated: &[(i16,i16,u8)], still: &mut [(i16,i16,u8)],
                    decoder: &mut Option<cabac::Decoder>, diffs: &mut [Vec<(i64,i64,u8)>;2]) -> Option<bool> {
         let lists = if active[1] > 0 { 2usize } else { 1usize };
         let (tx,ty,pitch) = self.local(4);
@@ -217,14 +217,16 @@ impl Block {
             if lists == 2 && !colocated.is_empty() {
                 // Table 8-8 maps each direct quadrant to the colocated
                 // partition in the nearest future reference frame.
-                let other = colocated[self.pair*32] & 1 != 0;
-                let parity = (colocated[self.pair*32] & 2) as usize/2;
+                let other = colocated[self.pair*32].2 & 64 != 0;
+                let parity = (colocated[self.pair*32].2 >> 7) as usize;
                 for j in 0..4 {
                     let row = if self.field == other { self.member*4+j }
                               else if self.field { j*2 }
                               else { parity*4+self.member*2+j/2 };
                     for i in 0..4 {
-                        still[(ty+j)*pitch+tx+i].2 = colocated[self.pair*32+row*4+i] & 128;
+                        let (dx,dy,tag) = colocated[self.pair*32+row*4+i];
+                        let zero = tag & 63 == 1 && dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1;
+                        still[(ty+j)*pitch+tx+i].2 = if zero { 128u8 } else { 0u8 };
                     }
                 }
             }
@@ -275,7 +277,7 @@ impl Block {
 
 pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
               offset: i64, filter: bool, a: i64, b: i64, buffer: Option<&Buffer>,
-              active: [usize;2], colocated: &mut Vec<u8>, anchor_delta: Option<i64>, init: Option<usize>) -> Option<()> {
+              active: [usize;2], colocated: &mut Vec<(i16,i16,u8)>, anchor_delta: Option<i64>, init: Option<usize>) -> Option<()> {
     let size = pixels.len()/3*2;
     let (y,chroma) = pixels.split_at_mut(size);
     let (u,v) = chroma.split_at_mut(size/4);
@@ -297,7 +299,7 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
         }
         for list in 0..2 { tiles[list].resize(96,(0i64,0i64,0u8)); }
         if lists == 2 { still.resize(96,(0i16,0i16,0u8)); }
-        if anchor_delta.is_some() { colocated.resize(size/16,0u8); }
+        if anchor_delta.is_some() { colocated.resize(size/16,(0i16,0i16,0u8)); }
     }
     let cols = width/16;
     let mut decoder = if let Some(idc) = init {
@@ -426,11 +428,12 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
                             let mv = tiles[list][(ty+j)*pitch+tx+i];
                             vectors[list][at] = mv;
                             if let Some(delta) = anchor_delta {
-                                let zero = mv.2 == 2 && mv.0 >= -1 && mv.0 <= 1 && mv.1 >= -1 && mv.1 <= 1;
-                                // For frame prediction against a field pair the
-                                // closest future field wins, with ties going to bottom.
-                                let parity = if delta <= 0 { 2u8 } else { 0u8 };
-                                colocated[at] = fields[pair] | parity | if zero { 128u8 } else { 0u8 };
+                                // Low six bits hold the one-based P reference index (zero for intra).
+                                // The high bits mark field coding and the closest future field.
+                                let slot = if mv.2 < 2 { 0u8 } else { mv.2-1 };
+                                let parity = if delta <= 0 { 128u8 } else { 0u8 };
+                                let tag = slot | (fields[pair] << 6) | parity;
+                                colocated[at] = (mv.0 as i16,mv.1 as i16,tag);
                             }
                         }
                     }
