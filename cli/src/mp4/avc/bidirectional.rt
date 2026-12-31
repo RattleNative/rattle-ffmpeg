@@ -176,6 +176,7 @@ pub struct Slice {
     pub bits: Bits,
     pub spatial: bool,
     pub active: [usize;2],
+    pub explicit: Vec<super::weight::Table>,
     pub init: usize,
     pub qp: i64,
     pub idc: usize,
@@ -184,13 +185,20 @@ pub struct Slice {
 }
 
 // One row of up to four 4x4 blocks. Round and clip each predictor
-// before applying the implicit weights, including for chroma.
+// before applying the weights, including for chroma.
 fn predict_row(src: &[u8], dst: &mut [u8], width: usize, bx: usize, by: usize,
-               span: usize, unit: usize, mx: i64, my: i64, average: bool, weight: i64) {
-    if !average || weight == 32 {
+               span: usize, unit: usize, mx: i64, my: i64, average: bool, weight: i64,
+               tables: &[super::weight::Table], list: usize, index: usize, tag0: u8, tag1: u8, plane: usize) {
+    if !average || (tables.is_empty() && weight == 32) {
         motion::predict(src,dst,width,bx,by,span,1,unit,mx,my,average);
+        if !tables.is_empty() && (tag0 == 255 || tag1 == 255) {
+            tables[list].apply(index,plane,dst,width,bx*unit,by*unit,span*unit,unit);
+        }
         return;
     }
+    let (w0,w1,offset,shift) = if tables.is_empty() { (64-weight,weight,0i64,6usize) }
+                               else { super::weight::blend(tables,(tag0-2) as usize,index,plane) };
+    let rounding = 1i64 << (shift-1);
     let mut second = [0u8;64];
     let pitch = span*unit;
     motion::predict_into(src,width,width,&mut second,pitch,0,bx,by,span,1,unit,mx,my,false);
@@ -199,7 +207,7 @@ fn predict_row(src: &[u8], dst: &mut [u8], width: usize, bx: usize, by: usize,
         for i in 0..pitch {
             let a = dst[start+i] as i64;
             let b = second[j*pitch+i] as i64;
-            dst[start+i] = (((64-weight)*a+weight*b+32)>>6).clamp(0,255) as u8;
+            dst[start+i] = (((w0*a+w1*b+rounding)>>shift)+offset).clamp(0,255) as u8;
         }
     }
 }
@@ -310,12 +318,15 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                             let slot = lists[list][n];
                             let src = buffer.get(slot)?;
                             let weight = if average { weights[(grids[0][pos].2-2) as usize][n] } else { 32 };
-                            predict_row(&src[..size],y,width,bx,by,span,4,mx,my,average,weight);
+                            predict_row(&src[..size],y,width,bx,by,span,4,mx,my,average,weight,
+                                        &slice.explicit,list,n,grids[0][pos].2,grids[1][pos].2,0);
                             let my = if n%2 == 0 { my } else if let Some(bottom) = field {
                                 if bottom { my+2 } else { my-2 }
                             } else { my };
-                            predict_row(&src[size..size+size/4],u,width/2,bx,by,span,2,mx,my,average,weight);
-                            predict_row(&src[size+size/4..],v,width/2,bx,by,span,2,mx,my,average,weight);
+                            predict_row(&src[size..size+size/4],u,width/2,bx,by,span,2,mx,my,average,weight,
+                                        &slice.explicit,list,n,grids[0][pos].2,grids[1][pos].2,1);
+                            predict_row(&src[size+size/4..],v,width/2,bx,by,span,2,mx,my,average,weight,
+                                        &slice.explicit,list,n,grids[0][pos].2,grids[1][pos].2,2);
                             average = true;
                         }
                         bx += span;

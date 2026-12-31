@@ -1,4 +1,4 @@
-// Explicit single-list prediction for progressive 8-bit 4:2:0 (H.264 8.4.2.3).
+// Explicit single-list and bidirectional prediction for progressive 8-bit 4:2:0 (H.264 8.4.2.3).
 use super::bits::Bits;
 
 #[derive(Drop)]
@@ -23,7 +23,14 @@ impl Table {
         let y = bits.ue()?;
         let c = bits.ue()?;
         if y > 7 || c > 7 { return None; }
+        self.read_list(bits,active,y,c)
+    }
+
+    fn read_list(&mut self, bits: &mut Bits, active: usize, y: usize, c: usize) -> Option<()> {
+        if active > 16 { return None; }
         for i in 0..active {
+            // A missing flag still uses the common denominator in a B blend.
+            self.entries[i] = [(1i64<<y,0,y),(1i64<<c,0,c),(1i64<<c,0,c)];
             if bits.take(1)? != 0 { self.entries[i][0] = component(bits,y)?; }
             if bits.take(1)? != 0 {
                 self.entries[i][1] = component(bits,c)?;
@@ -75,4 +82,25 @@ pub fn implicit(age0: usize, age1: usize, behind: usize) -> i64 {
     let tx = (16384+td.abs()/2)/td;
     let w = ((tb*tx+32)>>6).clamp(-1024,1023)>>2;
     if w < -64 || w > 128 { 32 } else { w }
+}
+
+// Both lists share the luma and chroma denominators (H.264 section 7.3.3.2).
+pub fn read_pair(bits: &mut Bits, active: &[usize;2]) -> Option<Vec<Table>> {
+    let y = bits.ue()?;
+    let c = bits.ue()?;
+    if y > 7 || c > 7 { return None; }
+    let mut tables = Vec::new();
+    for list in 0..2 {
+        let mut table = identity();
+        table.read_list(bits,active[list],y,c)?;
+        tables.push(table);
+    }
+    Some(tables)
+}
+
+// Return the two coefficients, combined offset, and final shift.
+pub fn blend(tables: &[Table], a: usize, b: usize, plane: usize) -> (i64,i64,i64,usize) {
+    let (w0,o0,shift) = tables[0].entries[a][plane];
+    let (w1,o1,_) = tables[1].entries[b][plane];
+    (w0,w1,(o0+o1+1)>>1,shift+1)
 }

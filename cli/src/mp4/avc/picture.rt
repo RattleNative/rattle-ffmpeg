@@ -531,7 +531,7 @@ impl Picture {
         let qp = self.params.qp+bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let (idc,a,b) = filter_settings(&mut bits,self.params.filter_control)?;
-        let slice = super::bidirectional::Slice { first, kind: kind%5, bits, spatial,
+        let slice = super::bidirectional::Slice { first, kind: kind%5, bits, spatial, explicit: Vec::new(),
                      active: [active,backward], init, qp, idc, a, b };
         Some((slice,behind))
     }
@@ -661,7 +661,7 @@ impl Picture {
         if self.reorder() && self.buffer.count() == 1 && nals.len() == 1 {
             return self.leading_p(nals[0],output);
         }
-        if !self.reorder() || self.buffer.count() < 2 || self.params.bipred == 1 ||
+        if !self.reorder() || self.buffer.count() < 2 ||
            !self.params.allow_inter { return None; }
         let mut slices = Vec::new();
         let mut poc = 0usize;
@@ -701,13 +701,16 @@ impl Picture {
                 if active[0] > self.buffer.count() || active[1] > self.buffer.count() ||
                    bits.take(kind+1)? != 0 { return None; }
             }
+            let explicit = if kind == 1 && self.params.bipred == 1 {
+                super::weight::read_pair(&mut bits,&active)?
+            } else { Vec::new() };
             if reference && bits.take(1)? != 0 { return None; } // Sliding-window marking only.
             let init = if self.params.cabac && kind != 2 { bits.ue()? } else { 0usize };
             if init > 2 { return None; }
             let qp = self.params.qp+bits.se()?;
             if qp < 0 || qp > 51 { return None; }
             let (idc, a, b) = filter_settings(&mut bits, self.params.filter_control)?;
-            slices.push(super::bidirectional::Slice { first, kind, bits, spatial, active, init, qp, idc, a, b });
+            slices.push(super::bidirectional::Slice { first, kind, bits, spatial, explicit, active, init, qp, idc, a, b });
         }
         if !has_b || (reference && !mixed) { return None; }
         let modulus = 1usize << self.poc_bits;
