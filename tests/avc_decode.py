@@ -714,6 +714,15 @@ def check_adaptive_marking(folder):
     reject_packet(folder, gap, 'prediction from a missing picture', skip(3))
     reject_packet(folder, gap, 'repeated reference frame number', skip(0))
     reject_packet(folder, gap, 'evicted by gap', p_slice(4, ue(1), changes=ue(0)+ue(3)))
+    # Both slices still need the IDR while decoding the picture that drops it.
+    def fragment(start, marking):
+        header = ue(start)+ue(5)+ue(0)+'000100'+marking+se(0)+ue(1)
+        return nal(0x41, pack(header+ue(1)+'1'))
+
+    left = motion_stream(2, 1, refs=2)+motion_idr(2, 53)+fragment(0, ops(1, 0))
+    compare_motion(folder / 'marked-slices.mp4', left+fragment(1, ops(1, 0)), 2*768)
+    reject_packet(folder, left, 'inconsistent slice marking', fragment(1, ops(4, 1)))
+    reject_packet(folder, left, 'missing slice marking', fragment(1, '0'))
     print('Adaptive marking, long-term list selection, sliding eviction, and resets match FFmpeg')
 
 
