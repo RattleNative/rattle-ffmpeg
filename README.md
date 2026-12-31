@@ -1,6 +1,6 @@
 # rattle-ffmpeg
 
-Two native Rattle tools for local MP4 and M4A files. `rffprobe` reports metadata and packet indexes as JSON. `rffmpeg` cuts and repacks MP4 files and extracts H.264 video or AAC-LC audio. Both run without FFmpeg libraries or subprocesses. Stream copy preserves compressed samples without decoding or re-encoding them.
+Two native Rattle tools for local MP4, M4A, and raw video. `rffprobe` reports metadata and packet indexes as JSON. `rffmpeg` cuts and repacks MP4 files and extracts H.264 video or AAC-LC audio. It also converts and scales raw frames. Both run without FFmpeg libraries or subprocesses. Stream copy preserves compressed samples without decoding or re-encoding them.
 
 ## Build and run
 
@@ -24,6 +24,26 @@ To stream to stdout, specify the format and use `-` as the destination. For exam
 Exit status 0 means success, 1 indicates a processing error, and 2 indicates invalid usage.
 
 This experimental build uses `-O3 --unproved` and has no AnTT proofs. Use trusted local fixtures. The tools validate the structures they need and cannot guarantee that a complete file is decodable.
+
+## Raw video
+
+Use tightly packed 8-bit frames with no headers, padding, or timestamps. Use a file path or `-` for stdin or stdout. Each command processes every complete frame. Empty input and a partial final frame cause an error. Earlier frames may already have reached stdout.
+
+```sh
+# Interleave U and V without changing luma or chroma values.
+./build/rffmpeg -f rawvideo -pix_fmt yuv420p -s 1920x1080 -i input.yuv \
+  -pix_fmt nv12 -f rawvideo output.nv12
+
+# Reduce both dimensions by half, producing 960x540 YUV420p.
+./build/rffmpeg -f rawvideo -pix_fmt yuv420p -s 1920x1080 -i input.yuv \
+  -vf scale=iw/2:ih/2:flags=area -pix_fmt yuv420p -f rawvideo half.yuv
+
+# Convert packed RGB24 to limited-range planar BT.709.
+./build/rffmpeg -f rawvideo -pix_fmt rgb24 -s 1920x1080 -i input.rgb \
+  -vf scale=out_color_matrix=bt709:out_range=tv -pix_fmt yuv444p -f rawvideo output.yuv
+```
+
+These are the supported format and filter combinations. Each dimension must be between 1 and 16,384, with at most 67,108,864 pixels per frame. YUV420p input requires even dimensions. Half-size scaling requires both dimensions to be divisible by four. It averages each 2x2 block with one rounding step. When a chroma dimension shrinks to one sample, the converter selects the second input sample along that axis to match FFmpeg n9.1. The RGB path uses fixed-point coefficients and accepts odd dimensions.
 
 ## Metadata and packet indexes
 
@@ -82,6 +102,24 @@ Historical measurements on an AMD Ryzen AI Max+ 395 running Linux x86-64 and FFm
 | Extract 10 minutes of silent mono AAC at 48 kHz | 30 | 1.025 ms | 78.610 ms |
 
 The AAC fixture contained 28,126 packets and produced 311,256 bytes of ADTS. A separate comparison measured 4.085 ms for individual packet reads and 0.614 ms for buffered reads. Startup overhead, the broader scope of ffprobe, and highly compressible silence limit what these measurements tell us about sustained throughput on interleaved media.
+
+### Raw video benchmark
+
+```sh
+python3 tests/raw_bench.py --width 1920 --height 1080 --frames 24 --rounds 15
+```
+
+The benchmark generates deterministic random input, checks all output bytes against FFmpeg, and rotates program order after two warmups. Pass `--scalar build/scalar` to include a saved build from commit `a5eadf3`. That version uses ordinary loops that the compiler can still vectorize.
+
+The following medians include startup, warm input reads, and output to /dev/null. FFmpeg n9.1 used its default thread settings. These figures measure a complete 24-frame CLI job on the Linux host described above.
+
+| Operation | rffmpeg | Earlier Rattle build | FFmpeg |
+| --- | ---: | ---: | ---: |
+| YUV420p to NV12 | 8.341 ms | 8.652 ms | 48.156 ms |
+| YUV420p to half-size YUV420p | 9.165 ms | 9.399 ms | 45.946 ms |
+| RGB24 to BT.709 YUV444p | 63.307 ms | 64.200 ms | 86.341 ms |
+
+Only the half-size filter uses explicit SIMD in the current implementation. Small timing differences between Rattle builds may reflect run-to-run variability. Process startup contributes substantially to short jobs.
 
 ### Fast-start remux benchmark
 
