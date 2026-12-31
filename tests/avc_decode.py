@@ -79,6 +79,7 @@ def check_decode(folder):
     check_tiles(folder)
     check_residuals(folder)
     check_texture(folder)
+    check_quantizers(folder)
     check_rejections(folder)
 
 
@@ -176,3 +177,19 @@ def check_texture(folder):
         if len(actual) != 3 * 128 * 96 * 3 // 2 or actual != reference(path):
             raise AssertionError(('intra texture mismatch', source, qp))
     print('Textured pictures, gradients, and color bars match FFmpeg')
+
+
+def check_quantizers(folder):
+    for qp in (1, 6, 12, 18, 24, 32, 40, 51):
+        for w, h in ((50, 54), (128, 96), (320, 180)):
+            source = random.Random(qp).randbytes(w*h*3)
+            path = folder / f'noise-{qp}-{w}.mp4'
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'rawvideo', '-s', f'{w}x{h}',
+                            '-pix_fmt', 'yuv420p', '-i', '-', '-c:v', 'libx264',
+                            '-profile:v', 'baseline', '-qp', str(qp), '-x264-params',
+                            'threads=1:keyint=1:no-deblock=1', path],
+                           input=source, check=True, timeout=10)
+            actual = subprocess.check_output(command(path), timeout=10)
+            if len(actual) != len(source) or actual != reference(path):
+                raise AssertionError(('quantizer mismatch', qp, w, h))
+    print('48 noise frames across eight quantizer settings match FFmpeg')
