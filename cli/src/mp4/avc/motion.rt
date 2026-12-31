@@ -134,7 +134,7 @@ pub fn partition(dx: i64, dy: i64, src: &[u8], weights: &super::weight::Table, y
 
 pub fn decode(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: &[usize], weights: &super::weight::Table,
               dst: &mut [u8], width: usize,
-              run: usize, qp: i64, offset: i64, filter: bool, a: i64, b: i64) -> Option<()> {
+              run: usize, qp: i64, offset: i64, filter: bool, a: i64, b: i64, colocated: &mut [u8]) -> Option<()> {
     let size = dst.len()/3*2;
     let count = size/256;
     let mut context = super::intra::context(size);
@@ -145,6 +145,7 @@ pub fn decode(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: 
     let (u,v) = chroma.split_at_mut(size/4);
     slice(bits, buffer, order, weights, y, u, v, width, run, qp, offset, 0, count,
           &mut context, &mut vectors, &mut quantizers)?;
+    if !colocated.is_empty() { record_zero(&vectors, colocated, width/16, 0, count); }
     if filter {
         filter_picture(y, u, v, width, &mut vectors, order, &quantizers,
                        context.luma_counts(), offset, a, b);
@@ -238,6 +239,22 @@ pub fn map_references(vectors: &mut [(i64,i64,u8)], order: &[usize], cols: usize
                 let at = base+row*4*cols+col;
                 let tag = vectors[at].2;
                 if tag >= 2 { vectors[at].2 = 2+order[(tag-2) as usize] as u8; }
+            }
+        }
+    }
+}
+
+// Spatial direct prediction tests the colocated partition's original list
+// index before deblocking maps that index to a reference picture.
+pub fn record_zero(vectors: &[(i64,i64,u8)], flags: &mut [u8], cols: usize,
+                   first: usize, end: usize) {
+    for i in first..end {
+        let base = (i/cols)*16*cols+(i%cols)*4;
+        for row in 0..4 {
+            for col in 0..4 {
+                let at = base+row*4*cols+col;
+                let (x,y,tag) = vectors[at];
+                if tag == 2 && x >= -1 && x <= 1 && y >= -1 && y <= 1 { flags[at] = 1; }
             }
         }
     }

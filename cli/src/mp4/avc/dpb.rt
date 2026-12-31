@@ -33,6 +33,8 @@ impl Buffer {
         &self.frames[self.slots[0]]
     }
 
+    pub fn count(&self) -> usize { self.count }
+
     pub fn get(&self, index: usize) -> Option<&[u8]> {
         if index >= self.count { return None; }
         Some(&self.frames[self.slots[index]])

@@ -13,6 +13,10 @@ pub struct Picture {
     frame_bits: usize,
     poc_bits: usize,
     poc_delta: bool,
+    direct8: bool,
+    previous_poc: usize,
+    current_poc: usize,
+    colocated: Vec<u8>,
     profile: usize,
     sps: usize,
     max_refs: usize,
@@ -25,7 +29,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     if sets.len() != 2 { return None; }
     let mut s = payload(&sets[0])?;
     let profile = s.take(8)?;
-    if profile != 66 && profile != 77 { return None; }
+    if profile != 66 && profile != 77 && profile != 88 { return None; }
     s.take(16)?; // Constraint flags and level.
     let id = s.ue()?;
     let frame_bits = s.ue()? + 4;
@@ -52,7 +56,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let width = (s.ue()? + 1) * 16;
     let height = (s.ue()? + 1) * 16;
     if width > 8192 || height > 8192 || s.take(1)? != 1 { return None; }
-    s.take(1)?; // Direct 8x8 inference.
+    let direct8 = s.take(1)? != 0;
     // For progressive 4:2:0, both crop units span two luma samples.
     let (left, right, top, bottom) = if s.take(1)? == 1 {
         (2*s.ue()?, 2*s.ue()?, 2*s.ue()?, 2*s.ue()?)
@@ -67,6 +71,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let buffer = super::dpb::new(width * height * 3 / 2, refs);
     Some(Picture { width, height, left, top, visible_width, visible_height,
                    frame_bits, poc_bits, poc_delta, profile, sps: id, max_refs: refs,
+                   direct8, previous_poc: 0, current_poc: 0, colocated: Vec::new(),
                    params, next_frame: None, buffer })
 }
 
@@ -78,6 +83,8 @@ struct Parameters {
     filter_control: bool,
     cabac: bool,
     default_refs: usize,
+    backward_refs: usize,
+    bipred: usize,
     allow_inter: bool,
     weighted: bool,
 }
@@ -89,9 +96,11 @@ fn parameters(nal: &[u8], profile: usize, id: usize) -> Option<Parameters> {
     let cabac = p.take(1)? == 1;
     if (cabac && profile != 77) || p.take(1)? != 0 || p.ue()? != 0 { return None; }
     let default_refs = p.ue()? + 1;
-    if default_refs > 32 || p.ue()? >= 32 { return None; }
+    let backward_refs = p.ue()?+1;
+    if default_refs > 32 || backward_refs > 32 { return None; }
     let weighted = p.take(1)?;
-    p.take(2)?;
+    let bipred = p.take(2)?;
+    if bipred == 3 { return None; }
     let qp = 26 + p.se()?;
     p.se()?;
     let chroma_offset = p.se()?;
@@ -101,7 +110,7 @@ fn parameters(nal: &[u8], profile: usize, id: usize) -> Option<Parameters> {
     let constrained = p.take(1)?;
     if p.take(1)? != 0 { return None; }
     p.finish()?;
-    Some(Parameters { pps, qp, chroma_offset, filter_control, cabac, default_refs,
+    Some(Parameters { pps, qp, chroma_offset, filter_control, cabac, default_refs, backward_refs, bipred,
                       weighted: weighted != 0, allow_inter: constrained == 0 })
 }
 
@@ -157,6 +166,16 @@ fn intra_slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
 }
 
 impl Picture {
+    pub fn reorder(&self) -> bool {
+        self.profile != 66 && !self.params.cabac && self.poc_bits != 0 && self.max_refs >= 2
+    }
+
+    fn anchor(&mut self, h: &Header) {
+        self.previous_poc = self.current_poc;
+        self.current_poc = h.identity.2;
+        self.colocated.clear();
+    }
+
     pub fn capacity(&self) -> usize { self.width*self.height/256 }
 
     pub fn assemble(&mut self, nals: &[&[u8]]) -> Option<()> {
@@ -172,6 +191,7 @@ impl Picture {
         let mut bits = payload(nals[0])?;
         let mut h = self.header(nals[0], &mut bits)?;
         if h.first != 0 { return None; }
+        self.anchor(&h);
         let mut vectors = Vec::new();
         let cabac = self.params.cabac;
         let mut grids = super::arithmetic::history(if cabac { size/256 } else { 0 }, h.inter);
@@ -201,6 +221,10 @@ impl Picture {
                 super::motion::slice(&mut bits, &self.buffer, order, &h.weights, luma, u, v,
                                      self.width, run, h.qp, self.params.chroma_offset, h.first, end,
                                      &mut context, &mut vectors, &mut quantizers)?;
+                if self.reorder() {
+                    if self.colocated.is_empty() { self.colocated.resize(size/16,0u8); }
+                    super::motion::record_zero(&vectors, &mut self.colocated, self.width/16, h.first, end);
+                }
                 super::motion::map_references(&mut vectors, order, self.width/16, h.first, end);
             } else {
                 intra_slice(&mut bits, luma, u, v, self.width, h.first, end, h.qp,
@@ -302,6 +326,7 @@ impl Picture {
         let mut bits = payload(nal)?;
         let h = self.header(nal, &mut bits)?;
         if h.first != 0 { return None; }
+        self.anchor(&h);
         self.next_frame = h.next_frame;
         let (inter,idr,init,active) = (h.inter,h.idr,h.init,h.active);
         let (idc,a,b) = (h.idc,h.a,h.b);
@@ -336,14 +361,16 @@ impl Picture {
             let run = bits.ue()?;
             if run == size/256 {
                 bits.finish()?;
+                if self.reorder() { self.colocated.resize(size/16,1u8); }
                 weights.skip(&mut self.buffer, order[0])?;
                 return Some(());
             }
             if run > size/256 { return None; }
             let mut next = Vec::new();
             next.resize(self.buffer.latest().len(), 0u8);
+            if self.reorder() { self.colocated.resize(size/16,0u8); }
             super::motion::decode(&mut bits, &self.buffer, &order[..active], &weights, &mut next, self.width, run, qp,
-                                  self.params.chroma_offset, idc != 1, a, b)?;
+                                  self.params.chroma_offset, idc != 1, a, b, &mut self.colocated)?;
             self.buffer.advance(Some(next), 0);
             return Some(());
         }
