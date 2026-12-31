@@ -11,19 +11,35 @@ pub struct Bits {
 pub fn payload(nal: &[u8]) -> Option<Bits> {
     let mut data = Vec::with_capacity(nal.len());
     let mut zeros = 0usize;
-    for i in 1..nal.len() {
+    // Copy entire spans between emulation-prevention bytes. A word
+    // without any zero cannot start or extend a prevention sequence.
+    let mut start = 1usize;
+    let mut i = 1usize;
+    while i < nal.len() {
+        if zeros == 0 && i+8 <= nal.len() {
+            let word = u64::from_le_bytes([nal[i],nal[i+1],nal[i+2],nal[i+3],
+                                           nal[i+4],nal[i+5],nal[i+6],nal[i+7]]);
+            if word.wrapping_sub(0x0101010101010101) & !word & 0x8080808080808080 == 0 {
+                i += 8;
+                continue;
+            }
+        }
         let byte = nal[i];
         if zeros == 2 {
             if byte < 3 { return None; }
             if byte == 3 {
                 if i+1 == nal.len() || nal[i+1] > 3 { return None; }
+                data.extend_from_slice(&nal[start..i]);
+                i += 1;
+                start = i;
                 zeros = 0;
                 continue;
             }
         }
         zeros = if byte == 0 { zeros+1 } else { 0 };
-        data.push(byte);
+        i += 1;
     }
+    data.extend_from_slice(&nal[start..]);
     Some(Bits { data, at: 0, transform_mode: false, non_reference: nal[0] & 96 == 0, bottom_field: None })
 }
 
