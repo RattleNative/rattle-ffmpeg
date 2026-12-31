@@ -21,7 +21,7 @@ def benchmark(folder, mode, args):
     with src.open('wb') as f:
         for _ in range(args.frames):
             f.write(rng.randbytes(size))
-    programs = [[TOOL], ['ffmpeg', '-v', 'error', '-filter_threads', '1', '-threads', '1']]
+    programs = [[TOOL], ['ffmpeg', '-v', 'error']]
     if args.scalar:
         programs.append([args.scalar])
     expected = folder / 'expected.raw'
