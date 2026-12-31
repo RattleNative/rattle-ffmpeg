@@ -1,0 +1,54 @@
+// Short-term pictures in descending PicNum order for consecutive frame numbers.
+// Each entry represents a picture even when all its samples match another entry.
+#[derive(Drop)]
+pub struct Buffer {
+    frames: Vec<Vec<u8>>,
+    slots: [usize;16],
+    count: usize,
+    limit: usize,
+}
+
+pub fn new(size: usize, limit: usize) -> Buffer {
+    let mut pixels = Vec::new();
+    pixels.resize(size, 0u8);
+    let mut frames = Vec::new();
+    frames.push(pixels);
+    Buffer { frames, slots: [0usize;16], count: 0, limit }
+}
+
+impl Buffer {
+    pub fn reset(&mut self) -> &mut [u8] {
+        self.frames.truncate(1);
+        self.slots[0] = 0;
+        self.count = 1;
+        &mut self.frames[0]
+    }
+
+    pub fn latest(&self) -> &[u8] {
+        &self.frames[self.slots[0]]
+    }
+
+    pub fn get(&self, index: usize) -> Option<&[u8]> {
+        if index >= self.count { return None; }
+        Some(&self.frames[self.slots[index]])
+    }
+
+    // Shift only the slot indices. An all-skip picture shares its source buffer.
+    pub fn advance(&mut self, next: Option<Vec<u8>>) {
+        self.count = (self.count+1).min(self.limit);
+        let mut used = [false;16];
+        let mut i = self.count;
+        while i > 1 {
+            i -= 1;
+            self.slots[i] = self.slots[i-1];
+            used[self.slots[i]] = true;
+        }
+        if let Some(pixels) = next {
+            let mut slot = 0usize;
+            while used[slot] { slot += 1; }
+            if slot == self.frames.len() { self.frames.push(pixels); }
+            else { self.frames[slot] = pixels; }
+            self.slots[0] = slot;
+        }
+    }
+}

@@ -90,6 +90,7 @@ def check_decode(folder):
     check_rejections(folder)
     check_skip(folder)
     check_motion(folder)
+    check_reference_window(folder)
     check_inter_residuals(folder)
     check_mixed_motion(folder)
     check_p_filter(folder)
@@ -358,8 +359,8 @@ def se(value):
     return ue(2*abs(value) - int(value > 0))
 
 
-def motion_stream(cols, rows):
-    sps = bytes([66, 0xc0, 30]) + pack(ue(0)*2 + ue(2) + ue(1) + '0' +
+def motion_stream(cols, rows, refs=1):
+    sps = bytes([66, 0xc0, 30]) + pack(ue(0)*2 + ue(2) + ue(refs) + '0' +
                                        ue(cols-1) + ue(rows-1) + '11001')
     pps = pack(ue(0)*2 + '00' + ue(0)*3 + '000' + ue(0)*3 + '1001')
     return nal(0x67, sps) + nal(0x68, pps)
@@ -557,3 +558,14 @@ def check_vector_threshold(folder):
             if changed != (dx == 4):
                 raise AssertionError(('unexpected motion threshold', dx, start))
     print('Motion filtering starts at four quarter samples on all three planes')
+
+
+def check_reference_window(folder):
+    stream = motion_stream(1, 1, refs=3)
+    for seed in (24, 53):
+        stream += motion_idr(1, seed)
+        for frame in range(1, 20):
+            blocks = ue(1) if frame%4 in (1, 2) else inter_block(1, -1)
+            stream += p_slice(frame, blocks)
+    compare_motion(folder / 'reference-window.mp4', stream, 40*384)
+    print('Short-term reference window matches FFmpeg across skips, wraparound, and IDR resets')
