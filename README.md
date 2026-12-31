@@ -138,7 +138,7 @@ P pictures require consecutive reference frames. The decoder accepts a replaceme
 
 ### Non-reference B pictures
 
-The decoder supports spatial and temporal direct prediction with CAVLC in Main and Extended profiles and with CABAC in Main profile. Use picture order count type 0, at least two short-term reference slots, default reference list ordering for B slices, and unweighted biprediction. Reference B pictures, including hierarchical B references, remain unsupported.
+For progressive streams, the decoder supports spatial and temporal direct prediction with CAVLC in Main and Extended profiles and with CABAC in Main profile. Use picture order count type 0, at least two short-term reference slots, default reference list ordering for B slices, and unweighted biprediction. Reference B pictures, including hierarchical B references, remain unsupported.
 
 The decoder can hold up to two future reference pictures for display. B pictures must arrive in increasing display order. Each partition can use one reference list or the rounded average of both predictions. Temporal direct prediction scales the colocated motion vector using the distances between pictures. The decoder drains pending pictures at IDR boundaries and at the end of the stream.
 
@@ -158,23 +158,25 @@ The decoder accepts top-field-first Main profile streams with one reference fiel
 
 The decoder adjusts chroma motion for opposite-parity references and filters each field separately. It interleaves the cropped top and bottom rows of each Y, U, and V plane without deinterlacing. It holds a complete pair until the next top field is decoded or the input ends. A missing bottom field causes an error.
 
-### MBAFF intra pictures
+### MBAFF pictures
 
-Macroblock-adaptive frame/field coding (MBAFF) lets each vertical pair of macroblocks use frame rows or alternating field rows. The decoder supports Main profile reference frames with one CAVLC I slice per sample and picture order count type 0. It handles Intra4x4, Intra16x16, and PCM blocks. It filters mixed boundaries using the quantizer of each neighboring macroblock and holds one picture until the next reference sample or end of input.
+Macroblock-adaptive frame/field coding (MBAFF) lets each vertical pair of macroblocks use frame rows or alternating field rows. Use Main profile, picture order count type 0, one CAVLC slice per picture, and default reference lists. The decoder supports I and unweighted P pictures, including leading non-reference P pictures that precede the IDR in display order. Non-reference B pictures require spatial direct prediction, 8x8 direct inference, unweighted prediction, and one future reference frame.
 
-The following example compares cropped MBAFF frames against FFmpeg. MBAFF P and B slices, CABAC, and multiple slices per MBAFF picture remain unsupported.
+The decoder reads alternate rows for field motion compensation, adjusts chroma for the reference field's parity, and filters mixed boundaries using both neighboring quantizers. It holds one reference frame until the next reference sample or end of input. MBAFF CABAC, temporal direct mode, weighted prediction, reference B pictures, and multiple slices per picture remain unsupported.
+
+This example interlaces moving frames, encodes runs of two B pictures, and compares the complete output against FFmpeg.
 
 ```sh
-ffmpeg -v error -f lavfi -i testsrc2=s=192x108:r=4:d=1 \
+ffmpeg -v error -f lavfi -i testsrc2=s=320x240:r=32:d=1 \
   -vf interlace=scan=tff:lowpass=off -c:v libx264 -profile:v main -crf 23 \
-  -x264-params threads=1:keyint=1:cabac=0:tff=1:deblock=2,1 mbaff.mp4
+  -x264-params threads=1:ref=3:bframes=2:b-pyramid=none:b-adapt=0:direct=spatial:weightb=0:weightp=0:scenecut=0:cabac=0:tff=1 mbaff.mp4
 ./build/rffmpeg -i mbaff.mp4 -an -pix_fmt yuv420p -f rawvideo mbaff.yuv
 ffmpeg -v error -i mbaff.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvideo - | cmp mbaff.yuv -
 ```
 
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **25 of 28 complete streams** matching both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The 25 streams contain 2,546 frames. The other three streams were rejected. See the [verification procedure and limitations](docs/verification.md) to reproduce both results.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **27 of 28 complete streams** matching both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The 27 streams contain 2,726 frames. The decoder rejected the remaining stream, `CVPA1_TOSHIBA_B.264`. See the [verification procedure and limitations](docs/verification.md) to reproduce both results.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 
