@@ -160,7 +160,7 @@ fn residual8(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usiz
         let nc = neighbor(grid, stride/4, at, 4, first);
         let mut group = [0i64;16];
         grid[at] = cavlc::block(bits, nc, 16, &mut group)? as u8;
-        for j in 0..16 { coeff[transform::SCAN8[4*j+k]] = group[scan[j]]; }
+        for j in 0..16 { coeff[bits.scan8(4*j+k)] = group[scan[j]]; }
     }
     transform::add8(plane, stride, y*stride+x, qp, &mut coeff,&bits.scaling[list]);
     Some(())

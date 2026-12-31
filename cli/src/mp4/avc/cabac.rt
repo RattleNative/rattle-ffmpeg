@@ -26,6 +26,10 @@ fn initialize(bits: &mut Bits) -> Option<Decoder> {
 // Frame and field significance contexts are mutually exclusive within
 // a non-MBAFF slice, so reuse the frame slots for the two field tables.
 fn field_states(dec: &mut Decoder, qp: i64, table: usize) {
+    for i in 0..24 {
+        let (m,n) = super::probability::FIELD8[table][i];
+        dec.states[279+i] = state(m,n,qp);
+    }
     for i in 0..122 {
         let (m,n) = super::probability::FIELD[table][i];
         dec.states[105+i] = state(m,n,qp);
@@ -184,15 +188,21 @@ impl Decoder {
     // For 8x8 luma the coded block pattern already signals a nonempty
     // block. The final scan position is implicit if no earlier bin ends it.
     pub fn block8(&mut self, bits: &mut Bits, dst: &mut [i64;64]) -> Option<()> {
-        let sig = [0usize,1,2,3,4,5,5,4,4,3,3,4,4,4,5,5,
+        // Table 9-43 assigns different significance bins to field scans.
+        let sig = if bits.bottom_field.is_some() {
+            [0usize,1,1,2,2,3,3,4,5,6,7,7,7,8,4,5,
+             6,9,10,10,8,11,12,11,9,9,10,10,8,11,12,11,
+             9,9,10,10,8,11,12,11,9,9,10,10,8,13,13,9,
+             9,10,10,8,13,13,9,9,10,10,14,14,14,14,14]
+        } else { [0usize,1,2,3,4,5,5,4,4,3,3,4,4,4,5,5,
                    4,4,4,4,3,3,6,7,7,7,8,9,10,9,8,7,
                    7,6,11,12,13,11,6,7,8,9,14,10,9,8,6,11,
-                   12,13,11,6,9,14,10,9,11,12,13,11,14,10,12];
+                   12,13,11,6,9,14,10,9,11,12,13,11,14,10,12] };
         let mut positions = [0usize;64];
         let mut count = 0usize;
         for i in 0..64 {
             if i == 63 || self.bin(bits, 279+sig[i])? != 0 {
-                positions[count] = super::transform::SCAN8[i];
+                positions[count] = bits.scan8(i);
                 count += 1;
                 let last = if i == 0 { 0 } else if i < 32 { 1+i/16 }
                            else if i < 48 { 3+(i-32)/8 } else { 5+(i-48)/4 };

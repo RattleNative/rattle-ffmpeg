@@ -45,6 +45,11 @@ pub fn payload(nal: &[u8]) -> Option<Bits> {
 }
 
 impl Bits {
+    pub fn scan8(&self, index: usize) -> usize {
+        if self.bottom_field.is_some() { super::transform::FIELD8[index] }
+        else { super::transform::SCAN8[index] }
+    }
+
     // H.264 Table 8-13. Chroma DC uses raster order in either mode.
     pub fn scan(&self) -> [usize;16] {
         if self.bottom_field.is_some() {
