@@ -166,6 +166,16 @@ fn intra_slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
     bits.finish()
 }
 
+fn filter_settings(bits: &mut Bits, enabled: bool) -> Option<(usize, i64, i64)> {
+    let idc = if enabled { bits.ue()? } else { 0 };
+    if idc > 2 { return None; }
+    let (a, b) = if enabled && idc != 1 {
+        (2*bits.se()?, 2*bits.se()?)
+    } else { (0i64, 0i64) };
+    if a < -12 || a > 12 || b < -12 || b > 12 { return None; }
+    Some((idc, a, b))
+}
+
 impl Picture {
     pub fn reorder(&self) -> bool {
         self.profile != 66 && !self.params.cabac && self.poc_bits != 0 && self.max_refs >= 2
@@ -306,12 +316,7 @@ impl Picture {
            bits.take(2)? != 0 { return None; } // Default list ordering.
         let qp = self.params.qp+bits.se()?;
         if qp < 0 || qp > 51 { return None; }
-        let idc = if self.params.filter_control { bits.ue()? } else { 0 };
-        if idc > 2 { return None; }
-        let (a,b) = if self.params.filter_control && idc != 1 {
-            (2*bits.se()?,2*bits.se()?)
-        } else { (0i64,0i64) };
-        if a < -12 || a > 12 || b < -12 || b > 12 { return None; }
+        let (idc, a, b) = filter_settings(&mut bits, self.params.filter_control)?;
         let mut pixels = super::intra::zeros(self.buffer.latest().len());
         super::bidirectional::decode(&mut bits, &self.buffer, &mut pixels, self.width,
                                      &active, &self.colocated, self.direct8, qp,
@@ -356,12 +361,7 @@ impl Picture {
         if init > 2 { return None; }
         let qp = self.params.qp + bits.se()?;
         if qp < 0 || qp > 51 { return None; }
-        let idc = if self.params.filter_control { bits.ue()? } else { 0 };
-        if idc > 2 { return None; }
-        let (a, b) = if self.params.filter_control && idc != 1 {
-            (2*bits.se()?, 2*bits.se()?)
-        } else { (0i64, 0i64) };
-        if a < -12 || a > 12 || b < -12 || b > 12 { return None; }
+        let (idc, a, b) = filter_settings(bits, self.params.filter_control)?;
         Some(Header { first, idr, inter, identity, next_frame, active, order, weights,
                       qp, init, idc, a, b })
     }
