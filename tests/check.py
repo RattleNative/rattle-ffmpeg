@@ -7,6 +7,7 @@ import struct
 import subprocess
 import tempfile
 from time import perf_counter_ns
+from clip import check_clip
 
 ROOT = Path(__file__).resolve().parents[1]
 FIELDS = 'stream=index,time_base,codec_type,codec_tag_string,width,height:format=size,duration'
@@ -125,6 +126,7 @@ def check(folder, rounds):
     compare(av)
     extract(av)
     remux(av)
+    check_clip(av, "0.95", "0.5", 24, 48)
     extract(av, video=True)
     for name, flags in [('audio.m4a', ['-vn']), ('video.mp4', ['-an']),
                         ('signed.mp4', ['-an', '-movflags', '+negative_cts_offsets']),

@@ -57,3 +57,183 @@ fn select(index: Vec<Packet>, movie: &Movie, span: &Span) -> Option<Vec<Packet>>
     }
     Some(result)
 }
+
+fn put(buf: &mut Vec<u8>, value: u32) {
+    buf.extend_from_slice(&value.to_be_bytes());
+}
+
+fn begin(buf: &mut Vec<u8>, tag: &[u8]) -> usize {
+    let start = buf.len();
+    put(buf, 0);
+    buf.extend_from_slice(tag);
+    start
+}
+
+fn finish(buf: &mut Vec<u8>, start: usize) {
+    let size = (buf.len() - start) as u32;
+    buf[start..start+4].copy_from_slice(&size.to_be_bytes());
+}
+
+#[unconfined]
+fn inherit(file: &mut File, buf: &mut Vec<u8>, parent: Region, tag: &[u8]) -> Option<usize> {
+    let area = child(file, parent, tag)?;
+    let len = (area.end - area.start) as usize;
+    if len > 1048576 { return None; }
+    let start = begin(buf, tag);
+    buf.resize(start + 8 + len, 0u8);
+    read(file, area, &mut buf[start+8..])?;
+    finish(buf, start);
+    Some(start + 8)
+}
+
+fn duration(buf: &mut [u8], base: usize, track: bool, ticks: u32) -> Option<usize> {
+    let version = *buf.get(base)?;
+    let extra = if track { 4usize } else { 0usize };
+    let offset = base + extra + if version == 0 { 16usize } else { 24usize };
+    if version > 1 || offset + 8 > buf.len() { return None; }
+    if version == 0 {
+        buf[offset..offset+4].copy_from_slice(&ticks.to_be_bytes());
+    } else {
+        buf[offset..offset+8].copy_from_slice(&(ticks as u64).to_be_bytes());
+    }
+    Some(offset - 4)
+}
+
+// Encode consecutive identical sample deltas as one run.
+fn runs(buf: &mut Vec<u8>, tag: &[u8], values: &[u32]) {
+    let start = begin(buf, tag);
+    put(buf, 0);
+    put(buf, 0);
+    let mut count = 0u32;
+    let mut i = 0usize;
+    while i < values.len() {
+        let mut j = i + 1;
+        while j < values.len() && values[j] == values[i] { j += 1; }
+        put(buf, (j - i) as u32);
+        put(buf, values[i]);
+        count += 1;
+        i = j;
+    }
+    buf[start+12..start+16].copy_from_slice(&count.to_be_bytes());
+    finish(buf, start);
+}
+
+#[unconfined]
+fn write_track(file: &mut File, buf: &mut Vec<u8>, track: &Track, stream: usize,
+               samples: &[Packet], span: &Span, patches: &mut Vec<usize>) -> Option<()> {
+    let mut deltas = Vec::new();
+    let mut offsets = Vec::new();
+    let mut sync = Vec::new();
+    let mut total = 0i64;
+    let mut first = None;
+    let mut composition = false;
+    for p in samples.iter() {
+        if p.stream != stream { continue; }
+        if first.is_none() {
+            if !p.key { return None; }
+            first = Some(p.dts);
+        }
+        if p.duration == 0 || p.dts != first?.checked_add(total)? { return None; }
+        total += p.duration as i64;
+        if total >= 4294967295 { return None; }
+        deltas.push(p.duration);
+        let offset = p.pts.checked_sub(p.dts)?;
+        if offset < 0 || offset > 2147483647 { return None; }
+        if offset > 0 { composition = true; }
+        offsets.push(offset as u32);
+        if p.key { sync.push(deltas.len() as u32); }
+    }
+    let origin = rescale(span.start, span.scale, track.scale as i64)?;
+    let skip = origin.checked_sub(first?)?;
+    if skip < 0 || skip > 2147483647 { return None; }
+    let length = (span.end - span.start) as u32;
+    let trak = begin(buf, b"trak");
+    let tkhd = inherit(file, buf, track.container, b"tkhd")?;
+    duration(buf, tkhd, true, length)?;
+    let edts = begin(buf, b"edts");
+    let elst = begin(buf, b"elst");
+    for value in [0u32, 1, length, skip as u32, 65536].iter() { put(buf, *value); }
+    finish(buf, elst);
+    finish(buf, edts);
+
+    let media = child(file, track.container, b"mdia")?;
+    let info = child(file, media, b"minf")?;
+    let mdia = begin(buf, b"mdia");
+    let mdhd = inherit(file, buf, media, b"mdhd")?;
+    duration(buf, mdhd, false, total as u32)?;
+    inherit(file, buf, media, b"hdlr")?;
+    let minf = begin(buf, b"minf");
+    if track.video { inherit(file, buf, info, b"vmhd")?; }
+    else { inherit(file, buf, info, b"smhd")?; }
+    inherit(file, buf, info, b"dinf")?;
+    let stbl = begin(buf, b"stbl");
+    inherit(file, buf, track.table, b"stsd")?;
+    runs(buf, b"stts", &deltas);
+    if composition { runs(buf, b"ctts", &offsets); }
+    if sync.len() != deltas.len() {
+        let stss = begin(buf, b"stss");
+        put(buf, 0);
+        put(buf, sync.len() as u32);
+        for n in sync.iter() { put(buf, *n); }
+        finish(buf, stss);
+    }
+    // Use one sample per chunk. Patch absolute file offsets once moov is complete.
+    let stsc = begin(buf, b"stsc");
+    for value in [0u32, 1, 1, 1, 1].iter() { put(buf, *value); }
+    finish(buf, stsc);
+    let stsz = begin(buf, b"stsz");
+    put(buf, 0);
+    put(buf, 0);
+    put(buf, deltas.len() as u32);
+    for p in samples.iter() {
+        if p.stream == stream { put(buf, p.size as u32); }
+    }
+    finish(buf, stsz);
+    let co64 = begin(buf, b"co64");
+    put(buf, 0);
+    put(buf, deltas.len() as u32);
+    for (i, p) in samples.iter().enumerate() {
+        if p.stream == stream {
+            patches[i] = buf.len();
+            buf.extend_from_slice(&0u64.to_be_bytes());
+        }
+    }
+    finish(buf, co64);
+    finish(buf, stbl);
+    finish(buf, minf);
+    finish(buf, mdia);
+    finish(buf, trak);
+    Some(())
+}
+
+#[unconfined]
+pub fn cut(file: &mut File, movie: &Movie, start: i64, length: i64) -> Option<()> {
+    let video = packets::select(movie, true)?;
+    if movie.tracks.len() > 2 || &movie.tracks[video].tag[..] != b"avc1" { return None; }
+    for t in movie.tracks.iter() {
+        if !t.video && &t.tag[..] != b"mp4a" { return None; }
+    }
+    let (brands, area) = remux::headers(file, movie.size)?;
+    let index = packets::index(file, movie)?;
+    let span = bounds(&index, video, movie.tracks[video].scale as i64, start, length)?;
+    let samples = select(index, movie, &span)?;
+    let mut buf = Vec::new();
+    let mvhd = inherit(file, &mut buf, area, b"mvhd")?;
+    let scale = duration(&mut buf, mvhd, false, (span.end - span.start) as u32)?;
+    buf[scale..scale+4].copy_from_slice(&(span.scale as u32).to_be_bytes());
+    let mut patches = Vec::new();
+    patches.resize(samples.len(), 0usize);
+    for (i, t) in movie.tracks.iter().enumerate() {
+        write_track(file, &mut buf, t, i, &samples, &span, &mut patches)?;
+    }
+    if buf.len() > 67108864 { return None; }
+    let mut pos = (brands.len() + buf.len() + 32) as u64;
+    let mdat = pos - 16;
+    for (i, p) in samples.iter().enumerate() {
+        let off = patches[i];
+        buf[off..off+8].copy_from_slice(&pos.to_be_bytes());
+        pos = pos.checked_add(p.size)?;
+    }
+    eprintln!("Selected video ticks [{}, {}) at {} ticks per second", span.start, span.end, span.scale);
+    remux::write_movie(file, &brands, &buf, &samples, pos - mdat)
+}

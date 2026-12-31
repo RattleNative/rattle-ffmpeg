@@ -2,18 +2,46 @@
 mod mp4;
 
 #[derive(Drop)]
-enum Output { Adts, AnnexB, Mp4 }
+enum Output { Adts, AnnexB, Mp4, Clip(i64, i64) }
+
+fn micros(text: &str) -> Option<i64> {
+    let mut value = 0i64;
+    let mut decimal = false;
+    let mut digits = 0usize;
+    for c in text.as_bytes().iter() {
+        if *c == 46 && !decimal {
+            decimal = true;
+        } else {
+            if *c < 48 || *c > 57 { return None; }
+            value = value.checked_mul(10)?.checked_add((*c - 48) as i64)?;
+            if decimal { digits += 1; }
+        }
+    }
+    if text.is_empty() || digits > 6 || (decimal && digits == 0) { return None; }
+    for _ in digits..6 { value = value.checked_mul(10)?; }
+    Some(value)
+}
 
 fn input() -> Option<(String, Output)> {
     let mut args = std::env::args().skip(1);
-    if args.next()?.as_str() != "-i" { return None; }
+    let first = args.next()?;
+    let start = if first.as_str() == "-ss" {
+        let time = micros(args.next()?.as_str())?;
+        if args.next()?.as_str() != "-i" { return None; }
+        Some(time)
+    } else if first.as_str() == "-i" { None } else { return None; };
     let path = args.next()?;
-    let (output, codec, format) = match args.next()?.as_str() {
+    let (output, codec, format) = if let Some(time) = start {
+        if args.next()?.as_str() != "-t" { return None; }
+        let length = micros(args.next()?.as_str())?;
+        if length == 0 || args.next()?.as_str() != "-c" { return None; }
+        (Output::Clip(time, length), "", "mp4")
+    } else { match args.next()?.as_str() {
         "-vn" => (Output::Adts, "-c:a", "adts"),
         "-an" => (Output::AnnexB, "-c:v", "h264"),
         "-c" => (Output::Mp4, "", "mp4"),
         _ => return None,
-    };
+    }};
     if codec != "" && args.next()?.as_str() != codec { return None; }
     for arg in ["copy", "-f", format, "-"].iter() {
         if args.next()?.as_str() != *arg { return None; }
@@ -28,6 +56,7 @@ fn main() -> u8 {
         eprintln!("Usage: rffmpeg -i FILE.mp4 -vn -c:a copy -f adts -");
         eprintln!("       rffmpeg -i FILE.mp4 -an -c:v copy -f h264 -");
         eprintln!("       rffmpeg -i FILE.mp4 -c copy -f mp4 -");
+        eprintln!("       rffmpeg -ss START -i FILE.mp4 -t LENGTH -c copy -f mp4 -");
         return 2;
     };
     let Ok(mut file) = std::fs::File::open(&path) else {
@@ -41,6 +70,7 @@ fn main() -> u8 {
     let result = match output {
         Output::Adts => mp4::aac::extract(&mut file, &movie),
         Output::AnnexB => mp4::avc::extract(&mut file, &movie),
+        Output::Clip(start, length) => mp4::clip::cut(&mut file, &movie, start, length),
         Output::Mp4 => mp4::remux::copy(&mut file, &movie),
     };
     if result.is_none() {
