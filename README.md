@@ -91,6 +91,8 @@ Use a **new directory** under an existing parent and the exact playlist name `in
 Use a trusted, complete, nonfragmented MP4 with one avc1 track starting at presentation time zero and optional AAC-LC ending within 100 ms of video. Use closed GOPs and accurate sync flags. Each segment starts on a sync sample at least the requested interval from the previous cut. The last segment may be shorter. The writer indexes the entire source before publishing, retains compressed samples including AAC priming, and shifts both clocks together to avoid negative decode times. It does not apply edit-list trimming. Limits are 16,384 segments and 256 MiB of media per fragment.
 
 
+The [preview benchmark](docs/preview-bench.md) compares FFmpeg and Rattle stream copy through Chromium and hls.js.
+
 ## Experimental H.264 decoding
 
 The native decoder handles subsets of H.264 Baseline, Main, and Extended profiles in MP4. Most camera recordings and web videos use unsupported coding tools. To try a known input, generate three moving test frames as IDR pictures with x264, decode them with Rattle, and compare the raw bytes with FFmpeg.
