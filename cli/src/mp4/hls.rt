@@ -98,10 +98,11 @@ fn plan(video: &[Packet], audio: &[Packet], vs: i64, rate: i64, target: i64)
         latest_pts = latest_pts.max(p.pts);
         last = last.max(p.pts.checked_add(p.duration as i64)?);
     }
-    let end = micros(last, vs)?;
+    let mut end = micros(last, vs)?;
     if let Some(p) = audio.last() {
         let audio_end = micros(p.pts.checked_add(p.duration as i64)?, rate)?;
         if audio_end < end - 100000 || audio_end > end + 100000 { return None; }
+        end = end.max(audio_end);
     }
     segments.push(Segment { video_end: video.len(), audio_end: audio.len(),
                             length: end - micros(start, vs)? });

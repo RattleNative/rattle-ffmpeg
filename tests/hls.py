@@ -1,5 +1,6 @@
 """Check fMP4 EVENT playlists, sample identity and the shared A/V clock."""
 from fractions import Fraction
+from math import ceil
 import subprocess
 
 from clip import TOOL, frames, packets
@@ -18,7 +19,15 @@ def check_hls(src, interval, lengths):
     data = playlist.read_text()
     lines = data.splitlines()
     assert lines[:3] == ['#EXTM3U', '#EXT-X-VERSION:7', '#EXT-X-PLAYLIST-TYPE:EVENT']
-    assert lines[3] == '#EXT-X-TARGETDURATION:' + str(max(1, (max(lengths) + 29) // 30))
+    before = packets(src)
+    durations = [Fraction(n, 30) for n in lengths]
+    # The packager keeps complete AAC samples, including encoder padding.
+    for i, stream in enumerate(before['streams']):
+        if stream['codec_type'] == 'audio':
+            p = next(p for p in reversed(before['packets']) if p['stream_index'] == i)
+            end = (p['pts'] + p['duration']) * Fraction(stream['time_base'])
+            durations[-1] = max(durations[-1], end - sum(durations[:-1]))
+    assert lines[3] == '#EXT-X-TARGETDURATION:' + str(ceil(max(durations)))
     assert lines[4] == '#EXT-X-MAP:URI="init.mp4"'
     assert lines[-1] == '#EXT-X-ENDLIST'
     assert len(lines) == 6 + 2 * len(lengths)
@@ -27,14 +36,14 @@ def check_hls(src, interval, lengths):
     with combined.open('wb') as out:
         out.write(init)
         for i, count in enumerate(lengths):
-            assert lines[5 + 2*i] == f'#EXTINF:{count / 30:.6f},'
+            assert lines[5 + 2*i] == f'#EXTINF:{float(durations[i]):.6f},'
             assert lines[6 + 2*i] == f's{i}.m4s'
             segment = (dest / f's{i}.m4s').read_bytes()
             out.write(segment)
             single = dest / 'single.mp4'
             single.write_bytes(init + segment)
             assert len(frames(single)) == count
-    before, after = packets(src), packets(combined)
+    after = packets(combined)
     assert before['streams'] == after['streams']
     shifts = []
     for i, stream in enumerate(before['streams']):
@@ -63,6 +72,16 @@ def reject_hls(src, interval, code):
 
 
 def check_layouts(src):
+    for duration in ('3.05', '3.15'):
+        tail = src.with_name(f'audio-tail-{duration}.mp4')
+        subprocess.run(['ffmpeg', '-v', 'error', '-i', src, '-f', 'lavfi', '-i',
+                        f'anullsrc=r=48000:cl=mono:d={duration}', '-map', '0:v', '-map', '1:a',
+                        '-c:v', 'copy', '-c:a', 'aac', tail], check=True, timeout=10)
+        if duration == '3.15':
+            reject_hls(tail, '4', 1)
+        else:
+            check_hls(tail, '4', [90])
+
     # HLS builds a new init segment and can ignore top-level user metadata.
     tagged = src.with_name('uuid.mp4')
     tagged.write_bytes(src.read_bytes() + (28).to_bytes(4, 'big') + b'uuid' + bytes(range(16)) + b'test')
