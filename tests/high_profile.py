@@ -30,6 +30,7 @@ def promote(stream, extension):
 def check_high(folder):
     check_prediction(folder)
     check_pipeline(folder)
+    check_post_idr_slots(folder)
     for mode in ('spatial', 'temporal'):
         for coder in (0, 1):
             check_inter8(folder, coder, 1, mode)
@@ -227,3 +228,30 @@ def check_pipeline(folder):
     result = traced_decode(bad, dest)
     assert result.returncode == 1 and not dest.exists()
     print('Concurrent CABAC frames match FFmpeg and release waiters on a truncated reference')
+
+
+def check_post_idr_slots(folder):
+    src = folder / 'ref-skip.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                    'color=orange:s=160x128:r=8:d=1', '-c:v', 'libx264', '-profile:v', 'main',
+                    '-qp', '24', '-x264-params',
+                    'threads=1:ref=3:keyint=4:scenecut=0:bframes=0:weightp=0:cabac=1', src],
+                   check=True, timeout=10)
+    expected = reference(src)
+    assert traced_decode(src).stdout == expected
+    report = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
+                                      'packet=pos', '-of', 'csv=p=0', src], text=True)
+    for index in (1, 5):
+        # First P after the initial or second IDR. Declare two active refs
+        # instead of one, consuming two alignment bits. P-skip uses only #0.
+        data = bytearray(src.read_bytes())
+        pos = int(report.splitlines()[index])+4
+        header = ''.join(f'{b:08b}' for b in data[pos:pos+4])
+        assert header[8:21] == ue(0)+ue(5)+ue(0)+'0001'+'1'+ue(0)
+        assert header.endswith('1111')
+        data[pos:pos+4] = pack(header[:20]+ue(1)+header[21:-2])
+        changed = folder / f'extra-reference-{index}.mp4'
+        changed.write_bytes(data)
+        result = traced_decode(changed, parallel=False)
+        assert result.returncode == 0 and result.stdout == expected == reference(changed)
+    print('Unused reference slots after both IDRs select sequential decoding')

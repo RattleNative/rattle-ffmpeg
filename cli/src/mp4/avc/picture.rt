@@ -933,6 +933,13 @@ impl Picture {
             let mut bits = payload(nal)?;
             let h = self.header(nal,&mut bits)?;
             if h.first != 0 || (!h.inter && !h.idr) { return None; }
+            // Workers acquire every active slot up front. After an IDR a
+            // slice may declare unused slots that only lazy lookup can handle.
+            if h.inter {
+                for slot in h.order[..h.active].iter() {
+                    if *slot >= self.buffer.count() { return None; }
+                }
+            }
             self.next_frame = h.next_frame;
             // Header parsing needs only the sliding window size and list order.
             if h.idr { self.buffer.reset(); } else { self.buffer.advance(None,0); }
