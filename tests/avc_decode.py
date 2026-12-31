@@ -1149,7 +1149,7 @@ def check_field_boundaries(folder):
 def check_mbaff_pairs(folder):
     # Two rows of pairs. PCM on the left supplies distinct alternating lines.
     # Horizontal prediction on the right must preserve them in either mode.
-    sps = bytes([77, 0x40, 30]) + pack(ue(0)*4+ue(1)+'0'+ue(1)*2+'011001')
+    sps = bytes([77, 0x40, 30]) + pack(ue(0)*4+ue(3)+'0'+ue(1)*2+'011001')
     pps = pack(ue(0)*2+'00'+ue(0)*3+'000'+ue(0)*3+'1001')
     header = ue(0)+ue(7)+ue(0)+'00000'+ue(0)+'000000'+se(0)+ue(1)
     data = bytearray()
@@ -1174,6 +1174,11 @@ def check_mbaff_pairs(folder):
     compare_motion(path, nal(0x67, sps)+nal(0x68, pps)+packet, len(expected))
     if reference(path) != expected:
         raise AssertionError('Mixed MBAFF prediction changed display rows')
+    # An IDR resets the DPB even if the SPS allows several references.
+    second_header = ue(0)+ue(7)+ue(0)+'00000'+ue(1)+'000000'+se(0)+ue(1)+'1'+ue(25)
+    second = nal(0x65, pack(second_header)+data[5:])
+    compare_motion(folder / 'pair-reset.mp4', nal(0x67, sps)+nal(0x68, pps)+packet+second,
+                   2*len(expected))
     print('Horizontal MBAFF prediction preserves rows across both mixed boundaries')
     # Patch one sample without changing MP4 offsets or sizes.
     original = path.read_bytes()

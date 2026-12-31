@@ -332,7 +332,7 @@ impl Picture {
         // A leading P or B picture can precede an MBAFF IDR in display order.
         // Keep that IDR pending until another reference sample or end of input.
         let delay = self.mbaff || (self.reorder() && slices[0][0] & 31 != 5);
-        let keep = if delay && self.max_refs >= 3 { 1usize } else { 0usize };
+        let keep = if !self.mbaff && delay && self.max_refs >= 3 { 1usize } else { 0usize };
         self.drain(output,keep)?;
         self.assemble(slices,output)?;
         self.pending += 1;
