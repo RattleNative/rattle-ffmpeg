@@ -12,6 +12,7 @@ mod mbaff;
 mod motion;
 mod weight;
 mod picture;
+mod paff;
 mod vlc;
 mod cavlc;
 mod transform;

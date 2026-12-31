@@ -234,7 +234,7 @@ pub fn slice(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: &
                 let (dx,dy) = if skip { (0i64,0i64) } else { (bits.se()?,bits.se()?) };
                 // Opposite fields sample 4:2:0 chroma a quarter row apart.
                 let shift = if let Some(bottom) = bits.bottom_field {
-                    if order[index]%2 == 1 { 0i64 } else if bottom { 2 } else { -2 }
+                    if order[index]%2 == (if bottom && bits.non_reference { 0 } else { 1 }) { 0i64 } else if bottom { 2 } else { -2 }
                 } else { 0i64 };
                 partition(dx, dy, buffer.get(order[index])?, weights, y, u, v, width, vectors,
                           x, top, bw, bh, skip, 2+index as u8, first, shift)?;

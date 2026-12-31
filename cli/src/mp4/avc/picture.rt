@@ -10,6 +10,7 @@ pub struct Picture {
     mbaff: bool,
     mb_motion: Vec<u8>,
     bottom: bool,
+    pending_field: Vec<u8>,
     left: usize,
     top: usize,
     visible_width: usize,
@@ -87,7 +88,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let height = if mbaff { height*2 } else { height };
     let top = if mbaff { top*2 } else { top };
     let buffer = super::dpb::new(width * height * 3 / 2, if fields { refs*2 } else { refs });
-    Some(Picture { width, height, fields, mbaff, mb_motion: Vec::new(), bottom: false, left, top, visible_width, visible_height,
+    Some(Picture { width, height, fields, mbaff, mb_motion: Vec::new(), bottom: false, pending_field: Vec::new(), left, top, visible_width, visible_height,
                    frame_bits, poc_bits, poc_delta, profile, sps: id, max_refs: refs,
                    direct8, pending: 0, older_motion: Vec::new(), current_poc: 0,
                    displayed: 0, distances: [0usize;16], colocated: Vec::new(),
@@ -304,6 +305,14 @@ impl Picture {
             // A non-reference picture can precede the first pair in display
             // order. Wait for a valid next anchor before releasing the pair.
             if !self.bottom && self.buffer.count() >= 2 { self.write_pair(output)?; }
+            // Track distance from the newest reference in field slots.
+            // A frame contributes two fields with the same picture order.
+            let modulus = 1usize << self.poc_bits;
+            let gap = (h.identity.2+modulus-self.current_poc)%modulus;
+            let added = if whole { 2usize } else { 1usize };
+            for i in 1..17-added { self.distances[16-i] = self.distances[16-i-added]+gap; }
+            if whole { self.distances[1] = 0; }
+            self.displayed = if h.idr { modulus/2+1 } else if self.bottom { self.displayed+gap } else { gap };
             self.current_poc = h.identity.2;
             self.bottom = field && !self.bottom;
         }
@@ -335,7 +344,10 @@ impl Picture {
 
     #[unconfined]
     pub fn present<W: Write + Drop>(&mut self, slices: &[&[u8]], output: &mut W) -> Option<()> {
-        if self.fields { return self.assemble(slices,output); }
+        if self.fields {
+            if !self.pending_field.is_empty() { return None; }
+            return self.assemble(slices,output);
+        }
         // A leading P or B picture can precede an MBAFF IDR in display order.
         // Keep that IDR pending until another reference sample or end of input.
         let delay = self.mbaff || (self.reorder() && slices[0][0] & 31 != 5);
@@ -349,7 +361,12 @@ impl Picture {
 
     #[unconfined]
     fn write_pair<W: Write + Drop>(&self, output: &mut W) -> Option<()> {
-        let pair = [self.buffer.get(1)?, self.buffer.get(0)?];
+        self.write_fields(output,self.buffer.get(1)?,self.buffer.get(0)?)
+    }
+
+    #[unconfined]
+    fn write_fields<W: Write + Drop>(&self, output: &mut W, top: &[u8], bottom: &[u8]) -> Option<()> {
+        let pair = [top,bottom];
         let mut plane = 0usize;
         for divisor in [1usize,2,2].iter() {
             let stride = self.width / *divisor;
@@ -367,26 +384,64 @@ impl Picture {
 
     #[unconfined]
     pub fn finish<W: Write + Drop>(&mut self, output: &mut W) -> Option<()> {
-        if self.bottom { return None; }
+        if self.bottom || !self.pending_field.is_empty() { return None; }
         if self.fields { return self.write_pair(output); }
         self.drain(output,0)
     }
 
     #[unconfined]
     fn write_pixels<W: Write + Drop>(&self, output: &mut W, pixels: &[u8]) -> Option<()> {
-        if self.width == self.visible_width && self.height == self.visible_height {
+        let height = if self.fields { 2*self.height } else { self.height };
+        let top = if self.fields { 2*self.top } else { self.top };
+        if self.width == self.visible_width && height == self.visible_height {
             return output.write_all(pixels).ok();
         }
         let mut plane = 0usize;
         for divisor in [1usize, 2, 2].iter() {
             let stride = self.width / *divisor;
-            let start = plane + (self.top / *divisor)*stride + self.left / *divisor;
+            let start = plane + (top / *divisor)*stride + self.left / *divisor;
             for row in 0..self.visible_height / *divisor {
                 let at = start + row * stride;
                 output.write_all(&pixels[at..at + self.visible_width / *divisor]).ok()?;
             }
-            plane += stride * (self.height / *divisor);
+            plane += stride * (height / *divisor);
         }
+        Some(())
+    }
+
+    // Non-reference PAFF pictures never enter the sliding reference window.
+    #[unconfined]
+    fn display_paff<W: Write + Drop>(&mut self, nal: &[u8], output: &mut W) -> Option<()> {
+        if self.bottom || self.buffer.count() < 2 || nal[0] != 1 || !self.params.allow_inter { return None; }
+        let mut bits = payload(nal)?;
+        if bits.ue()? != 0 { return None; }
+        let kind = bits.ue()?;
+        if !matches!(kind,0 | 5) || self.params.weighted || self.buffer.count() != 2 { return None; }
+        if bits.ue()? != self.params.pps || Some(bits.take(self.frame_bits)?) != self.next_frame { return None; }
+        let field = bits.take(1)? != 0;
+        let bottom = field && bits.take(1)? != 0;
+        if bottom != !self.pending_field.is_empty() { return None; }
+        if field { bits.bottom_field = Some(bottom); }
+        let poc = bits.take(self.poc_bits)?;
+        if !field && self.params.bottom_delta && bits.se()? != 0 { return None; }
+        let modulus = 1usize << self.poc_bits;
+        let behind = (self.current_poc+modulus-poc)%modulus;
+        if behind <= self.distances[1] || behind > modulus/2 || behind >= self.displayed { return None; }
+        let active = if bits.take(1)? != 0 { bits.ue()?+1 } else { self.params.default_refs };
+        let frames = if field { None } else { Some(self.buffer.woven(self.width)?) };
+        let source = if let Some(view) = &frames { view } else { &self.buffer };
+        if active > source.count() || bits.take(1)? != 0 { return None; }
+        let qp = self.params.qp+bits.se()?;
+        if qp < 0 || qp > 51 { return None; }
+        let (idc,a,b) = filter_settings(&mut bits,self.params.filter_control)?;
+        let mut pixels = super::intra::zeros(source.latest().len());
+        super::paff::predict(&mut bits,source,&mut pixels,self.width,active,qp,self.params.chroma_offset,idc,a,b)?;
+        self.displayed = behind;
+        if !field { return self.write_pixels(output,&pixels); }
+        if bottom {
+            self.write_fields(output,&self.pending_field,&pixels)?;
+            self.pending_field.clear();
+        } else { self.pending_field = pixels; }
         Some(())
     }
 
@@ -433,6 +488,7 @@ impl Picture {
     // wraparound does not require an unbounded presentation queue.
     #[unconfined]
     pub fn display_b<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
+        if self.fields && nals.len() == 1 { return self.display_paff(nals[0],output); }
         if self.mbaff && nals.len() == 1 { return self.display_mbaff(nals[0],output); }
         if !self.reorder() || self.buffer.count() < 2 || self.params.bipred != 0 ||
            !self.params.allow_inter { return None; }
