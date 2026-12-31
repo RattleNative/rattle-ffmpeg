@@ -167,6 +167,7 @@ pub fn slot(list: usize, index: usize, count: usize, future: usize, field: Optio
 
 #[derive(Drop)]
 pub struct Slice {
+    pub kind: usize,
     pub first: usize,
     pub bits: Bits,
     pub spatial: bool,
@@ -180,8 +181,15 @@ pub struct Slice {
 
 pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usize,
               colocated: &[(i16,i16,u8)], future: usize, direct8: bool,
-              scales: &[i64], offset: i64, cabac: bool) -> Option<()> {
+              scales: &[i64], offset: i64, cabac: bool, presentation: &[usize]) -> Option<()> {
     let field = slices[0].bits.bottom_field;
+    let mut lists = [[0usize;16];2];
+    for list in 0..2 {
+        for n in 0..buffer.count() {
+            let rank = slot(list,n,buffer.count(),future,field);
+            lists[list][n] = if presentation.is_empty() { rank } else { presentation[rank] };
+        }
+    }
     let refs = if field.is_some() { buffer.count()+1 } else { buffer.count()+1-future };
     let size = dst.len()/3*2;
     let count = size/256;
@@ -193,7 +201,9 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
         for list in 0..2 { diffs[list].resize(size/16,(0i64,0i64,0u8)); }
     }
     let mut context = intra::context(if cabac { 0 } else { size });
-    let mut history = arithmetic::history(if cabac { count } else { 0 },false);
+    let mut mixed = false;
+    for slice in slices.iter() { mixed = mixed || slice.kind != 1; }
+    let mut history = arithmetic::history(if cabac { count } else { 0 },mixed);
     let mut flags = intra::zeros(if cabac { count } else { 0 });
     let mut quantizers = Vec::new();
     let (y,chroma) = dst.split_at_mut(size);
@@ -210,6 +220,19 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
         let mut prev = 0usize;
         context.first = first;
         if slice.idc != 1 { filter = true; }
+        if slice.kind != 1 {
+            // Non-reference P slices use decoding order even when adjacent
+            // B slices select their references in presentation order.
+            let inter = slice.kind == 0;
+            let dec = if inter { super::cabac::start_inter(bits,qp,slice.init)? }
+                      else { super::cabac::start(bits,qp)? };
+            let mut order = [0usize;16];
+            for n in 0..active[0] { order[n] = n; }
+            let source = if inter { Some(buffer) } else { None };
+            arithmetic::slice(bits,y,u,v,width,qp,offset,&mut quantizers,source,&order[..active[0]],
+                              &super::weight::identity(),dec,&mut [],None,&mut history,first,end)?;
+            continue;
+        }
         let mut decoder = if cabac { Some(super::cabac::start_inter(bits,qp,slice.init)?) }
                           else { None };
         let mut run = if cabac { 0usize } else { bits.ue()? };
@@ -240,7 +263,7 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                             if tag == 255 { continue; }
                             if tag < 2 || (tag-2) as usize >= buffer.count() { return None; }
                             let n = (tag-2) as usize;
-                            let slot = slot(list,n,buffer.count(),future,field);
+                            let slot = lists[list][n];
                             let src = buffer.get(slot)?;
                             motion::predict(&src[..size],y,width,bx,by,1,1,4,mx,my,average);
                             let my = if n%2 == 0 { my } else if let Some(bottom) = field {
@@ -272,7 +295,18 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
         for list in 0..2 {
             for item in grids[list].iter_mut() {
                 if item.2 >= 2 && item.2 != 255 {
-                    item.2 = 2+slot(list,(item.2-2) as usize,buffer.count(),future,field) as u8;
+                    item.2 = 2+lists[list][(item.2-2) as usize] as u8;
+                }
+            }
+        }
+        // I/P motion tags already name physical slots. Merge only after
+        // mapping B list indices, before filtering across slice boundaries.
+        if mixed {
+            let vectors = history.motion();
+            for i in 0..vectors.len() {
+                if vectors[i].2 != 0 {
+                    grids[0][i] = vectors[i];
+                    grids[1][i] = (0,0,255);
                 }
             }
         }
