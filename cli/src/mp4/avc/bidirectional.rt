@@ -131,6 +131,7 @@ pub fn decode(bits: &mut Bits, buffer: &Buffer, dst: &mut [u8], width: usize,
                     for list in 0..2 {
                         let (mx,my,tag) = grids[list][by*pitch+bx];
                         if tag == 255 { continue; }
+                        if tag < 2 || (tag-2) as usize >= buffer.count() { return None; }
                         let n = (tag-2) as usize;
                         let slot = if list == 0 { (n+1)%buffer.count() } else { n };
                         let src = buffer.get(slot)?;
