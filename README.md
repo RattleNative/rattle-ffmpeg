@@ -124,7 +124,7 @@ The fast path preflights up to 2,048 video samples and 32 MiB of compressed vide
 
 ### High profile subset
 
-The decoder supports progressive 8-bit 4:2:0 High profile I, P and non-reference B pictures with 4x4 and 8x8 luma transforms. Both CAVLC and CABAC support all nine Intra8x8 prediction modes. The frame scan and CABAC initialization follow [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264/en), Tables 8-14, 9-16 and 9-24.
+The decoder supports progressive and interlaced 8-bit 4:2:0 High profile I, P and non-reference B pictures with 4x4 and 8x8 luma transforms. Both CAVLC and CABAC support all nine Intra8x8 prediction modes. The frame and field scans and CABAC contexts follow [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264/en), Tables 8-14, 9-16, 9-24, and 9-43.
 
 The decoder accepts flat, default, and custom 4x4 and 8x8 scaling lists in the sequence and picture parameter sets. Use equal Cb and Cr quantizer offsets and disable transform bypass. Progressive B pictures support explicit and implicit weights with the reference ordering described below. Disable hierarchical B pictures with `b-pyramid=none`. See the [decode benchmark](docs/decode-bench.md) for reproducible x264 inputs and single-thread and automatic FFmpeg comparisons.
 
@@ -185,15 +185,15 @@ Picture-adaptive frame/field coding (PAFF) lets a stream switch between full fra
 
 CAVLC supports I and P references, single-slice leading non-reference P pictures, and temporal direct B pictures. Switching between frames and fields requires CAVLC and picture order count type 0.
 
-For separate fields, both CAVLC and CABAC support I and P reference fields and unweighted B fields with multiple slices. Temporal direct prediction can use either of two pending reference pairs. Spatial direct prediction requires a field-coded future pair. Separate fields also support picture order count type 1 with a single positive reference offset per cycle.
+For separate fields in Main and High profiles, both CAVLC and CABAC support I and P reference fields and unweighted B fields with multiple slices. Temporal direct prediction can use either of two pending reference pairs. Spatial direct prediction requires a field-coded future pair. High profile complementary fields may share a picture order count. Separate fields also support picture order count type 1 with a single positive reference offset per cycle.
 
 The decoder adjusts chroma motion for opposite-parity references and filters each field separately. It interleaves the cropped top and bottom rows of each Y, U, and V plane without deinterlacing. It delays reference output so intervening pictures can appear in display order. A missing bottom field causes an error.
 
 ### MBAFF pictures
 
-Macroblock-adaptive frame/field coding (MBAFF) lets each vertical pair of macroblocks use frame rows or alternating field rows. Use Main profile, picture order count type 0, one CAVLC slice per picture, and default reference lists. The decoder supports I and unweighted P pictures, including leading non-reference P pictures that precede the IDR in display order. Non-reference B pictures require spatial direct prediction, 8x8 direct inference, unweighted prediction, and one future reference frame.
+Macroblock-adaptive frame/field coding (MBAFF) lets each vertical pair of macroblocks use frame rows or alternating field rows. Use Main or High profile, picture order count type 0, one CAVLC or CABAC slice per picture, and default reference lists. The decoder supports I and unweighted P pictures, including leading non-reference P pictures that precede the IDR in display order. Non-reference B pictures require spatial direct prediction, 8x8 direct inference, unweighted prediction, and one future reference frame.
 
-The decoder reads alternate rows for field motion compensation, adjusts chroma for the reference field's parity, and filters mixed boundaries using both neighboring quantizers. It holds one reference frame until the next reference sample or end of input. MBAFF CABAC, temporal direct mode, weighted prediction, reference B pictures, and multiple slices per picture remain unsupported.
+The decoder reads alternate rows for field motion compensation, adjusts chroma for the reference field's parity, and filters mixed boundaries using both neighboring quantizers. It holds one reference frame until the next reference sample or end of input. MBAFF temporal direct mode, weighted prediction, reference B pictures, and multiple slices per picture remain unsupported.
 
 This example interlaces moving frames, encodes runs of two B pictures, and compares the complete output against FFmpeg.
 
@@ -207,7 +207,7 @@ ffmpeg -v error -i mbaff.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvi
 
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **57 of 57 complete streams** in the pinned subset. All 4,959 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The extended run also checks three interlaced High profile streams that the decoder currently rejects. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **60 of 60 complete streams** in the pinned subset. All 5,091 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 

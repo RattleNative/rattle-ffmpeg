@@ -1,10 +1,10 @@
 {
   "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
   "upstream": "n7.1",
-  "decoder_sha256": "3acc9dc78f34595a0d0bd8023803448501de95ac8b4fdaa2cfb27fdf4f0adc1a",
-  "passed": 57,
-  "total": 57,
-  "passed_frames": 4959,
+  "decoder_sha256": "cb2dcc6588b758a499971568e5cc1fdd35093b04212dc7ad73100acf7b1de777",
+  "passed": 60,
+  "total": 60,
+  "passed_frames": 5091,
   "cases": [
     {
       "sample": "AUD_MW_E.264",
@@ -493,6 +493,24 @@
       "yuv_sha256": "627954bd69bd1f387460e75f002b34ca104165aaf5a983f5e0a476433f6a62a8"
     },
     {
+      "sample": "FREXT01_JVC_D.264",
+      "frames": 16,
+      "emitted_bytes": 2433024,
+      "exit_code": 0,
+      "matched_frames": 16,
+      "status": "pass",
+      "yuv_sha256": "1d72d1243cffd443d44120a428d2b0f065f338333aef15f100ddbd886fd1ce53"
+    },
+    {
+      "sample": "FREXT02_JVC_C.264",
+      "frames": 16,
+      "emitted_bytes": 2433024,
+      "exit_code": 0,
+      "matched_frames": 16,
+      "status": "pass",
+      "yuv_sha256": "1d72d1243cffd443d44120a428d2b0f065f338333aef15f100ddbd886fd1ce53"
+    },
+    {
       "sample": "Freh12_B.264",
       "frames": 100,
       "emitted_bytes": 15206400,
@@ -518,6 +536,15 @@
       "matched_frames": 100,
       "status": "pass",
       "yuv_sha256": "9ae40e627a81e5d7eec76862618c854f65e21ec5c26eb0283226e9424585ff77"
+    },
+    {
+      "sample": "Freh7_B.264",
+      "frames": 100,
+      "emitted_bytes": 15206400,
+      "exit_code": 0,
+      "matched_frames": 100,
+      "status": "pass",
+      "yuv_sha256": "3c45e87447e01243f7f6cbadb3ad0fd10208d1147d66bbed266f6c088c628a8c"
     }
   ]
 }

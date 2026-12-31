@@ -1,21 +1,22 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `a67d902` with a fixed subset of 57 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `1e05ad0` with a fixed subset of 60 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 57 | 4,959 |
+| Complete byte match and upstream checksum match | 60 | 5,091 |
 | Rejected before successful completion | 0 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/82a922f/docs/fate-h264.json) credited 49 streams and 4,209 frames. All 49 retained their decoded SHA-256 digests. The eight additional streams contribute 750 frames.
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/89d30a7/docs/fate-h264.json) credited 57 streams and 4,959 frames. All 57 retained their decoded SHA-256 digests. The three previously rejected interlaced High profile streams now contribute 132 frames to the default comparison.
 
-| Added inputs | Decoder coverage | Frames |
+| Newly passing input | Decoder coverage | Frames |
 | --- | --- | ---: |
-| CAWP1, CAWP5, and CVWP5 from Toshiba | Weighted prediction | 270 |
-| CVWP2 and CVWP3 from Toshiba | Leading P pictures and explicit or implicit B weights | 180 |
-| Freh1_B and Freh2_B | Custom sequence and picture scaling lists with CAVLC and CABAC | 200 |
-| Freh12_B | Default scaling lists with CABAC | 100 |
+| FREXT01_JVC_D.264 | High profile MBAFF with CABAC | 16 |
+| FREXT02_JVC_C.264 | High profile MBAFF with CAVLC | 16 |
+| Freh7_B.264 | High profile CABAC field pairs with equal picture order counts | 100 |
+
+Eighteen eight-frame x264 streams exercise Main profile CABAC and High profile CAVLC and CABAC. Each combination covers both field orders with intra-only, P, and spatial direct B pictures in separate runs. Four truncated High profile streams check that the decoder preserves the valid output prefix on stdout and leaves no partial output file. A handcrafted field pair checks that equal picture order counts preserve alternating rows. A bottom field with a lower count must fail.
 
 A handcrafted B stream checks different luma and chroma denominators, an inferred luma weight, signed offsets, clipping, and both single-list and bidirectional prediction. Another fixture places two weighted P pictures before their IDR in display order. Four x264 fixtures exercise default and custom picture matrices in both entropy modes. Header traces verify that x264 emitted the scaling lists.
 
@@ -54,15 +55,9 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and exits successfully only when all 57 streams pass. The legacy `--regression` flag runs the same strict comparison.
+The last command writes `build/fate-h264.json` and exits successfully only when all 60 streams pass. The legacy `--regression` flag runs the same strict comparison.
 
-The command `python3 tests/fate_h264.py --extended` also checks [three interlaced High profile streams](../tests/fate-h264-extra.sha256). It writes `build/fate-h264-extended.json` and currently returns status 1 with **57 of 60 streams passing**. The native decoder rejects all three additional inputs before emitting any frames. The harness still checks local FFmpeg against upstream checksums for these inputs.
-
-| Rejected input | Coding mode | Frames |
-| --- | --- | ---: |
-| FREXT01_JVC_D.264 | High profile MBAFF with CABAC | 16 |
-| FREXT02_JVC_C.264 | High profile MBAFF with CAVLC | 16 |
-| Freh7_B.264 | High profile field pictures with CABAC | 100 |
+The `--extended` option writes `build/fate-h264-extended.json`. Both modes now cover the same 60 inputs and produce identical reports.
 
 ## What counts as a pass
 
