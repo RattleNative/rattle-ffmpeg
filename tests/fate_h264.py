@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from urllib.request import urlopen
@@ -15,6 +16,23 @@ TOOL = ROOT / 'build/rffmpeg'
 VERSION = 'n7.1'
 BASE = 'https://fate-suite.ffmpeg.org/h264-conformance/'
 REF = f'https://raw.githubusercontent.com/FFmpeg/FFmpeg/{VERSION}/tests/ref/fate/h264-conformance-'
+
+
+def parse_manifest(text):
+    entries = {}
+    for line in text.splitlines():
+        digest, name = line.split()
+        if not re.fullmatch(r'[0-9a-f]{64}', digest) or not re.fullmatch(
+                r'[a-zA-Z0-9_-]+[.](264|jsv)([.]crc)?', name):
+            raise ValueError(f'Invalid manifest entry: {line}')
+        if name in entries:
+            raise ValueError(f'Duplicate manifest entry: {name}')
+        entries[name] = digest
+    samples = {name for name in entries if not name.endswith('.crc')}
+    references = {name[:-4] for name in entries if name.endswith('.crc')}
+    if not samples or samples != references:
+        raise ValueError('Expected a nonempty set of paired samples and frame checksums')
+    return [(digest, name) for name, digest in entries.items()]
 
 
 def checked_file(entry):
@@ -40,6 +58,8 @@ def compare(name, tmp):
     source = CACHE / name
     rows = [line.split(',') for line in (CACHE / (name+'.crc')).read_text().splitlines()
             if line and not line.startswith('#')]
+    if not rows or any(len(row) < 6 or int(row[4]) <= 0 for row in rows):
+        raise ValueError(f'Invalid frame checksums for {name}')
     # Use the original Annex B stream for the oracle. Only the native tool
     # needs the MP4 wrapper. No sample is trimmed or re-encoded.
     ff = ['ffmpeg', '-nostdin', '-v', 'error', '-f', 'h264', '-i', source, '-an']
@@ -81,7 +101,7 @@ def main():
     parser.add_argument('--regression', action='store_true',
                         help='Run the same strict checks as the default command')
     parser.parse_args()
-    entries = [line.split() for line in Path(__file__).with_name('fate-h264.sha256').read_text().splitlines()]
+    entries = parse_manifest(Path(__file__).with_name('fate-h264.sha256').read_text())
     CACHE.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(checked_file, entries))

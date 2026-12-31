@@ -9,6 +9,19 @@ import zlib
 import fate_h264 as fate
 
 
+class ManifestTest(unittest.TestCase):
+    def test_manifest_pairs(self):
+        digest = 'a'*64
+        sample = f'{digest} sample.264'
+        crc = sample+'.crc'
+        pair = sample+'\n'+crc
+        self.assertEqual(fate.parse_manifest(pair), [(digest, 'sample.264'), (digest, 'sample.264.crc')])
+        for text in ('', sample, crc, pair+'\n'+sample, pair+'\n'+crc,
+                     pair.replace('sample', '../sample'), pair.replace(digest, 'bad')):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                fate.parse_manifest(text)
+
+
 class ComparisonTest(unittest.TestCase):
     def compare(self, output, code=0, oracle=b'abcdef', name='sample.264', frames=(b'abcdef',)):
         with tempfile.TemporaryDirectory() as location:
@@ -45,6 +58,11 @@ class ComparisonTest(unittest.TestCase):
 
     def test_local_agreement_cannot_override_upstream(self):
         self.assertEqual(self.compare(b'abcDef', oracle=b'abcDef')['status'], 'oracle-mismatch')
+
+    def test_empty_oracle_never_passes(self):
+        for frames in ((), (b'',)):
+            with self.subTest(frames=frames), self.assertRaises(ValueError):
+                self.compare(b'', oracle=b'', frames=frames)
 
     def test_exit_status_matters(self):
         self.assertEqual(self.compare(b'abcdef')['status'], 'pass')
