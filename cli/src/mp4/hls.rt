@@ -99,8 +99,17 @@ fn init(file: &mut File, movie: &Movie) -> Option<Vec<u8>> {
 
 // Use a shared time shift for both tracks, including AAC priming and B-frame
 // reorder delay. tfdt is unsigned and the init segment has no edit list.
+fn rescale(value: i64, from: i64, to: i64) -> Option<i64> {
+    // Only multiply fractional ticks by the destination clock. A long
+    // high-resolution timeline can overflow before the final division.
+    let seconds = (value / from).checked_mul(to)?;
+    let fraction = (value % from).checked_mul(to)?;
+    let half = if fraction < 0 { -(from/2) } else { from/2 };
+    seconds.checked_add(fraction.checked_add(half)? / from)
+}
+
 fn micros(value: i64, scale: i64) -> Option<i64> {
-    Some(value.checked_mul(1000000)?.checked_add(scale / 2)? / scale)
+    rescale(value,scale,1000000)
 }
 
 #[derive(Drop)]
@@ -137,7 +146,7 @@ fn plan(video: &[Packet], audio: &[Packet], vs: i64, rate: i64, target: i64)
     let mut end = micros(last, vs)?;
     if let Some(p) = audio.last() {
         let audio_end = micros(p.pts.checked_add(p.duration as i64)?, rate)?;
-        if audio_end < end - 100000 || audio_end > end + 100000 { return None; }
+        if audio_end < end - 100000 || audio_end > end.saturating_add(100000) { return None; }
         end = end.max(audio_end);
     }
     segments.push(Segment { video_end: video.len(), audio_end: audio.len(),
@@ -207,12 +216,12 @@ fn publish(file: &mut File, dir: &str, header: &[u8], segments: &[Segment],
         shift = shift.max(micros(0i64.checked_sub(p.dts)?.max(0), rate)?);
     }
     // Round the common origin up for clocks finer than a microsecond.
-    if vs > 1000000 || rate > 1000000 { shift += 1; }
-    let vshift = shift.checked_mul(vs)?.checked_add(500000)? / 1000000;
-    let ashift = shift.checked_mul(rate)?.checked_add(500000)? / 1000000;
+    if vs > 1000000 || rate > 1000000 { shift = shift.checked_add(1)?; }
+    let vshift = rescale(shift,1000000,vs)?;
+    let ashift = rescale(shift,1000000,rate)?;
     let name = format!("{}/init.mp4", dir);
     File::create_new(&name).ok()?.write_all(header).ok()?;
-    let mut list = format!("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-TARGETDURATION:{}\n#EXT-X-MAP:URI=\"init.mp4\"\n", (longest + 999999) / 1000000);
+    let mut list = format!("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-TARGETDURATION:{}\n#EXT-X-MAP:URI=\"init.mp4\"\n", (longest - 1) / 1000000 + 1);
     let tmp = format!("{}/index.tmp", dir);
     let dest = format!("{}/index.m3u8", dir);
     let mut buf = Vec::new();

@@ -72,6 +72,16 @@ def reject_hls(src, interval, code):
 
 
 def check_layouts(src):
+    # Three hours of 1 fps video at a 1 GHz clock. The final timestamp
+    # fits in microseconds even though multiplying all ticks first overflows.
+    long_clip = src.with_name('long-clock.mp4')
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=16x16:r=1:d=10800',
+                    '-c:v', 'libx264', '-threads', '1', '-bf', '0', '-video_track_timescale',
+                    '1000000000', '-use_editlist', '0', long_clip], check=True, timeout=15)
+    dest = long_clip.with_suffix('.hls')
+    subprocess.run(command(long_clip, dest, '10800'), check=True, timeout=10)
+    assert '#EXTINF:10800.000000,' in (dest / 'index.m3u8').read_text().splitlines()
+
     data = src.read_bytes()
     for track, tag in enumerate((b'avc1', b'mp4a')):
         entry = data.index(tag, data.index(b'moov')) + 10
