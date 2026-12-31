@@ -26,7 +26,7 @@ fn print_packets(index: &[mp4::packets::Packet]) -> io::Result<()> {
     writeln!(out, "{{\"packets\":[")?;
     for (i, p) in index.iter().enumerate() {
         let comma = if i == 0 { "" } else { "," };
-        writeln!(out, "{}{{\"stream_index\":{},\"pos\":\"{}\",\"size\":\"{}\"}}", comma, p.stream, p.pos, p.size)?;
+        writeln!(out, "{}{{\"stream_index\":{},\"pos\":\"{}\",\"size\":\"{}\",\"key_frame\":{}}}", comma, p.stream, p.pos, p.size, p.key)?;
     }
     writeln!(out, "]}}")?;
     out.flush()

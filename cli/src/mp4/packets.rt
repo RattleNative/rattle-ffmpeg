@@ -7,6 +7,7 @@ const LIMIT: usize = 2000000;
 #[derive(Drop)]
 pub struct Packet {
     pub stream: usize,
+    pub key: bool,
     pub pos: u64,
     pub size: u64,
 }
@@ -29,12 +30,18 @@ fn load(file: &mut File, area: Region, header: usize, stride: usize) -> Option<V
 
 #[unconfined]
 fn expand(file: &mut File, mut table: Region, stream: usize, out: &mut Vec<Packet>) -> Option<()> {
+    let base = out.len();
+    let mut sync = None;
     let mut sizes = None;
     let mut offsets = None;
     let mut runs = None;
     let mut stride = 4usize;
     while table.start < table.end {
         let (tag, body) = next_box(file, &mut table, false)?;
+        if &tag[..] == b"stss" {
+            if sync.is_some() { return None; }
+            sync = Some(load(file, body, 8, 4)?);
+        }
         if &tag[..] == b"stsz" {
             if sizes.is_some() { return None; }
             sizes = Some(load(file, body, 12, 4)?);
@@ -74,7 +81,7 @@ fn expand(file: &mut File, mut table: Region, stream: usize, out: &mut Vec<Packe
             for _ in 0..n {
                 let size = if fixed == 0 { word(&sizes[12 + sample * 4..]) } else { fixed };
                 if size == 0 { return None; }
-                out.push(Packet { stream, pos, size: size as u64 });
+                out.push(Packet { stream, key: sync.is_none(), pos, size: size as u64 });
                 pos = pos.checked_add(size as u64)?;
                 sample += 1;
             }
@@ -82,6 +89,18 @@ fn expand(file: &mut File, mut table: Region, stream: usize, out: &mut Vec<Packe
         }
     }
     if sample != count { return None; }
+    // Without stss every sample is a sync sample. Entries are one-based.
+    if let Some(entries) = sync {
+        let mut previous = 0usize;
+        let mut offset = 8usize;
+        while offset < entries.len() {
+            let number = word(&entries[offset..]) as usize;
+            if number <= previous || number > count { return None; }
+            out[base + number - 1].key = true;
+            previous = number;
+            offset += 4;
+        }
+    }
     Some(())
 }
 

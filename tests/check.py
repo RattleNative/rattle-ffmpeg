@@ -19,7 +19,7 @@ def commands(path):
 
 def packet_commands(path):
     return [[ROOT / 'build/rffprobe', '-show_packets', path],
-            ['ffprobe', '-v', 'error', '-show_entries', 'packet=stream_index,pos,size',
+            ['ffprobe', '-v', 'error', '-show_entries', 'packet=stream_index,pos,size,flags',
              '-of', 'json', path]]
 
 
@@ -31,6 +31,8 @@ def compare(path):
                           for cmd in packet_commands(path)]
     fields = ['stream_index', 'pos', 'size']
     expected = [{k: p[k] for k in fields} for p in reference]
+    for row, packet in zip(expected, reference):
+        row['key_frame'] = 'K' in packet['flags']
     expected.sort(key=lambda p: int(p['pos']))
     if packets != expected:
         raise AssertionError((path, len(packets), len(expected)))
@@ -62,7 +64,7 @@ def check(folder, rounds):
     ff = ['ffmpeg', '-nostdin', '-v', 'error']
     subprocess.run(ff + ['-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=3',
                          '-f', 'lavfi', '-i', 'sine=d=3', '-c:v', 'libx264',
-                         '-threads', '2', '-c:a', 'aac', av], check=True)
+                         '-g', '24', '-threads', '2', '-c:a', 'aac', av], check=True)
     compare(av)
     for name, flags in [('audio.m4a', ['-vn']), ('video.mp4', ['-an']),
                         ('fast.mp4', ['-movflags', '+faststart']),
@@ -127,6 +129,9 @@ def check(folder, rounds):
         broken.write_bytes(buf)
         reject(broken)
     for tag, offset, value in [
+            (b'stss', 12, 0),           # sample numbers begin at one
+            (b'stss', 16, 1),           # duplicate sync sample
+            (b'stss', 16, 1000),        # nonexistent sample
             (b'stsz', 12, 0xffffffff),  # excessive sample count
             (b'stsz', 16, 0),           # zero-length sample
             (b'stsc', 12, 2),           # missing first chunk
@@ -139,7 +144,7 @@ def check(folder, rounds):
         struct.pack_into('>I', modified, data.index(tag, moov) + offset, value)
         broken.write_bytes(modified)
         reject(broken, '-show_packets')
-    print('rejected 8 invalid sample tables')
+    print('rejected 11 invalid sample tables')
     reject(folder / 'missing.mp4')
     print('rejected fragmented, missing and 7 malformed inputs')
     if rounds:
