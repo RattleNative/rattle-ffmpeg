@@ -87,7 +87,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let factor = if interlaced { 2usize } else { 1usize };
     if width > 8192 || height*factor > 8192 { return None; }
     // Separate fields use one DPB entry per field. MBAFF stores full frames.
-    if interlaced && ((profile != 77 && (profile != 100 || mbaff)) || (poc_bits == 0 && (mbaff || cycle.is_none())) || (fields && (refs == 0 || refs > 8))) {
+    if interlaced && ((profile != 77 && profile != 100) || (poc_bits == 0 && (mbaff || cycle.is_none())) || (fields && (refs == 0 || refs > 8))) {
         return None;
     }
     let direct8 = s.take(1)? != 0;
@@ -613,6 +613,8 @@ impl Picture {
     fn display_mbaff<W: Write + Drop>(&mut self, nal: &[u8], output: &mut W) -> Option<()> {
         if self.pending != 1 || nal[0] != 1 || !self.params.allow_inter || !self.direct8 { return None; }
         let mut bits = payload(nal)?;
+        bits.transform_mode = self.params.transform_mode;
+        bits.scaling = self.params.scaling;
         if bits.ue()? != 0 { return None; }
         let kind = bits.ue()?;
         let is_b = matches!(kind,1 | 6);

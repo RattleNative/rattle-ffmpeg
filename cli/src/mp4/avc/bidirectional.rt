@@ -34,12 +34,11 @@ fn index(bits: &mut Bits, active: usize) -> Option<u8> {
 // caller has already mapped the neighboring vectors into the current tile.
 pub fn mbaff_vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y: usize,
                      pitch: usize, grids: &mut [Vec<(i64,i64,u8)>;2], active: &[usize;2],
-                     colocated: &[(i16,i16,u8)], corners: &[(i64,i64,u8)]) -> Option<()> {
+                     colocated: &[(i16,i16,u8)], corners: &[(i64,i64,u8)]) -> Option<bool> {
     let mut decoder = None;
     let mut diffs = [Vec::new(),Vec::new()];
     vectors(bits,kind,p_kind,x,y,pitch,grids,active,colocated,true,true,&[0i64;16],0,0,
-            corners,&mut decoder,&mut diffs)?;
-    Some(())
+            corners,&mut decoder,&mut diffs)
 }
 
 // H.264 Tables 7-14 and 7-18. Decode all reference indices before any MVD.
