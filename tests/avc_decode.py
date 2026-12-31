@@ -102,6 +102,7 @@ def check_decode(folder):
     check_weighted_fade(folder)
     check_poc_cycle(folder)
     check_b_frames(folder)
+    check_b_order(folder)
     check_reference_window(folder)
     check_multi(folder)
     check_reference_limit(folder)
@@ -472,7 +473,7 @@ def reject_packet(folder, first, name, packet):
         raise AssertionError(('missing corrupt sample', name))
     result = subprocess.run(command(path, dest), capture_output=True, timeout=5)
     if result.returncode != 1 or dest.exists() or result.stdout:
-        raise AssertionError(('unexpected P-slice rejection behavior', name))
+        raise AssertionError(('unexpected slice rejection behavior', name))
 
 
 def check_motion_rejections(folder):
@@ -948,3 +949,44 @@ def check_b_frames(folder):
         if len(actual) != width*height*3//2*frames or actual != reference(path):
             raise AssertionError(('spatial B picture mismatch', size, run, refs))
     print('CAVLC B pictures match FFmpeg across cropping, IDR boundaries, and consecutive B runs')
+
+
+def check_b_order(folder):
+    # Two constant PCM anchors make each reference list and rounding observable.
+    sps = bytes([77, 0x40, 30]) + pack(ue(0)*4 + ue(2) + '0' + ue(0)*2 + '11001')
+    pps = pack(ue(0)*2 + '00' + ue(0)*3 + '000' + ue(0)*3 + '1001')
+    first = nal(0x67, sps) + nal(0x68, pps)
+    first += nal(0x65, pack(ue(0)+ue(7)+ue(0)+'0000'+ue(0)+'000000'+se(0)+ue(1)+ue(25))
+                 + bytes([40])*384 + b'\x80')
+    first += nal(0x61, pack(ue(0)+ue(7)+ue(0)+'000110000'+se(0)+ue(1)+ue(25))
+                 + bytes([201])*384 + b'\x80')
+
+    def b_slice(poc, block, flags='1000', frame=2):
+        header = ue(0)+ue(6)+ue(0)+f'{frame:04b}{poc:04b}'+flags+se(0)+ue(1)
+        return nal(1, pack(header+block+'1'))
+
+    stream = first + b_slice(1, ue(1))
+    for mode in (1, 2, 3):
+        stream += b_slice(mode*2, ue(0)+ue(mode)+se(0)*(4 if mode == 3 else 2)+ue(0))
+    # P-skip must still select the second anchor after all four non-reference pictures.
+    stream += nal(0x41, pack(ue(0)+ue(5)+ue(0)+'00101010000'+se(0)+ue(1)+ue(1)+'1'))
+    path = folder / 'b-order.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', path],
+                   input=stream, check=True, timeout=10)
+    expected = b''.join(bytes([level])*384 for level in (40, 121, 40, 201, 121, 201, 201))
+    decoded = subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', '-f', 'h264',
+                                       '-i', '-', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'],
+                                      input=stream, timeout=10)
+    if decoded != expected or subprocess.check_output(command(path), timeout=10) != expected:
+        raise AssertionError(('B display order or prediction mismatch', decoded[::384]))
+    for name, packet in [
+            ('duplicate POC', b_slice(2, ue(1))+b_slice(2, ue(1))),
+            ('decreasing POC', b_slice(4, ue(1))+b_slice(2, ue(1))),
+            ('outside anchors', b_slice(9, ue(1))),
+            ('wrong frame number', b_slice(2, ue(1), frame=3)),
+            ('temporal direct', b_slice(2, ue(1), flags='0000')),
+            ('oversized skip run', b_slice(2, ue(2))),
+            ('invalid macroblock', b_slice(2, ue(0)+ue(49)))]:
+        split = packet.rindex(b'\x00\x00\x00\x01')
+        reject_packet(folder, first+packet[:split], name, packet[split:])
+    print('B prediction, display order, reference retention, and rejection checks passed')
