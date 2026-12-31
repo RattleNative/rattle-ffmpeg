@@ -1,6 +1,25 @@
 # High profile H.264 decode benchmark
 
-On a Ryzen AI MAX+ 395 running Linux x86-64, the two optimizations in 236b4db and 4782569 raised 1080p throughput from 72.90 to 110.25 fps. Skipping inactive deblocking edges avoids per-pixel strength checks. The motion interpolator now pairs symmetric taps when all six samples are within the coded picture. FFmpeg n9.1 with one decoder thread was still 2.69 times as fast on this clip.
+## SIMD and B picture batching
+
+On the same machine, a fresh comparison against 93bdd42 showed 31% higher throughput for 1080p I/P and 34% higher throughput for 720p I/P/B. CPU time fell by 23% and 25% respectively. Absolute timings vary between runs, so both revisions were measured together. The two output hashes below matched for all four programs.
+
+| Test clip | Decoder | Wall ms | CPU ms | fps |
+|---|---|---:|---:|---:|
+| 1080p I/P | Rattle 93bdd42 | 1161.65 | 1145.53 | 103.30 |
+| 1080p I/P | Rattle 77b19ef | 888.97 | 878.79 | 134.99 |
+| 1080p I/P | FFmpeg 1 thread | 418.83 | 457.05 | 286.52 |
+| 1080p I/P | FFmpeg automatic | 133.44 | 523.80 | 899.29 |
+| 720p I/P/B | Rattle 93bdd42 | 424.68 | 420.59 | 141.28 |
+| 720p I/P/B | Rattle 77b19ef | 317.87 | 314.96 | 188.76 |
+| 720p I/P/B | FFmpeg 1 thread | 121.91 | 128.82 | 492.15 |
+| 720p I/P/B | FFmpeg automatic | 67.51 | 170.51 | 888.69 |
+
+The decoder now filters eight adjacent pixels at once for interior motion interpolation and normal horizontal deblocking. B prediction batches adjacent blocks when both reference lists agree on the vectors and reference tags across those blocks. The 720p input keeps implicit weighting disabled for comparison with 93bdd42. Separate tests cover weighted B pictures.
+
+## Earlier scalar optimizations
+
+On a Ryzen AI MAX+ 395 running Linux x86-64, the two optimizations in 236b4db and 4782569 raised 1080p throughput from 72.90 to 110.25 fps. Skipping inactive deblocking edges avoids per-pixel strength checks. The scalar motion interpolator pairs symmetric taps when all six samples are within the coded picture. FFmpeg n9.1 with one decoder thread was still 2.69 times as fast on this clip.
 
 | Test clip | Decoder | Wall ms | CPU ms | fps |
 |---|---|---:|---:|---:|
@@ -19,7 +38,7 @@ The script first compares SHA-256 hashes for the full decoded YUV420p output. It
 
 ## Reproduce
 
-Build the previous revision in a separate checkout and save its binary as `build/initial8`. Omit `--prior` to compare the current build with FFmpeg alone. Use the [build instructions](../README.md#build-and-run) for both. The recorded build used Rattle e63b872a8.
+Build 93bdd42 for the SIMD comparison or a6412f2 for the earlier comparison in a separate checkout and save its binary as `build/initial8`. Omit `--prior` to compare the current build with FFmpeg alone. Use the [build instructions](../README.md#build-and-run) for both. The recorded build used Rattle e63b872a8.
 
 ```sh
 ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=30:d=4 \
