@@ -94,7 +94,7 @@ ffmpeg -v error -i fixture.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp decoded.
 
 The middle command runs entirely in Rattle. Use `-` instead of `decoded.yuv` to pipe frames to another tool. Each frame contains the visible Y, U, and V planes after SPS cropping. Output has no audio, header, or timestamps. The decoder reads samples in decode order and emits supported pictures in display order without applying edit-list trimming.
 
-- Use one avc1 track, one initial SPS and PPS, progressive 8-bit 4:2:0, picture order count type 0, 1, or 2, and one picture per sample starting with an IDR picture. Coded width and height are limited to 8,192 each.
+- Use one avc1 track, one initial SPS and PPS, 8-bit 4:2:0, and one picture per sample starting with an IDR picture. Progressive I and P pictures support picture order count types 0, 1, and 2. Coded width and height are limited to 8,192 each.
 - A CAVLC IDR slice can mix I_PCM, Intra16x16, and Intra4x4 macroblocks. The decoder supports vertical, horizontal, DC, and plane prediction for Intra16x16 and chroma, plus all nine Intra4x4 luma modes.
 - The decoder reads coded block patterns and uses neighboring coefficient counts to decode CAVLC residuals. It reconstructs luma and chroma DC and AC coefficients using inverse scaling and integer transforms. The CAVLC tables follow [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264/en) (August 2021), Tables 9-5 and 9-7 through 9-10.
 - The in-loop deblocking filter runs on the reconstructed Y, U, and V planes before cropping. It honors the slice alpha and beta offsets. Mode 1 disables filtering. Mode 2 filters edges within each slice and skips edges between slices. If the PPS omits filter controls, the decoder uses mode 0 with zero offsets.
@@ -152,9 +152,15 @@ ffmpeg -v error -f lavfi -i testsrc2=s=320x180:r=48:d=1 \
 ffmpeg -v error -i temporal.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvideo - | cmp temporal.yuv -
 ```
 
+### Complementary field pairs
+
+The decoder accepts top-field-first Main profile streams with one reference field per MP4 sample. Use CAVLC I or P slices, picture order count type 0, default list ordering, and one to eight short-term reference frames. The top and bottom fields must share a frame number and advance in display order. CABAC fields, field-coded B pictures, mixed frame and field pictures (PAFF), and macroblock-adaptive frame/field coding (MBAFF) remain unsupported.
+
+The decoder adjusts chroma motion for opposite-parity references and filters each field separately. It interleaves the cropped top and bottom rows of each Y, U, and V plane without deinterlacing. It holds a complete pair until the next top field is decoded or the input ends. A missing bottom field causes an error.
+
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **21 of 28 complete streams** matching both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The 21 streams contain 2,500 frames. The other seven streams were rejected. See the [verification procedure and limitations](docs/verification.md) to reproduce both results.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **24 of 28 complete streams** matching both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The 24 streams contain 2,541 frames. The other four streams were rejected. See the [verification procedure and limitations](docs/verification.md) to reproduce both results.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 

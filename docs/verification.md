@@ -1,20 +1,24 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `a8c344e` with a fixed subset of 28 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `ed54cb1` with a fixed subset of 28 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 21 | 2,500 |
-| Rejected before successful completion | 7 | 0 |
+| Complete byte match and upstream checksum match | 24 | 2,541 |
+| Rejected before successful completion | 4 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/f3858f5/docs/fate-h264.json) credited 18 streams and 1,867 frames. The same 28 inputs and upstream checksum files were used in both runs. All 18 previously passing streams retained their decoded SHA-256 digests.
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/2e4822d/docs/fate-h264.json) credited 21 streams and 2,500 frames. The same 28 inputs and upstream checksum files were used in both runs. All 21 previously passing streams retained their decoded SHA-256 digests.
 
 | Newly passing input | Decoder coverage | Frames |
 | --- | --- | ---: |
-| CABA3_SVA_B | CABAC B pictures with temporal direct prediction | 33 |
-| CABA3_Sony_C | Two pending future references and consecutive B pictures | 300 |
-| CABACI3_Sony_B | Four slices per picture with varying CABAC initialization | 300 |
+| CVFI1_SVA_C | Single-slice I and P fields with deblocking | 7 |
+| CVFI1_Sony_D | Seven slices per field with deblocking | 17 |
+| CVNLFI1_Sony_C | Seven slices per field with deblocking disabled | 17 |
+
+The three field-coded inputs contain 82 fields. The harness compares 41 complete interlaced frames after weaving each field pair. An independent fixture uses chroma ramps to verify both directions of the quarter-row shift, vertical cropping, and plane order. Other tests exercise field pairing across frame number and picture order count wraps, IDR resets, and eight malformed or unsupported inputs.
+
+The remaining four samples use MBAFF or mix frame and field pictures. The regression harness requires the decoder to reject them without emitting an incorrect display prefix.
 
 Generated x264 streams exercise spatial and temporal direct prediction in both entropy modes with one to three consecutive B pictures, cropping, and IDR transitions. Header traces verify the prediction mode, all three CABAC initialization settings, and mid-row slice starts. Tests corrupt the second B slice and check that the decoder removes named outputs and emits no incomplete pictures to stdout.
 
@@ -33,7 +37,7 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and **returns 1** until all streams pass. Use `python3 tests/fate_h264.py --regression` to allow the [seven recorded rejections](../tests/fate-rejections.txt). This mode still fails on a newly rejected sample, wrong bytes, a reference discrepancy, or a decoder crash. Remove a sample from the rejection list when support lands.
+The last command writes `build/fate-h264.json` and **returns 1** until all streams pass. Use `python3 tests/fate_h264.py --regression` to allow the [four recorded rejections](../tests/fate-rejections.txt). This mode still fails on a newly rejected sample, wrong bytes, a reference discrepancy, or a decoder crash. Remove a sample from the rejection list when support lands.
 
 ## What counts as a pass
 
