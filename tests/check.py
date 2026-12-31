@@ -21,7 +21,17 @@ def compare(path):
     ours, ref = [json.loads(subprocess.check_output(cmd, timeout=10)) for cmd in commands(path)]
     if ours != ref:
         raise AssertionError((path, ours, ref))
-    print('match', path.name)
+    packets = json.loads(subprocess.check_output(
+        [ROOT / 'build/rffprobe', '-show_packets', path], timeout=10))['packets']
+    fields = ['stream_index', 'pos', 'size']
+    reference = json.loads(subprocess.check_output(
+        ['ffprobe', '-v', 'error', '-show_entries', 'packet=' + ','.join(fields),
+         '-of', 'json', path], timeout=10))['packets']
+    expected = [{k: p[k] for k in fields} for p in reference]
+    expected.sort(key=lambda p: int(p['pos']))
+    if packets != expected:
+        raise AssertionError((path, len(packets), len(expected)))
+    print('match', path.name, len(packets), 'packets')
 
 
 def reject(path):

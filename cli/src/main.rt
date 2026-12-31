@@ -22,17 +22,22 @@ fn print_json(movie: &mp4::Movie) {
 #[unconfined]
 fn main() -> u8 {
     let mut args = std::env::args().skip(1);
-    let Some(path) = args.next() else {
-        eprintln!("Usage: rffprobe FILE.mp4");
+    let Some(mut path) = args.next() else {
+        eprintln!("Usage: rffprobe [-show_packets] FILE.mp4");
         return 2;
     };
+    let packets = path.as_str() == "-show_packets";
+    if packets {
+        let Some(input) = args.next() else { return 2; };
+        path = input;
+    }
     if args.next().is_some() { return 2; }
     if path.as_str() == "-version" {
         println!("rffprobe version 0.1-dev");
         return 0;
     }
     if path.as_str() == "--help" {
-        println!("Usage: rffprobe FILE.mp4  (JSON output)");
+        println!("Usage: rffprobe [-show_packets] FILE.mp4  (JSON output)");
         return 0;
     }
     let Ok(mut file) = std::fs::File::open(&path) else {
@@ -43,6 +48,19 @@ fn main() -> u8 {
         eprintln!("Invalid or unsupported MP4: {}", path);
         return 1;
     };
-    print_json(&movie);
+    if packets {
+        let Some(index) = mp4::packets::index(&mut file, &movie) else {
+            eprintln!("Invalid or unsupported MP4 sample tables: {}", path);
+            return 1;
+        };
+        println!("{{\"packets\":[");
+        for (i, p) in index.iter().enumerate() {
+            let comma = if i == 0 { "" } else { "," };
+            println!("{}{{\"stream_index\":{},\"pos\":\"{}\",\"size\":\"{}\"}}", comma, p.stream, p.pos, p.size);
+        }
+        println!("]}}");
+    } else {
+        print_json(&movie);
+    }
     0
 }

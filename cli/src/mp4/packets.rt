@@ -1,0 +1,108 @@
+// Expand sample-to-chunk runs only for -show_packets. Bound memory before allocation.
+use super::{Movie, Region, next_box, read, word, wide};
+use std::fs::File;
+
+const LIMIT: usize = 2000000;
+
+#[derive(Drop)]
+pub struct Packet {
+    pub stream: usize,
+    pub pos: u64,
+    pub size: u64,
+}
+
+#[unconfined]
+fn load(file: &mut File, area: Region, header: usize, stride: usize) -> Option<Vec<u8>> {
+    let len = (area.end - area.start) as usize;
+    if len < header || len > header + LIMIT * stride { return None; }
+    let mut buf = Vec::new();
+    buf.resize(len, 0u8);
+    read(file, area, &mut buf)?;
+    if word(&buf) != 0 { return None; }
+    let count = word(&buf[header-4..]) as usize;
+    if count == 0 || count > LIMIT { return None; }
+    let fixed = header == 12 && word(&buf[4..]) != 0;
+    let bytes = if fixed { 0 } else { count * stride };
+    if len != header + bytes { return None; }
+    Some(buf)
+}
+
+#[unconfined]
+fn expand(file: &mut File, mut table: Region, stream: usize, out: &mut Vec<Packet>) -> Option<()> {
+    let mut sizes = None;
+    let mut offsets = None;
+    let mut runs = None;
+    let mut stride = 4usize;
+    while table.start < table.end {
+        let (tag, body) = next_box(file, &mut table, false)?;
+        if &tag[..] == b"stsz" {
+            if sizes.is_some() { return None; }
+            sizes = Some(load(file, body, 12, 4)?);
+        }
+        if &tag[..] == b"stsc" {
+            if runs.is_some() { return None; }
+            runs = Some(load(file, body, 8, 12)?);
+        }
+        if &tag[..] == b"stco" || &tag[..] == b"co64" {
+            if offsets.is_some() { return None; }
+            if &tag[..] == b"co64" { stride = 8; }
+            offsets = Some(load(file, body, 8, stride)?);
+        }
+    }
+    let sizes = sizes?;
+    let runs = runs?;
+    let offsets = offsets?;
+    let fixed = word(&sizes[4..]);
+    let count = word(&sizes[8..]) as usize;
+    if count > LIMIT - out.len() { return None; }
+    let chunks = word(&offsets[4..]) as usize;
+    let mut sample = 0usize;
+    let mut chunk = 1usize;
+    let mut cursor = 8usize;
+    while cursor < runs.len() {
+        // Each stsc entry applies until the next one-based first_chunk.
+        let first = word(&runs[cursor..]) as usize;
+        let n = word(&runs[cursor+4..]) as usize;
+        if first != chunk || n == 0 || word(&runs[cursor+8..]) != 1 { return None; }
+        cursor += 12;
+        let stop = if cursor == runs.len() { chunks + 1 } else { word(&runs[cursor..]) as usize };
+        if stop <= first || stop > chunks + 1 { return None; }
+        while chunk < stop {
+            let offset = &offsets[8 + (chunk - 1) * stride..];
+            let mut pos = if stride == 8 { wide(offset) } else { word(offset) as u64 };
+            if n > count - sample { return None; }
+            for _ in 0..n {
+                let size = if fixed == 0 { word(&sizes[12 + sample * 4..]) } else { fixed };
+                if size == 0 { return None; }
+                out.push(Packet { stream, pos, size: size as u64 });
+                pos = pos.checked_add(size as u64)?;
+                sample += 1;
+            }
+            chunk += 1;
+        }
+    }
+    if sample != count { return None; }
+    Some(())
+}
+
+#[unconfined]
+pub fn index(file: &mut File, movie: &Movie) -> Option<Vec<Packet>> {
+    let mut packets = Vec::new();
+    for (i, track) in movie.tracks.iter().enumerate() {
+        expand(file, track.table, i, &mut packets)?;
+    }
+    packets.as_mut_slice().sort_unstable_by_key(|p| p.pos);
+    let mut region = 0usize;
+    let mut previous_end = 0u64;
+    for packet in packets.iter() {
+        while region < movie.media.len() && movie.media[region].end <= packet.pos {
+            region += 1;
+        }
+        let media = movie.media.get(region)?;
+        if packet.pos < previous_end || packet.pos < media.start || packet.size > media.end - packet.pos {
+            return None;
+        }
+        previous_end = packet.pos + packet.size;
+    }
+    Some(packets)
+}
