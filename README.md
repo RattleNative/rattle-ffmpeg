@@ -83,6 +83,29 @@ Historical measurements on an AMD Ryzen AI Max+ 395 running Linux x86-64 and FFm
 
 The AAC fixture contained 28,126 packets and produced 311,256 bytes of ADTS. A separate comparison measured 4.085 ms for individual packet reads and 0.614 ms for buffered reads. Startup overhead, the broader scope of ffprobe, and highly compressible silence limit what these measurements tell us about sustained throughput on interleaved media.
 
+### Fast-start remux benchmark
+
+Generate a larger interleaved fixture in a fresh build directory, or pass your own H.264/AAC MP4 to the benchmark.
+
+```sh
+ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=30:d=8 \
+  -f lavfi -i sine=d=8 -threads 6 -c:v libx264 -preset ultrafast \
+  -crf 14 -c:a aac build/seed.mp4
+ffmpeg -v error -stream_loop 3 -i build/seed.mp4 -c copy build/big.mp4
+python3 tests/remux_bench.py build/big.mp4 --rounds 20
+```
+
+The script checks that moov precedes mdat and compares each stream's codec, time base, packet hashes, PTS, and DTS with the input before timing. The reference uses FFmpeg with `-map 0 -c copy -movflags +faststart`. Use `--reference build/prior` to compare against a previous rffmpeg binary that supports named files.
+
+On the same Linux host, the 91.67 MiB fixture contained 960 video and 1,381 audio packets. Each comparison used two warmups followed by 20 alternating runs per program. The medians include process startup and writing a new file to the filesystem cache. They exclude verification, deletion, and forced disk synchronization.
+
+| Comparison | Current rffmpeg | Reference |
+| --- | ---: | ---: |
+| FFmpeg n9.1 | 14.682 ms | 74.017 ms |
+| rffmpeg at 6f1a3e6 | 13.934 ms | 39.389 ms |
+
+The current writer copies adjacent samples in 256 KiB blocks and seeks across gaps. These results cover warm-cache CLI latency on one synthetic input. They do not measure cold storage, durable writes, or transcoding.
+
 ## License
 
 [MIT](LICENSE)
