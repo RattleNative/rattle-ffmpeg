@@ -101,7 +101,8 @@ def check_decode(folder):
     check_weights(folder)
     check_weighted_fade(folder)
     check_poc_cycle(folder)
-    check_b_frames(folder)
+    for direct in ('spatial', 'temporal'):
+        check_b_frames(folder, direct)
     check_b_order(folder)
     check_reference_window(folder)
     check_multi(folder)
@@ -926,12 +927,12 @@ def check_invalid_slices(folder):
     print('Rejected malformed slice layouts and incomplete pictures without output')
 
 
-def check_b_frames(folder):
+def check_b_frames(folder, direct):
     for size, run, refs, frames in [('128x96', 1, 1, 48), ('320x180', 2, 3, 48),
                                     ('50x54', 3, 2, 48), ('1920x1080', 2, 3, 8)]:
-        path = folder / f'spatial-{size}.mp4'
+        path = folder / f'{direct}-{size}.mp4'
         params = (f'threads=1:ref={refs}:bframes={run}:b-pyramid=none:b-adapt=0:'
-                  'direct=spatial:weightb=0:weightp=0:scenecut=0:cabac=0')
+                  f'direct={direct}:weightb=0:weightp=0:scenecut=0:cabac=0')
         if run == 2:
             params += ':keyint=16'
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
@@ -947,8 +948,8 @@ def check_b_frames(folder):
         width, height = map(int, size.split('x'))
         actual = subprocess.check_output(command(path), timeout=20)
         if len(actual) != width*height*3//2*frames or actual != reference(path):
-            raise AssertionError(('spatial B picture mismatch', size, run, refs))
-    print('CAVLC B pictures match FFmpeg across cropping, IDR boundaries, and consecutive B runs')
+            raise AssertionError(('B picture mismatch', direct, size, run, refs))
+    print(f'CAVLC {direct} B pictures match FFmpeg across cropping, IDR boundaries, and consecutive B runs')
 
 
 def check_b_order(folder):
@@ -984,7 +985,7 @@ def check_b_order(folder):
             ('decreasing POC', b_slice(4, ue(1))+b_slice(2, ue(1))),
             ('outside anchors', b_slice(9, ue(1))),
             ('wrong frame number', b_slice(2, ue(1), frame=3)),
-            ('temporal direct', b_slice(2, ue(1), flags='0000')),
+            ('list modification', b_slice(2, ue(1), flags='1010')),
             ('oversized skip run', b_slice(2, ue(2))),
             ('invalid macroblock', b_slice(2, ue(0)+ue(49)))]:
         split = packet.rindex(b'\x00\x00\x00\x01')

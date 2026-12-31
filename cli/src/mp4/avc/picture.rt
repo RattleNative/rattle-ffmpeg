@@ -17,6 +17,7 @@ pub struct Picture {
     previous_poc: usize,
     current_poc: usize,
     displayed: usize,
+    distances: [usize;16],
     colocated: Vec<(i16,i16,u8)>,
     profile: usize,
     sps: usize,
@@ -72,7 +73,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let buffer = super::dpb::new(width * height * 3 / 2, refs);
     Some(Picture { width, height, left, top, visible_width, visible_height,
                    frame_bits, poc_bits, poc_delta, profile, sps: id, max_refs: refs,
-                   direct8, previous_poc: 0, current_poc: 0, displayed: 0, colocated: Vec::new(),
+                   direct8, previous_poc: 0, current_poc: 0, displayed: 0, distances: [0usize;16], colocated: Vec::new(),
                    params, next_frame: None, buffer })
 }
 
@@ -186,6 +187,12 @@ impl Picture {
         self.current_poc = h.identity.2;
         self.displayed = self.previous_poc;
         self.colocated.clear();
+        // Accumulate distances across POC wraps, keeping one entry per DPB slot.
+        let modulus = 1usize << self.poc_bits;
+        let gap = (self.current_poc+modulus-self.previous_poc)%modulus;
+        for i in 1..16 {
+            self.distances[16-i] = if h.idr { 0 } else { self.distances[15-i]+gap };
+        }
     }
 
     pub fn capacity(&self) -> usize { self.width*self.height/256 }
@@ -309,7 +316,7 @@ impl Picture {
         let pos = (poc+modulus-self.previous_poc)%modulus;
         let prior = (self.displayed+modulus-self.previous_poc)%modulus;
         if gap > modulus/2 || pos <= prior || pos >= gap { return None; }
-        if bits.take(1)? == 0 { return None; } // Spatial direct mode only.
+        let spatial = bits.take(1)? != 0;
         let active = if bits.take(1)? != 0 { [bits.ue()?+1,bits.ue()?+1] }
                      else { [self.params.default_refs,self.params.backward_refs] };
         if active[0] > self.buffer.count() || active[1] > self.buffer.count() ||
@@ -317,9 +324,20 @@ impl Picture {
         let qp = self.params.qp+bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let (idc, a, b) = filter_settings(&mut bits, self.params.filter_control)?;
+        let mut scales = [0i64;16];
+        if !spatial {
+            for slot in 1..self.buffer.count() {
+                let distance = self.distances[slot];
+                if distance < gap { return None; }
+                let td = distance.min(127) as i64;
+                let tb = (distance-gap+pos).min(127) as i64;
+                let tx = (16384+td/2)/td;
+                scales[slot] = ((tb*tx+32)>>6).clamp(-1024,1023);
+            }
+        }
         let mut pixels = super::intra::zeros(self.buffer.latest().len());
         super::bidirectional::decode(&mut bits, &self.buffer, &mut pixels, self.width,
-                                     &active, &self.colocated, self.direct8, qp,
+                                     &active, &self.colocated, self.direct8, spatial, &scales, qp,
                                      self.params.chroma_offset, idc != 1, a, b)?;
         self.displayed = poc;
         self.write_pixels(output,&pixels)

@@ -1,4 +1,4 @@
-// Progressive CAVLC B slices with short-term references and spatial direct mode.
+// Progressive CAVLC B slices with short-term references and direct prediction.
 use super::{deblock, intra, motion};
 use super::bits::Bits;
 use super::dpb::Buffer;
@@ -31,7 +31,7 @@ fn index(bits: &mut Bits, active: usize) -> Option<u8> {
 // H.264 Tables 7-14 and 7-18. Decode all reference indices before any MVD.
 fn vectors(bits: &mut Bits, kind: usize, x: usize, y: usize, pitch: usize,
            grids: &mut [Vec<(i64,i64,u8)>;2], active: &[usize;2],
-           colocated: &[(i16,i16,u8)], direct8: bool) -> Option<()> {
+           colocated: &[(i16,i16,u8)], direct8: bool, use_spatial: bool, scales: &[i64;16], refs: usize) -> Option<()> {
     let groups = if kind == 22 { 4usize } else if kind < 4 { 1usize } else { 2usize };
     let w = if kind == 22 || (kind >= 4 && kind%2 == 1) { 2usize } else { 4usize };
     let h = if kind >= 4 && kind%2 == 0 { 2usize } else { 4usize };
@@ -76,8 +76,19 @@ fn vectors(bits: &mut Bits, kind: usize, x: usize, y: usize, pitch: usize,
                         // For direct 8x8 inference, sample the outer corner of each quadrant.
                         let px = if direct8 { x+3*((col-x)/2) } else { col };
                         let py = if direct8 { y+3*((row-y)/2) } else { row };
-                        let still = r == 2 && !colocated.is_empty() && colocated[py*pitch+px].2 & 128 != 0;
-                        grid[row*pitch+col] = if still { (0,0,r) } else { (mx,my,r) };
+                        let (cx,cy,tag) = if colocated.is_empty() { (0i16,0i16,0u8) }
+                                          else { colocated[py*pitch+px] };
+                        grid[row*pitch+col] = if use_spatial {
+                            if r == 2 && tag & 128 != 0 { (0,0,r) } else { (mx,my,r) }
+                        } else {
+                            // H.264 equations 8-197 through 8-200. Intra blocks
+                            // have zero motion and select the nearest past anchor.
+                            let slot = ((tag & 127) as usize).max(1);
+                            if slot >= refs || slot > active[0] { return None; }
+                            let scale = scales[slot]-256*list as i64;
+                            let reference = if list == 0 { 1+slot as u8 } else { 2u8 };
+                            ((scale*cx as i64+128)>>8,(scale*cy as i64+128)>>8,reference)
+                        };
                     }
                 }
             } else if tag == 255 {
@@ -102,7 +113,7 @@ fn vectors(bits: &mut Bits, kind: usize, x: usize, y: usize, pitch: usize,
 }
 
 pub fn decode(bits: &mut Bits, buffer: &Buffer, dst: &mut [u8], width: usize,
-              active: &[usize;2], colocated: &[(i16,i16,u8)], direct8: bool, mut qp: i64,
+              active: &[usize;2], colocated: &[(i16,i16,u8)], direct8: bool, use_spatial: bool, scales: &[i64;16], mut qp: i64,
               offset: i64, filter: bool, a: i64, b: i64) -> Option<()> {
     let size = dst.len()/3*2;
     let count = size/256;
@@ -124,7 +135,7 @@ pub fn decode(bits: &mut Bits, buffer: &Buffer, dst: &mut [u8], width: usize,
             context.reconstruct(bits,y,u,v,width,col*4,row*4,kind-23,&mut qp,offset)?;
             for list in 0..2 { motion::fill(&mut grids[list],pitch,col,row,4,4,(0,0,1)); }
         } else {
-            vectors(bits,kind,col,row,pitch,&mut grids,active,colocated,direct8)?;
+            vectors(bits,kind,col,row,pitch,&mut grids,active,colocated,direct8,use_spatial,scales,buffer.count())?;
             for by in row..row+4 {
                 for bx in col..col+4 {
                     let mut average = false;
