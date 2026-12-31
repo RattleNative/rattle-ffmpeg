@@ -38,10 +38,16 @@ Use tightly packed 8-bit frames with no headers, padding, or timestamps. Use a f
 ./build/rffmpeg -f rawvideo -pix_fmt yuv420p -s 1920x1080 -i input.yuv \
   -vf scale=iw/2:ih/2:flags=area -pix_fmt yuv420p -f rawvideo half.yuv
 
+# Scale 4K to 1080p and write NV12 in one pass.
+./build/rffmpeg -filter_threads 4 -f rawvideo -pix_fmt yuv420p -s 3840x2160 -i input4k.yuv \
+  -vf scale=iw/2:ih/2:flags=area -pix_fmt nv12 -f rawvideo half.nv12
+
 # Convert packed RGB24 to limited-range planar BT.709.
 ./build/rffmpeg -f rawvideo -pix_fmt rgb24 -s 1920x1080 -i input.rgb \
   -vf scale=out_color_matrix=bt709:out_range=tv -pix_fmt yuv444p -f rawvideo output.yuv
 ```
+
+Put `-filter_threads N` before `-f rawvideo` to use 1 to 32 threads, including the caller. The default is 1. The filter splits each frame into independent bands aligned to the chroma grid. Small frames use fewer threads when there are fewer row groups. Workers finish before the program writes the frame, so frame order stays intact. The half-size NV12 filter averages the chroma blocks and writes interleaved UV pairs directly, avoiding an intermediate planar frame.
 
 These are the supported format and filter combinations. Each dimension must be between 1 and 16,384, with at most 67,108,864 pixels per frame. YUV420p input requires even dimensions. Half-size scaling requires both dimensions to be divisible by four. It averages each 2x2 block with one rounding step. When a chroma dimension shrinks to one sample, the converter selects the second input sample along that axis to match FFmpeg n9.1. The RGB path uses fixed-point coefficients and accepts odd dimensions.
 
