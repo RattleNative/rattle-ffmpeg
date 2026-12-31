@@ -107,6 +107,7 @@ impl Picture {
         let size = self.width * self.height;
         let (luma, chroma) = self.pixels.split_at_mut(size);
         let (u, v) = chroma.split_at_mut(size/4);
+        let mut context = super::intra::context(size);
         let mut pcm = false;
         for row in 0..self.height/16 {
             for col in 0..self.width/16 {
@@ -116,14 +117,8 @@ impl Picture {
                 }
                 if pcm != (kind == 25) { return None; }
                 if !pcm {
-                    let has_chroma = kind >= 5 && kind <= 7;
-                    let pred = if has_chroma { kind-4 } else { kind };
-                    let mode = super::intra::reconstruct(&mut bits, luma, self.width,
-                                                        col*16, row*16, pred, &mut qp)?;
-                    let factor = if has_chroma { super::intra::chroma_factor(qp + self.chroma_offset) }
-                                 else { 0 };
-                    super::intra::chroma(&mut bits, u, self.width/2, col*8, row*8, mode, factor)?;
-                    super::intra::chroma(&mut bits, v, self.width/2, col*8, row*8, mode, factor)?;
+                    context.reconstruct(&mut bits, luma, u, v, self.width, col*16, row*16,
+                                        kind, &mut qp, self.chroma_offset)?;
                     continue;
                 }
                 bits.align()?;

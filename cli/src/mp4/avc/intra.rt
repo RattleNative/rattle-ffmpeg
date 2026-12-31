@@ -1,31 +1,33 @@
-// Intra16x16 with no AC coefficients. The CAVLC context is nC=0
-// because neighboring luma AC blocks are empty throughout the slice.
+use super::{cavlc, transform};
 use super::bits::Bits;
 
-fn dc_level(bits: &mut Bits, chroma: bool) -> Option<i64> {
-    let mut values = [0i64;16];
-    let max = if chroma { 4 } else { 16 };
-    super::cavlc::block(bits, 0, max, &mut values)?;
-    for i in 1..16 {
-        if values[i] != 0 { return None; }
+fn planar(plane: &mut [u8], stride: usize, x: usize, y: usize, size: usize) -> Option<()> {
+    if x == 0 || y == 0 { return None; }
+    let corner = (y-1)*stride + x-1;
+    let mid = size/2;
+    let mut h = 0i64;
+    let mut v = 0i64;
+    for k in 1..mid+1 {
+        let diff = |step: usize| plane[corner+(mid+k)*step] as i64 - plane[corner+(mid-k)*step] as i64;
+        h += k as i64 * diff(1);
+        v += k as i64 * diff(stride);
     }
-    Some(values[0])
+    let a = 16 * (plane[corner+size] as i64 + plane[corner+size*stride] as i64);
+    let slope = |n: i64| if size == 16 { (5*n+32)>>6 } else { (17*n+16)>>5 };
+    let b = slope(h);
+    let c = slope(v);
+    for j in 0..size {
+        for i in 0..size {
+            let value = a + b*(i as i64+1-mid as i64) + c*(j as i64+1-mid as i64);
+            plane[(y+j)*stride+x+i] = ((value+16)>>5).clamp(0,255) as u8;
+        }
+    }
+    Some(())
 }
 
-pub fn reconstruct(bits: &mut Bits, plane: &mut [u8], stride: usize,
-                   x: usize, y: usize, kind: usize, qp: &mut i64) -> Option<usize> {
-    if kind < 1 || kind > 3 { return None; }
+fn predict16(plane: &mut [u8], stride: usize, x: usize, y: usize, kind: usize) -> Option<()> {
+    if kind == 4 { return planar(plane, stride, x, y, 16); }
     if (kind == 1 && y == 0) || (kind == 2 && x == 0) { return None; }
-    let chroma = bits.ue()?;
-    if chroma > 2 || (chroma == 1 && x == 0) || (chroma == 2 && y == 0) { return None; }
-    let delta = bits.se()?;
-    if delta < -26 || delta > 25 { return None; }
-    *qp = (*qp + delta + 52) % 52;
-    let level = dc_level(bits, false)?;
-    // With only DC, the inverse Hadamard transform produces 16 equal values.
-    let scales = [10i64, 11, 13, 14, 16, 18];
-    let factor = scales[(*qp % 6) as usize] << (*qp / 6) as usize;
-    let residual = (((level * factor + 2) >> 2) + 32) >> 6;
     let origin = y*stride + x;
     let mut sum = 0i64;
     let mut count = 0i64;
@@ -43,23 +45,21 @@ pub fn reconstruct(bits: &mut Bits, plane: &mut [u8], stride: usize,
             let prediction = if kind == 1 { plane[origin - stride + i] as i64 }
                 else if kind == 2 { plane[origin + j*stride - 1] as i64 }
                 else { dc };
-            plane[origin + j*stride + i] = (prediction + residual).clamp(0, 255) as u8;
+            plane[origin + j*stride + i] = prediction as u8;
         }
     }
-    Some(chroma)
+    Some(())
 }
 
 // 4:2:0 maps luma quantizers above 29 to a nonlinear chroma scale.
-pub fn chroma_factor(qp: i64) -> i64 {
+fn chroma_qp(qp: i64) -> usize {
     let map = [29i64,30,31,32,32,33,34,34,35,35,36,36,37,37,37,38,38,38,39,39,39,39];
     let q = if qp < 30 { qp.max(0) } else { map[(qp.min(51)-30) as usize] };
-    [10i64,11,13,14,16,18][(q % 6) as usize] << (q / 6) as usize
+    q as usize
 }
 
-pub fn chroma(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
-              mode: usize, factor: i64) -> Option<()> {
-    let level = if factor == 0 { 0 } else { dc_level(bits, true)? };
-    let residual = (((level * factor) >> 1) + 32) >> 6;
+fn predict8(plane: &mut [u8], stride: usize, x: usize, y: usize, mode: usize) -> Option<()> {
+    if mode == 3 { return planar(plane, stride, x, y, 8); }
     let base = y * stride + x;
     for by in 0..2 {
         for bx in 0..2 {
@@ -79,10 +79,101 @@ pub fn chroma(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usi
                     let pred = if mode == 1 { plane[base+j*stride-1] as i64 }
                         else if mode == 2 { plane[base-stride+i] as i64 }
                         else { dc };
-                    plane[base+j*stride+i] = (pred + residual).clamp(0, 255) as u8;
+                    plane[base+j*stride+i] = pred as u8;
                 }
             }
         }
     }
     Some(())
+}
+
+// Nonzero counts are indexed in raster order, even though the bitstream
+// groups luma blocks by 8x8 quadrant.
+#[derive(Drop)]
+pub struct Context {
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
+}
+
+fn zeros(size: usize) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.resize(size, 0u8);
+    data
+}
+
+pub fn context(pixels: usize) -> Context {
+    Context { y: zeros(pixels/16), u: zeros(pixels/64), v: zeros(pixels/64) }
+}
+
+fn neighbor(grid: &[u8], width: usize, at: usize) -> usize {
+    let mut sum = 0usize;
+    if at >= width { sum += grid[at-width] as usize; }
+    if at % width != 0 {
+        sum += grid[at-1] as usize;
+        if at >= width { return (sum+1)/2; }
+    }
+    sum
+}
+
+fn residual(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
+            grid: &mut [u8], qp: usize, dc: Option<i64>, coded: bool) -> Option<()> {
+    let at = (y/4)*(stride/4)+x/4;
+    let mut coeff = [0i64;16];
+    let mut count = 0usize;
+    if coded {
+        let nc = neighbor(grid, stride/4, at);
+        count = cavlc::block(bits, nc, if dc.is_some() { 15 } else { 16 }, &mut coeff)?;
+    }
+    grid[at] = count as u8;
+    if count != 0 || dc.unwrap_or(0) != 0 {
+        transform::add(plane, stride, y*stride+x, qp, &mut coeff, dc);
+    }
+    Some(())
+}
+
+fn chroma(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
+          grid: &mut [u8], qp: usize, mode: usize, ac: bool, dc: &[i64;16]) -> Option<()> {
+    predict8(plane, stride, x, y, mode)?;
+    for i in 0..4 {
+        residual(bits, plane, stride, x+4*(i%2), y+4*(i/2), grid, qp, Some(dc[i]), ac)?;
+    }
+    Some(())
+}
+
+impl Context {
+    pub fn reconstruct(&mut self, bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
+                       stride: usize, x: usize, y: usize, kind: usize, qp: &mut i64,
+                       offset: i64) -> Option<()> {
+        if kind == 0 || kind > 24 { return None; }
+        let cbp = ((kind-1)/4)%3;
+        let mode = bits.ue()?;
+        if mode > 3 || (mode == 1 && x == 0) || (mode == 2 && y == 0) { return None; }
+        let delta = bits.se()?;
+        if delta < -26 || delta > 25 { return None; }
+        *qp = (*qp + delta + 52) % 52;
+        let q = *qp as usize;
+        predict16(luma, stride, x, y, 1+(kind-1)%4)?;
+        let mut dc = [0i64;16];
+        let nc = neighbor(&self.y, stride/4, (y/4)*(stride/4)+x/4);
+        cavlc::block(bits, nc, 16, &mut dc)?;
+        transform::luma_dc(&mut dc, q);
+        for i in 0..16 {
+            let bx = i%2 + 2*((i/4)%2);
+            let by = (i/2)%2 + 2*(i/8);
+            residual(bits, luma, stride, x+4*bx, y+4*by, &mut self.y, q,
+                     Some(dc[by*4+bx]), kind > 12)?;
+        }
+        let cq = chroma_qp(*qp + offset);
+        let mut du = [0i64;16];
+        let mut dv = [0i64;16];
+        if cbp != 0 {
+            cavlc::block(bits, 0, 4, &mut du)?;
+            cavlc::block(bits, 0, 4, &mut dv)?;
+            transform::chroma_dc(&mut du, cq);
+            transform::chroma_dc(&mut dv, cq);
+        }
+        chroma(bits, u, stride/2, x/2, y/2, &mut self.u, cq, mode, cbp == 2, &du)?;
+        chroma(bits, v, stride/2, x/2, y/2, &mut self.v, cq, mode, cbp == 2, &dv)
+    }
 }

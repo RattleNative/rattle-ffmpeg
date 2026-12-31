@@ -1,0 +1,59 @@
+// Inverse scaling and integer transforms for 8-bit 4:2:0 with flat scaling lists.
+fn factor(qp: usize, index: usize) -> i64 {
+    let scales = [[10i64,13,16], [11,14,18], [13,16,20],
+                  [14,18,23], [16,20,25], [18,23,29]];
+    scales[qp%6][index%2 + (index/4)%2] << (qp/6)
+}
+
+fn pass(x: &mut [i64;16], stride: usize, hadamard: bool) {
+    for i in 0..4 {
+        let k = i * (4/stride);
+        let a = x[k];
+        let b = x[k+stride];
+        let c = x[k+2*stride];
+        let d = x[k+3*stride];
+        let (even, odd, low, high) = if hadamard {
+            (a+c, a-c, b-d, b+d)
+        } else {
+            (a+c, a-c, (b >> 1)-d, b+(d >> 1))
+        };
+        x[k] = even + high;
+        x[k+stride] = odd + low;
+        x[k+2*stride] = odd - low;
+        x[k+3*stride] = even - high;
+    }
+}
+
+pub fn luma_dc(x: &mut [i64;16], qp: usize) {
+    // The 4x4 DC basis uses the Walsh order [++++, ++--, +--+, +-+-].
+    pass(x, 1, true);
+    pass(x, 4, true);
+    for i in 0..16 { x[i] = (x[i]*factor(qp, 0) + 2) >> 2; }
+}
+
+pub fn chroma_dc(x: &mut [i64;16], qp: usize) {
+    let a = x[0]+x[1];
+    let b = x[0]-x[1];
+    let c = x[2]+x[3];
+    let d = x[2]-x[3];
+    let scale = factor(qp, 0);
+    x[0] = ((a+c)*scale) >> 1;
+    x[1] = ((b+d)*scale) >> 1;
+    x[2] = ((a-c)*scale) >> 1;
+    x[3] = ((b-d)*scale) >> 1;
+}
+
+pub fn add(plane: &mut [u8], stride: usize, base: usize, qp: usize,
+           coeff: &mut [i64;16], dc: Option<i64>) {
+    for i in 0..16 { coeff[i] *= factor(qp, i); }
+    if let Some(value) = dc { coeff[0] = value; }
+    pass(coeff, 1, false);
+    pass(coeff, 4, false);
+    for j in 0..4 {
+        for i in 0..4 {
+            let at = base + j*stride + i;
+            let delta = (coeff[4*j+i]+32) >> 6;
+            plane[at] = (plane[at] as i64 + delta).clamp(0, 255) as u8;
+        }
+    }
+}

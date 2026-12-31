@@ -1,6 +1,7 @@
 """Create independent Baseline IDR fixtures and verify raw YUV420p decoding."""
 from pathlib import Path
 import subprocess
+import random
 
 TOOL = Path(__file__).resolve().parents[1] / 'build/rffmpeg'
 
@@ -76,6 +77,7 @@ def check_decode(folder):
     print('I_PCM planes match source and FFmpeg')
     check_intra(folder)
     check_tiles(folder)
+    check_residuals(folder)
     check_rejections(folder)
 
 
@@ -143,3 +145,17 @@ def check_rejections(folder):
         if result.returncode != 1 or dest.exists() or result.stdout:
             raise AssertionError(('invalid decode result', i, result.returncode))
     print('Rejected unsupported and damaged slices without leaving named output')
+
+
+def check_residuals(folder):
+    rng = random.Random(42)
+    data = bytes(rng.randint(96, 160) for _ in range(384))
+    path = folder / 'residuals.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'rawvideo', '-s', '16x16',
+                    '-pix_fmt', 'yuv420p', '-i', '-', '-c:v', 'libx264',
+                    '-profile:v', 'baseline', '-qp', '24', '-x264-params',
+                    'threads=1:keyint=1:no-deblock=1', path], input=data, check=True, timeout=10)
+    expected = reference(path)
+    actual = subprocess.check_output(command(path), timeout=10)
+    if actual != expected or len(set(expected[:16])) < 3:
+        raise AssertionError('Nonuniform AC reconstruction differs from FFmpeg')
