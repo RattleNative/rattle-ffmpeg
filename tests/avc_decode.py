@@ -110,6 +110,7 @@ def check_decode(folder):
     check_field_boundaries(folder)
     check_mbaff_pairs(folder)
     check_mbaff_x264(folder)
+    check_mbaff_inter(folder)
     check_reference_window(folder)
     check_multi(folder)
     check_reference_limit(folder)
@@ -1223,3 +1224,40 @@ def check_mbaff_x264(folder):
         if size == '192x108' and actual == reference(path, 'all'):
             raise AssertionError('MBAFF fixture did not exercise filtering')
     print('MBAFF I pictures match FFmpeg across cropping, field orders, and filter settings')
+
+
+def check_mbaff_inter(folder):
+    for size, run, refs, order, filtering in [
+            ('192x108', 0, 1, 'tff', True), ('320x240', 2, 3, 'tff', True),
+            ('128x96', 1, 1, 'bff', True), ('320x240', 2, 3, 'bff', True),
+            ('720x480', 3, 3, 'tff', False), ('720x480', 3, 3, 'bff', False)]:
+        path = folder / f'mbaff-inter-{size}-{order}.mp4'
+        params = (f'threads=1:ref={refs}:bframes={run}:b-pyramid=none:b-adapt=0:'
+                  f'direct=spatial:weightb=0:weightp=0:scenecut=0:cabac=0:{order}=1')
+        if not filtering:
+            params += ':no-deblock=1'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                        f'testsrc2=s={size}:r=32:d=1', '-vf', f'interlace=scan={order}:lowpass=off',
+                        '-c:v', 'libx264', '-profile:v', 'main', '-crf', '23',
+                        '-x264-params', params, path], check=True, timeout=20)
+        trace = subprocess.run(['ffmpeg', '-v', 'info', '-i', path, '-c', 'copy',
+                                '-bsf:v', 'trace_headers', '-f', 'null', '-'],
+                               check=True, capture_output=True, text=True, timeout=15)
+        lines = trace.stderr.splitlines()
+        for field, values in [
+                ('mb_adaptive_frame_field_flag', {1}), ('field_pic_flag', {0}),
+                ('delta_pic_order_cnt_bottom', {1 if order == 'tff' else -1}),
+                ('disable_deblocking_filter_idc', {int(not filtering)}),
+                ('direct_spatial_mv_pred_flag', {1} if run else set())]:
+            if {int(line.split()[-1]) for line in lines if f' {field} ' in line} != values:
+                raise AssertionError(('unexpected MBAFF inter header', path, field))
+        types = ''.join(subprocess.check_output([
+            'ffprobe', '-v', 'error', '-show_entries', 'frame=pict_type', '-of',
+            'default=nw=1:nk=1', path], text=True, timeout=10).split())
+        if len(types) != 16 or 'P' not in types or 'B'*run not in types:
+            raise AssertionError(('unexpected MBAFF picture types', path, types))
+        width, height = map(int, size.split('x'))
+        actual = subprocess.check_output(command(path), timeout=20)
+        if len(actual) != 16*width*height*3//2 or actual != reference(path):
+            raise AssertionError(('MBAFF inter mismatch', path))
+    print('MBAFF P and spatial B pictures match FFmpeg for both field orders')
