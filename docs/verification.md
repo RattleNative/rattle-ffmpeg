@@ -1,20 +1,20 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `92f60d4` with a fixed subset of 28 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `04d99c8` with a fixed subset of 28 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 17 | 1,834 |
-| Rejected before successful completion | 11 | 0 |
+| Complete byte match and upstream checksum match | 18 | 1,867 |
+| Rejected before successful completion | 10 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/a17fa3f/docs/fate-h264.json) credited 14 streams and 1,481 frames. The same 28 inputs and upstream checksum files were used in both runs. All 14 previously passing streams retained their decoded SHA-256 digests.
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/41884f9/docs/fate-h264.json) credited 17 streams and 1,834 frames. The same 28 inputs and upstream checksum files were used in both runs. All 17 previously passing streams retained their decoded SHA-256 digests.
 
 | Newly passing input | Decoder coverage | Frames |
 | --- | --- | ---: |
-| BASQP1_Sony_C | Multiple I slices with independent quantizers | 4 |
-| BA1_FT_C | Raster-ordered slices starting mid-row | 299 |
-| CVFC1_Sony_C | Multiple I and P slices with cropping | 50 |
+| BA3_SVA_C | CAVLC B pictures with spatial direct prediction and display reordering | 33 |
+
+Generated x264 streams exercise one to three consecutive B pictures, cropping, and IDR transitions. A separate handcrafted stream uses constant reference levels of 40 and 201. Both FFmpeg and the native decoder must produce the exact sequence of levels 40, 121, 40, 201, 121, 201, 201. This checks rounded averaging, reference selection, display order, and the reference used by a subsequent P picture.
 
 The generated tests also exercise both entropy modes with row-aligned slices, mid-row starts, and one macroblock per slice. Separate tests check the three filter modes and reject inconsistent slice headers without writing an incomplete picture.
 
@@ -29,7 +29,7 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and **returns 1** until all streams pass. Use `python3 tests/fate_h264.py --regression` to allow the [11 recorded rejections](../tests/fate-rejections.txt). This mode still fails on a newly rejected sample, wrong bytes, a reference discrepancy, or a decoder crash. Remove a sample from the rejection list when support lands.
+The last command writes `build/fate-h264.json` and **returns 1** until all streams pass. Use `python3 tests/fate_h264.py --regression` to allow the [10 recorded rejections](../tests/fate-rejections.txt). This mode still fails on a newly rejected sample, wrong bytes, a reference discrepancy, or a decoder crash. Remove a sample from the rejection list when support lands.
 
 ## What counts as a pass
 

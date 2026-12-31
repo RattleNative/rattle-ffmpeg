@@ -1,10 +1,10 @@
 {
   "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
   "upstream": "n7.1",
-  "decoder_sha256": "f6d079537d9f80656749b5d2f0e0e1d7d6afeff0e9569109a15b2a9fcd677252",
-  "passed": 17,
+  "decoder_sha256": "1cd98aef2dbf72dd42189db3d0716c424007a5ce28b959c3ad5b0f9f37418ef6",
+  "passed": 18,
   "total": 28,
-  "passed_frames": 1834,
+  "passed_frames": 1867,
   "cases": [
     {
       "sample": "AUD_MW_E.264",
@@ -45,10 +45,11 @@
     {
       "sample": "BA3_SVA_C.264",
       "frames": 33,
-      "emitted_bytes": 0,
-      "exit_code": 1,
-      "matched_frames": 0,
-      "status": "rejected"
+      "emitted_bytes": 1254528,
+      "exit_code": 0,
+      "matched_frames": 33,
+      "status": "pass",
+      "yuv_sha256": "e24aaa533e4ee30ad108cf69a1870aa2abf32d19e1bd3b47a5381c235f95e6b7"
     },
     {
       "sample": "BAMQ1_JVC_C.264",
