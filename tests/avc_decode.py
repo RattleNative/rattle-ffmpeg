@@ -108,6 +108,7 @@ def check_decode(folder):
     check_b_order(folder)
     check_fields(folder)
     check_field_boundaries(folder)
+    check_mbaff_pairs(folder)
     check_reference_window(folder)
     check_multi(folder)
     check_reference_limit(folder)
@@ -1142,3 +1143,34 @@ def check_field_boundaries(folder):
         if pipe.returncode != 1 or pipe.stdout not in allowed:
             raise AssertionError(('unexpected field output', name))
     print('Field wraparound, IDR resets, and invalid pair rejection checks passed')
+
+
+def check_mbaff_pairs(folder):
+    # Two rows of pairs. PCM on the left supplies distinct alternating lines.
+    # Horizontal prediction on the right must preserve them in either mode.
+    sps = bytes([77, 0x40, 30]) + pack(ue(0)*4+ue(1)+'0'+ue(1)*2+'011001')
+    pps = pack(ue(0)*2+'00'+ue(0)*3+'000'+ue(0)*3+'1001')
+    header = ue(0)+ue(7)+ue(0)+'00000'+ue(0)+'000000'+se(0)+ue(1)
+    data = bytearray()
+    expected = bytearray()
+    for base, side in [(16, 16), (80, 8), (160, 8)]:
+        for row in range(4*side):
+            expected.extend(bytes([base+row])*(2*side))
+    for band, field in enumerate((1, 0)):
+        header += str(field)
+        for member in range(2):
+            data.extend(pack(header+ue(25)))
+            header = ''
+            for base, side in [(16, 16), (80, 8), (160, 8)]:
+                for row in range(side):
+                    line = 2*row+member if field else row+member*side
+                    data.extend(bytes([base+2*band*side+line])*side)
+        # The left PCM neighbor selects the fixed-length zero coefficient token.
+        header = str(1-field)+(ue(2)+ue(1)+se(0)+'000011')*2
+    data.extend(pack(header+'1'))
+    packet = nal(0x65, data)
+    path = folder / 'mixed-pairs.mp4'
+    compare_motion(path, nal(0x67, sps)+nal(0x68, pps)+packet, len(expected))
+    if reference(path) != expected:
+        raise AssertionError('Mixed MBAFF prediction changed display rows')
+    print('Horizontal MBAFF prediction preserves rows across both mixed boundaries')
