@@ -1,0 +1,65 @@
+// Binary arithmetic decoding for progressive I slices (H.264 section 9.3).
+use super::bits::Bits;
+use super::probability::{INTRA, RANGE, LPS};
+
+pub struct Decoder {
+    range: usize,
+    offset: usize,
+    states: [usize;276],
+}
+
+pub fn start(bits: &mut Bits, qp: i64) -> Option<Decoder> {
+    bits.cabac_align()?;
+    let offset = bits.take(9)?;
+    if offset >= 510 { return None; }
+    let mut states = [0usize;276];
+    for i in 0..276 {
+        let (m,n) = INTRA[i];
+        let pre = (((m*qp) >> 4)+n).clamp(1,126) as usize;
+        // The low bit holds the most probable symbol.
+        states[i] = if pre < 64 { 2*(63-pre) } else { 2*(pre-64)+1 };
+    }
+    Some(Decoder { range: 510, offset, states })
+}
+
+impl Decoder {
+    fn normalize(&mut self, bits: &mut Bits) -> Option<()> {
+        while self.range < 256 {
+            self.range *= 2;
+            self.offset = self.offset*2 + bits.take(1)?;
+        }
+        Some(())
+    }
+
+    pub fn bin(&mut self, bits: &mut Bits, ctx: usize) -> Option<usize> {
+        let state = self.states[ctx]/2;
+        let mps = self.states[ctx]%2;
+        let lps = RANGE[state][(self.range >> 6) & 3];
+        self.range -= lps;
+        let value = if self.offset < self.range {
+            self.states[ctx] = 2*(state+1).min(62) + mps;
+            mps
+        } else {
+            self.offset -= self.range;
+            self.range = lps;
+            self.states[ctx] = 2*LPS[state] + (if state == 0 { 1-mps } else { mps });
+            1-mps
+        };
+        self.normalize(bits)?;
+        Some(value)
+    }
+
+    fn bypass(&mut self, bits: &mut Bits) -> Option<usize> {
+        self.offset = self.offset*2 + bits.take(1)?;
+        if self.offset < self.range { return Some(0); }
+        self.offset -= self.range;
+        Some(1)
+    }
+
+    pub fn terminate(&mut self, bits: &mut Bits) -> Option<bool> {
+        self.range -= 2;
+        if self.offset >= self.range { return Some(true); }
+        self.normalize(bits)?;
+        Some(false)
+    }
+}

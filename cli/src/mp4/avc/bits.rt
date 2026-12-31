@@ -25,6 +25,13 @@ pub fn payload(nal: &[u8]) -> Option<Bits> {
 }
 
 impl Bits {
+    pub fn cabac_align(&mut self) -> Option<()> {
+        while self.at%8 != 0 {
+            if self.take(1)? != 1 { return None; }
+        }
+        Some(())
+    }
+
     pub fn take(&mut self, count: usize) -> Option<usize> {
         if count > 31 || self.at + count > self.data.len()*8 { return None; }
         let mut value = 0usize;
