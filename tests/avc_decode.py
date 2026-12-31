@@ -1,5 +1,6 @@
 """Verify native H.264 decoding with handcrafted streams and x264 fixtures."""
 from pathlib import Path
+import json
 import subprocess
 import random
 
@@ -936,6 +937,8 @@ def check_b_frames(folder, direct, cabac):
                   f'direct={direct}:weightb=0:weightp=0:scenecut=0:cabac={cabac}:cabac-idc={run-1}')
         if run == 2:
             params += ':keyint=16'
+        if run == 3:
+            params += ':slice-max-mbs=7'
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
                         f'testsrc2=s={size}:r={frames}:d=1', '-c:v', 'libx264',
                         '-profile:v', 'main', '-crf', '23', '-x264-params', params, path],
@@ -946,10 +949,14 @@ def check_b_frames(folder, direct, cabac):
         if len(types) != frames or 'B'*run not in ''.join(types) or (frames == 48 and
                 run == 2 and types.count('I') != 3):
             raise AssertionError(('unexpected x264 picture types', size, types))
+        if frames == 48:
+            check_b_headers(path, direct, cabac, run)
         width, height = map(int, size.split('x'))
         actual = subprocess.check_output(command(path), timeout=20)
         if len(actual) != width*height*3//2*frames or actual != reference(path):
-            raise AssertionError(('B picture mismatch', direct, size, run, refs))
+            raise AssertionError(('B picture mismatch', direct, cabac, size, run, refs))
+        if run == 3 and direct == 'temporal':
+            check_bad_b_slices(path, actual[:width*height*3//2])
     entropy = 'CABAC' if cabac else 'CAVLC'
     print(f'{entropy} {direct} B pictures match FFmpeg across cropping, IDR boundaries, and consecutive B runs')
 
@@ -993,3 +1000,53 @@ def check_b_order(folder):
         split = packet.rindex(b'\x00\x00\x00\x01')
         reject_packet(folder, first+packet[:split], name, packet[split:])
     print('B prediction, display order, reference retention, and rejection checks passed')
+
+
+def check_b_headers(path, direct, cabac, run):
+    trace = subprocess.run(['ffmpeg', '-v', 'info', '-i', path, '-c', 'copy',
+                            '-bsf:v', 'trace_headers', '-f', 'null', '-'],
+                           check=True, capture_output=True, text=True, timeout=15)
+    lines = trace.stderr.splitlines()
+
+    def values(field):
+        return {int(line.split()[-1]) for line in lines if f' {field} ' in line}
+
+    if values('direct_spatial_mv_pred_flag') != {int(direct == 'spatial')}:
+        raise AssertionError(('unexpected B prediction mode', path))
+    if values('cabac_init_idc') != ({run-1} if cabac else set()):
+        raise AssertionError(('unexpected CABAC initialization', path))
+    if run == 3 and values('first_mb_in_slice') != {0, 7, 14}:
+        raise AssertionError(('unexpected B slice starts', path))
+
+
+def check_bad_b_slices(path, first_frame):
+    # Decode order starts with IDR, P, B. Keep sample offsets and sizes intact.
+    packets = json.loads(subprocess.check_output([
+        'ffprobe', '-v', 'error', '-show_entries', 'packet=pos,size', '-of', 'json', path],
+        timeout=10))['packets']
+    original = path.read_bytes()
+    offset = int(packets[2]['pos'])
+    end = offset + int(packets[2]['size'])
+    slices = []
+    while offset < end:
+        start = offset+4
+        offset = start+int.from_bytes(original[offset:start], 'big')
+        if original[start] == 1:
+            slices.append((start, offset))
+    if len(slices) != 3 or end != offset:
+        raise AssertionError(('unexpected B sample layout', path))
+    start, stop = slices[1]
+    damaged = path.with_suffix('.bad.mp4')
+    dest = path.with_suffix('.bad.yuv')
+    for name, at, replacement in [
+            ('duplicate first macroblock', start+1, bytes([original[start+1] | 128])),
+            ('reference slice', start, b'\x41'),
+            ('corrupt payload', start+2, bytes(stop-start-2))]:
+        damaged.write_bytes(original[:at]+replacement+original[at+len(replacement):])
+        result = subprocess.run(command(damaged, dest), capture_output=True, timeout=5)
+        if result.returncode != 1 or dest.exists() or result.stdout:
+            raise AssertionError(('bad B slice accepted', path, name))
+        pipe = subprocess.run(command(damaged), capture_output=True, timeout=5)
+        if pipe.returncode != 1 or pipe.stdout not in (b'', first_frame):
+            raise AssertionError(('partial B picture emitted', path, name))
+    print('Malformed B slices leave no incomplete picture or output file')
