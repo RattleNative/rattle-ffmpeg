@@ -30,12 +30,16 @@ pub fn predict(bits: &mut Bits, source: &Buffer, pixels: &mut [u8], width: usize
 
 // Store the physical reference slot after inserting the complete anchor pair.
 // A zero tag identifies an intra block.
-pub fn capture(dst: &mut Vec<(i16,i16,u8)>, vectors: &[(i64,i64,u8)], top: bool) {
+pub fn capture(dst: &mut Vec<(i16,i16,u8)>, vectors: &[(i64,i64,u8)], top: bool, odd_first: bool) {
     dst.clear();
     for i in 0..vectors.len() {
         let (x,y,tag) = vectors[i];
         let slot = if tag < 2 { 0u8 } else if top { tag } else { tag-1 };
-        dst.push((x as i16,y as i16,slot));
+        // Spatial direct prediction tests the original reference index
+        // before converting the colocated motion to the current list.
+        let first = if odd_first { 3u8 } else { 2u8 };
+        let still = tag == first && x >= -1 && x <= 1 && y >= -1 && y <= 1;
+        dst.push((x as i16,y as i16,if still { slot|128 } else { slot }));
     }
 }
 
@@ -48,7 +52,7 @@ pub fn colocated(src: &[(i16,i16,u8)], paired: bool, field: Option<bool>, count:
         let row = i/pitch;
         let y = if paired == field.is_some() { row } else if paired { row/2 } else { row*2 };
         let (dx,dy,tag) = src[y*pitch+i%pitch];
-        let s = tag as usize;
+        let s = (tag&127) as usize;
         let index = if s == 0 { 0usize }
                     else if let Some(bottom) = field {
                         if !paired { 2*s-1 }
@@ -56,7 +60,7 @@ pub fn colocated(src: &[(i16,i16,u8)], paired: bool, field: Option<bool>, count:
                         else { 1+((if bottom { s } else { s^1 })+count-2)%count }
                     } else if paired { s/2 } else { s };
         let vertical = if paired == field.is_some() { dy } else if paired { dy*2 } else { dy/2 };
-        grid.push((dx,vertical,index as u8));
+        grid.push((dx,vertical,(index as u8)|(tag&128)));
     }
     grid
 }
