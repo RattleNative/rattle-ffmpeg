@@ -67,3 +67,21 @@ def check_decode(folder):
     if actual != expected or actual != reference(path):
         raise AssertionError('I_PCM decoding mismatch')
     print('I_PCM planes match source and FFmpeg')
+    check_intra(folder)
+
+
+def encode(path, color, qp):
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                    f'color={color}:s=64x48:r=3:d=1', '-c:v', 'libx264',
+                    '-profile:v', 'baseline', '-qp', str(qp),
+                    '-x264-params', 'keyint=1:no-deblock=1:threads=1', path], check=True)
+
+
+def check_intra(folder):
+    for color, qp in [('black', 12), ('gray', 24), ('white', 36)]:
+        path = folder / f'{color}-{qp}.mp4'
+        encode(path, color, qp)
+        actual = subprocess.check_output(command(path), timeout=10)
+        if len(actual) != 3 * 64 * 48 * 3 // 2 or actual != reference(path):
+            raise AssertionError((color, qp))
+    print('Intra16x16 reconstruction matches FFmpeg')

@@ -69,14 +69,27 @@ impl Picture {
         if bits.take(self.frame_bits)? != 0 || bits.ue()? > 65535 { return None; }
         bits.take(self.poc_bits)?;
         bits.take(2)?; // IDR reference marking.
-        let qp = self.qp + bits.se()?;
+        let mut qp = self.qp + bits.se()?;
         if qp < 0 || qp > 51 || bits.ue()? != 1 { return None; }
         let size = self.width * self.height;
         let (luma, chroma) = self.pixels.split_at_mut(size);
         let (u, v) = chroma.split_at_mut(size/4);
+        let mut pcm = false;
         for row in 0..self.height/16 {
             for col in 0..self.width/16 {
-                if bits.ue()? != 25 { return None; }
+                let kind = bits.ue()?;
+                if row == 0 && col == 0 {
+                    pcm = kind == 25;
+                    if !pcm {
+                        u.fill(128);
+                        v.fill(128);
+                    }
+                }
+                if pcm != (kind == 25) { return None; }
+                if !pcm {
+                    super::intra::reconstruct(&mut bits, luma, self.width, col*16, row*16, kind, &mut qp)?;
+                    continue;
+                }
                 bits.align()?;
                 pcm_plane(&mut bits, luma, self.width, col*16, row*16, 16)?;
                 pcm_plane(&mut bits, u, self.width/2, col*8, row*8, 8)?;

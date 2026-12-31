@@ -1,0 +1,63 @@
+// Intra16x16 with no AC coefficients. The CAVLC context is nC=0
+// because neighboring luma AC blocks are empty throughout the slice.
+use super::bits::Bits;
+
+fn dc_level(bits: &mut Bits) -> Option<i64> {
+    // coeff_token for TotalCoeff=0 or TotalCoeff=1 (Table 9-5).
+    if bits.take(1)? != 0 { return Some(0); }
+    let level = if bits.take(1)? != 0 {
+        if bits.take(1)? == 0 { 1i64 } else { -1i64 }
+    } else {
+        if bits.take(4)? != 5 { return None; }
+        let mut prefix = 0usize;
+        while bits.take(1)? == 0 {
+            prefix += 1;
+            if prefix > 19 { return None; }
+        }
+        let code = if prefix < 14 { prefix }
+            else if prefix == 14 { 14 + bits.take(4)? }
+            else { 30 + (1usize << (prefix-3)) - 4096 + bits.take(prefix-3)? };
+        let magnitude = (code / 2 + 2) as i64;
+        if code % 2 == 0 { magnitude } else { -magnitude }
+    };
+    // Only the first coefficient of the 4x4 luma DC transform is present.
+    if bits.take(1)? != 1 { return None; }
+    Some(level)
+}
+
+pub fn reconstruct(bits: &mut Bits, plane: &mut [u8], stride: usize,
+                   x: usize, y: usize, kind: usize, qp: &mut i64) -> Option<()> {
+    if kind < 1 || kind > 3 { return None; }
+    if (kind == 1 && y == 0) || (kind == 2 && x == 0) { return None; }
+    let chroma = bits.ue()?;
+    if chroma > 2 || (chroma == 1 && x == 0) || (chroma == 2 && y == 0) { return None; }
+    let delta = bits.se()?;
+    if delta < -26 || delta > 25 { return None; }
+    *qp = (*qp + delta + 52) % 52;
+    let level = dc_level(bits)?;
+    // With only DC, the inverse Hadamard transform produces 16 equal values.
+    let scales = [10i64, 11, 13, 14, 16, 18];
+    let factor = scales[(*qp % 6) as usize] << (*qp / 6) as usize;
+    let residual = (((level * factor + 2) >> 2) + 32) >> 6;
+    let origin = y*stride + x;
+    let mut sum = 0i64;
+    let mut count = 0i64;
+    if x != 0 {
+        for j in 0..16 { sum += plane[origin + j*stride - 1] as i64; }
+        count += 16;
+    }
+    if y != 0 {
+        for i in 0..16 { sum += plane[origin - stride + i] as i64; }
+        count += 16;
+    }
+    let dc = if count == 0 { 128 } else { (sum + count/2) / count };
+    for j in 0..16 {
+        for i in 0..16 {
+            let prediction = if kind == 1 { plane[origin - stride + i] as i64 }
+                else if kind == 2 { plane[origin + j*stride - 1] as i64 }
+                else { dc };
+            plane[origin + j*stride + i] = (prediction + residual).clamp(0, 255) as u8;
+        }
+    }
+    Some(())
+}

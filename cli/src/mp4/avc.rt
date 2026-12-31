@@ -132,3 +132,4 @@ pub fn decode<W: Write + Drop>(mut output: W, file: &mut File, movie: &Movie) ->
     }
     output.flush().ok()
 }
+mod intra;
