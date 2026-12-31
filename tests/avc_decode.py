@@ -24,9 +24,10 @@ def nal(header, payload):
     return bytes(result)
 
 
-def pcm_fixture(folder):
-    # 2x2 macroblocks, POC type 2, no frame cropping or VUI.
-    sps = bytes([66, 0xc0, 30]) + pack(ue(0)*2 + ue(2) + ue(1) + '0' + ue(1)*2 + '11001')
+def pcm_fixture(folder, crop=False):
+    # 2x2 macroblocks, POC type 2, optional offsets in 4:2:0 crop units.
+    window = '1' + ue(2) + ue(1) + ue(1) + ue(2) if crop else '0'
+    sps = bytes([66, 0xc0, 30]) + pack(ue(0)*2 + ue(2) + ue(1) + '0' + ue(1)*2 + '11' + window + '01')
     pps = pack(ue(0)*2 + '00' + ue(0)*3 + '000' + ue(0)*3 + '1001')
     stream = nal(0x67, sps) + nal(0x68, pps)
     expected = bytearray()
@@ -45,8 +46,13 @@ def pcm_fixture(folder):
                     pos = ((mb//2 * size + row)*2 + mb%2) * size
                     plane[pos:pos+size] = block[row*size:(row+1)*size]
         stream += nal(0x65, payload + b'\x80')
-        expected.extend(b''.join(planes))
-    path = folder / 'pcm.mp4'
+        if crop:
+            for plane, d in zip(planes, (2, 1, 1)):
+                for row in range(d, 14*d):
+                    expected.extend(plane[(row*16+2)*d:(row*16+15)*d])
+        else:
+            expected.extend(b''.join(planes))
+    path = folder / ('pcm-crop.mp4' if crop else 'pcm.mp4')
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', path],
                    input=stream, check=True, timeout=10)
     return path, expected
@@ -62,10 +68,11 @@ def command(path, output='-'):
 
 
 def check_decode(folder):
-    path, expected = pcm_fixture(folder)
-    actual = subprocess.check_output(command(path), timeout=10)
-    if actual != expected or actual != reference(path):
-        raise AssertionError('I_PCM decoding mismatch')
+    for crop in (False, True):
+        path, expected = pcm_fixture(folder, crop)
+        actual = subprocess.check_output(command(path), timeout=10)
+        if actual != expected or actual != reference(path):
+            raise AssertionError(('I_PCM decoding mismatch', crop))
     print('I_PCM planes match source and FFmpeg')
     check_intra(folder)
     check_tiles(folder)
