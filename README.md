@@ -107,7 +107,7 @@ Generate eight frames with one IDR followed by seven P pictures. Compare the dec
 ```sh
 ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=8:d=1 \
   -c:v libx264 -profile:v baseline -qp 18 \
-  -x264-params threads=1:ref=1:scenecut=0:partitions=none:no-deblock=1 motion.mp4
+  -x264-params threads=1:ref=1:scenecut=0 motion.mp4
 ./build/rffmpeg -i motion.mp4 -an -pix_fmt yuv420p -f rawvideo motion.yuv
 ffmpeg -v error -i motion.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp motion.yuv -
 ```
@@ -115,7 +115,8 @@ ffmpeg -v error -i motion.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp motion.yu
 P pictures require picture order count type 2, consecutive reference frames, and one short-term reference. Weighted prediction, constrained intra prediction, reference list changes, and adaptive reference marking are unsupported.
 
 - An all-skip P slice reuses the preceding decoded picture, including any filtering applied to it.
-- Other P slices require deblocking mode 1. They can mix P-skip, P_L0_16x16, Intra4x4, and Intra16x16 macroblocks. Smaller inter partitions and PCM blocks in P slices are unsupported.
+- P slices can mix P-skip, inter prediction, Intra4x4, and Intra16x16. Supported inter partitions include 16x16, 16x8, 8x16, and 8x8. Each 8x8 region can also split into 8x4, 4x8, or 4x4 subpartitions. PCM blocks in P slices remain unsupported.
+- The decoder filters P pictures before using them as references. It derives each edge strength from intra prediction, nonzero luma coefficients, and motion vector differences. Tests compare filtered and unfiltered output at the one-pixel motion threshold on all three planes.
 - Motion compensation uses quarter-sample luma and eighth-sample chroma interpolation on the coded picture before cropping. Tests exercise all 64 chroma phases, frame number wraparound, reference resets, mixed skip runs, and malformed P slices.
 
 ### Decoder tests
