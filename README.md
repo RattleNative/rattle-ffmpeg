@@ -1,6 +1,6 @@
 # rattle-ffmpeg
 
-Two native Rattle tools for local MP4, M4A, and raw video. `rffprobe` reports metadata and packet indexes as JSON. `rffmpeg` cuts and repacks MP4 files and extracts H.264 video or AAC-LC audio. It also converts and scales raw frames. Both run without FFmpeg libraries or subprocesses. Stream copy preserves compressed samples without decoding or re-encoding them.
+Two native Rattle tools for local MP4, M4A, and raw video. `rffprobe` reports metadata and packet indexes as JSON. `rffmpeg` cuts and repacks MP4 files and extracts H.264 video or AAC-LC audio. It also converts and scales raw frames and includes an experimental H.264 decoder for a narrow Baseline subset. Both run without FFmpeg libraries or subprocesses. Stream copy preserves compressed samples without decoding or re-encoding them.
 
 ## Build and run
 
@@ -79,6 +79,26 @@ Audio samples that overlap the selected interval remain intact. The edit list ac
 The MP4 writer places ftyp and moov before a single mdat so players can read the index first. It preserves tracks, timing tables, edits, and moov metadata. It packs referenced samples in file order, rewrites stco or co64, and drops free, skip, wide, and unreferenced media bytes.
 
 Use unencrypted files with complete indexes. The writer reuses the original moov structure. It limits ftyp payloads to 64 KiB and moov payloads to 64 MiB. It rejects unsupported top-level boxes and offsets that would require upgrading stco to co64.
+
+## Experimental H.264 decoding
+
+The native decoder handles a small subset of H.264 Baseline in MP4. Most camera recordings and web videos use unsupported coding tools. To try a known input, generate three solid-color IDR pictures with x264, decode them with Rattle, and compare the raw bytes with FFmpeg.
+
+```sh
+ffmpeg -v error -f lavfi -i color=orange:s=1920x1080:r=3:d=1 \
+  -c:v libx264 -profile:v baseline -qp 24 \
+  -x264-params keyint=1:no-deblock=1:threads=1 fixture.mp4
+./build/rffmpeg -i fixture.mp4 -an -pix_fmt yuv420p -f rawvideo decoded.yuv
+ffmpeg -v error -i fixture.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp decoded.yuv -
+```
+
+The middle command runs entirely in Rattle. Use `-` instead of `decoded.yuv` to pipe frames to another tool. Each frame contains the visible Y, U, and V planes after SPS cropping. Output has no audio, header, or timestamps. The decoder processes all video samples in decode order without applying edit-list trimming.
+
+- Use one avc1 track, one SPS and PPS, progressive 8-bit 4:2:0, picture order count type 0 or 2, and one IDR I-slice per sample. Coded width and height are limited to 8,192 each. Disable the in-loop deblocking filter.
+- Each picture must contain either only I_PCM macroblocks or only Intra16x16 macroblocks. Supported predictors are vertical, horizontal, and DC. The CAVLC subset permits no AC coefficients and at most the first DC transform coefficient for each plane.
+- P and B slices, CABAC, Intra4x4, plane prediction, multiple slices, and general residual decoding remain unsupported. An error after a valid picture can leave earlier frames on stdout. Named outputs follow the cleanup behavior above.
+
+The tests build I_PCM streams from known pixel patterns, check asymmetric crop offsets, and compare compressed x264 fixtures against FFmpeg. They also cover changing macroblock colors, escaped payload bytes, and failures in later samples.
 
 ## H.264 Annex B extraction
 
