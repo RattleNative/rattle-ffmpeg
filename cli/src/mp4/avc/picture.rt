@@ -17,7 +17,7 @@ pub struct Picture {
     previous_poc: usize,
     current_poc: usize,
     displayed: usize,
-    colocated: Vec<u8>,
+    colocated: Vec<(i16,i16,u8)>,
     profile: usize,
     sps: usize,
     max_refs: usize,
@@ -234,8 +234,8 @@ impl Picture {
                                      self.width, run, h.qp, self.params.chroma_offset, h.first, end,
                                      &mut context, &mut vectors, &mut quantizers)?;
                 if self.reorder() {
-                    if self.colocated.is_empty() { self.colocated.resize(size/16,0u8); }
-                    super::motion::record_zero(&vectors, &mut self.colocated, self.width/16, h.first, end);
+                    if self.colocated.is_empty() { self.colocated.resize(size/16,(0i16,0i16,0u8)); }
+                    super::motion::record_motion(&vectors, order, &mut self.colocated, self.width/16, h.first, end);
                 }
                 super::motion::map_references(&mut vectors, order, self.width/16, h.first, end);
             } else {
@@ -405,14 +405,14 @@ impl Picture {
             let run = bits.ue()?;
             if run == size/256 {
                 bits.finish()?;
-                if self.reorder() { self.colocated.resize(size/16,1u8); }
+                if self.reorder() { self.colocated.resize(size/16,(0i16,0i16,129+order[0] as u8)); }
                 weights.skip(&mut self.buffer, order[0])?;
                 return Some(());
             }
             if run > size/256 { return None; }
             let mut next = Vec::new();
             next.resize(self.buffer.latest().len(), 0u8);
-            if self.reorder() { self.colocated.resize(size/16,0u8); }
+            if self.reorder() { self.colocated.resize(size/16,(0i16,0i16,0u8)); }
             super::motion::decode(&mut bits, &self.buffer, &order[..active], &weights, &mut next, self.width, run, qp,
                                   self.params.chroma_offset, idc != 1, a, b, &mut self.colocated)?;
             self.buffer.advance(Some(next), 0);
