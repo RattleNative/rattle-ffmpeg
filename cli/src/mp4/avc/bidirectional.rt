@@ -183,15 +183,45 @@ pub struct Slice {
     pub b: i64,
 }
 
+// One row of up to four 4x4 blocks. Round and clip each predictor
+// before applying the implicit weights, including for chroma.
+fn predict_row(src: &[u8], dst: &mut [u8], width: usize, bx: usize, by: usize,
+               span: usize, unit: usize, mx: i64, my: i64, average: bool, weight: i64) {
+    if !average || weight == 32 {
+        motion::predict(src,dst,width,bx,by,span,1,unit,mx,my,average);
+        return;
+    }
+    let mut second = [0u8;64];
+    let pitch = span*unit;
+    motion::predict_into(src,width,width,&mut second,pitch,0,bx,by,span,1,unit,mx,my,false);
+    for j in 0..unit {
+        let start = (by*unit+j)*width+bx*unit;
+        for i in 0..pitch {
+            let a = dst[start+i] as i64;
+            let b = second[j*pitch+i] as i64;
+            dst[start+i] = (((64-weight)*a+weight*b+32)>>6).clamp(0,255) as u8;
+        }
+    }
+}
+
 pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usize,
               colocated: &[(i16,i16,u8)], future: usize, direct8: bool,
-              scales: &[i64], offset: i64, cabac: bool, presentation: &[usize]) -> Option<()> {
+              scales: &[i64], offset: i64, cabac: bool, presentation: &[usize],
+              implicit: Option<(&[usize;16],usize)>) -> Option<()> {
     let field = slices[0].bits.bottom_field;
     let mut lists = [[0usize;16];2];
     for list in 0..2 {
         for n in 0..buffer.count() {
             let rank = slot(list,n,buffer.count(),future,field);
             lists[list][n] = if presentation.is_empty() { rank } else { presentation[rank] };
+        }
+    }
+    let mut weights = [[32i64;16];16];
+    if let Some((ages,behind)) = implicit {
+        for a in 0..buffer.count() {
+            for b in 0..buffer.count() {
+                weights[a][b] = super::weight::implicit(ages[lists[0][a]],ages[lists[1][b]],behind);
+            }
         }
     }
     let refs = if field.is_some() { buffer.count()+1 } else { buffer.count()+1-future };
@@ -279,12 +309,13 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                             let n = (tag-2) as usize;
                             let slot = lists[list][n];
                             let src = buffer.get(slot)?;
-                            motion::predict(&src[..size],y,width,bx,by,span,1,4,mx,my,average);
+                            let weight = if average { weights[(grids[0][pos].2-2) as usize][n] } else { 32 };
+                            predict_row(&src[..size],y,width,bx,by,span,4,mx,my,average,weight);
                             let my = if n%2 == 0 { my } else if let Some(bottom) = field {
                                 if bottom { my+2 } else { my-2 }
                             } else { my };
-                            motion::predict(&src[size..size+size/4],u,width/2,bx,by,span,1,2,mx,my,average);
-                            motion::predict(&src[size+size/4..],v,width/2,bx,by,span,1,2,mx,my,average);
+                            predict_row(&src[size..size+size/4],u,width/2,bx,by,span,2,mx,my,average,weight);
+                            predict_row(&src[size+size/4..],v,width/2,bx,by,span,2,mx,my,average,weight);
                             average = true;
                         }
                         bx += span;

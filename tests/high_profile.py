@@ -31,6 +31,7 @@ def check_high(folder):
     for mode in ('spatial', 'temporal'):
         for coder in (0, 1):
             check_inter8(folder, coder, 1, mode)
+            check_inter8(folder, coder, 1, mode, weighted=1)
     check_residuals(folder, 0)
     check_residuals(folder, 1)
     for init in (0, 1):
@@ -134,12 +135,12 @@ def check_residuals(folder, cabac):
     print(f'8x8 inverse scaling, cropping and slice boundaries match FFmpeg (CABAC={cabac})')
 
 
-def check_inter8(folder, cabac, init, direct=None):
-    path = folder / f'inter8-{cabac}-{init}-{direct}.mp4'
+def check_inter8(folder, cabac, init, direct=None, weighted=0):
+    path = folder / f'inter8-{cabac}-{init}-{direct}-{weighted}.mp4'
     opts = (f'threads=1:bframes=0:ref=2:weightp=0:8x8dct=1:cabac={cabac}:'
             f'cabac-idc={init}:keyint=10:scenecut=0:partitions=all')
     if direct:
-        opts = opts.replace('bframes=0', 'bframes=2:b-adapt=0:b-pyramid=none:weightb=0:direct=' + direct)
+        opts = opts.replace('bframes=0', f'bframes=2:b-adapt=0:b-pyramid=none:weightb={weighted}:direct={direct}')
     if init == 1:
         opts += ':slices=3'
     run = subprocess.run([
@@ -155,7 +156,7 @@ def check_inter8(folder, cabac, init, direct=None):
     if actual != expected or len(expected) != 318*178*12*3//2:
         first = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b), None)
         raise AssertionError((path.name, first, len(actual)))
-    print(f'High profile inter frames match FFmpeg (CABAC={cabac}, init={init}, direct={direct})')
+    print(f'High profile inter frames match FFmpeg (CABAC={cabac}, init={init}, direct={direct}, weightb={weighted})')
 
 
 def check_truncated8(folder, cabac):

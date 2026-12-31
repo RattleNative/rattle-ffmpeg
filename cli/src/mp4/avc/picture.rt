@@ -499,7 +499,7 @@ impl Picture {
             slices.push(super::bidirectional::Slice { first: 0, kind: 1, bits, spatial: false,
                         active: [active,backward], init, qp, idc, a, b });
             super::bidirectional::decode(&mut slices,source,&mut pixels,self.width,&mapped,1,
-                                         self.direct8,&scales,self.params.chroma_offset,self.params.cabac,&[])?;
+                                         self.direct8,&scales,self.params.chroma_offset,self.params.cabac,&[],None)?;
         } else {
             super::paff::predict(&mut bits,source,&mut pixels,self.width,active,qp,self.params.chroma_offset,idc,a,b)?;
         }
@@ -555,9 +555,10 @@ impl Picture {
     // wraparound does not require an unbounded presentation queue.
     #[unconfined]
     pub fn display_b<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
+        if self.params.bipred == 2 && (self.fields || self.mbaff) { return None; }
         if self.fields && nals.len() == 1 { return self.display_paff(nals[0],output); }
         if self.mbaff && nals.len() == 1 { return self.display_mbaff(nals[0],output); }
-        if !self.reorder() || self.buffer.count() < 2 || self.params.bipred != 0 ||
+        if !self.reorder() || self.buffer.count() < 2 || self.params.bipred == 1 ||
            !self.params.allow_inter { return None; }
         let mut slices = Vec::new();
         let mut poc = 0usize;
@@ -652,7 +653,8 @@ impl Picture {
         let grid = if reordered { &mapped } else { motion };
         super::bidirectional::decode(&mut slices, &self.buffer, &mut pixels, self.width,
                                      grid, future, self.direct8, &scales, self.params.chroma_offset,
-                                     self.params.cabac,&slots)?;
+                                     self.params.cabac,&slots,
+                                     if self.params.bipred == 2 { Some((&self.distances,behind)) } else { None })?;
         self.displayed = behind;
         self.write_pixels(output,&pixels)?;
         if reference {
