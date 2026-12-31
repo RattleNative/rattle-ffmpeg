@@ -38,7 +38,7 @@ fn delta(dec: &mut Decoder, bits: &mut Bits, prev: usize) -> Option<i64> {
 
 fn chroma(dec: &mut Decoder, bits: &mut Bits, plane: &mut [u8], stride: usize,
           x: usize, y: usize, missing: usize, qp: usize, ac: bool, dc: &[i64;16],
-          flags: &mut [u8], first: usize) -> Option<()> {
+          flags: &mut [u8], first: usize, list: usize) -> Option<()> {
     for k in 0..4 {
         let px = x+4*(k%2);
         let py = y+4*(k/2);
@@ -48,7 +48,7 @@ fn chroma(dec: &mut Decoder, bits: &mut Bits, plane: &mut [u8], stride: usize,
             block(dec, bits, 4, flags, at, stride/4, missing, first, &mut coeff)?;
         }
         if dc[k] == 0 && (!ac || flags[at] == 0) { continue; }
-        transform::add(plane, stride, py*stride+px, qp, &mut coeff, Some(dc[k]));
+        transform::add(plane, stride, py*stride+px, qp, &mut coeff, Some(dc[k]),&bits.scaling[list]);
     }
     Some(())
 }
@@ -298,10 +298,11 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
     if change > 25 { return None; }
     prev = if change == 0 { 0 } else { 1 };
     qp = (qp+change+52)%52;
+    let list = if inter { 3usize } else { 0usize };
     let mut dc = [0i64;16];
     if large {
         block(dec, bits, 0, &mut history.yd, i, cols, missing, first, &mut dc)?;
-        transform::luma_dc(&mut dc, qp as usize);
+        transform::luma_dc(&mut dc, qp as usize,bits.scaling[0][0]);
     }
     for k in 0..16 {
         if inter && mask & (1usize << (k/4)) == 0 { continue; }
@@ -316,7 +317,7 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
             if mask & (1usize << (k/4)) != 0 {
                 let mut block8 = [0i64;64];
                 dec.block8(bits, &mut block8)?;
-                transform::add8(luma, width, py*width+px, qp as usize, &mut block8);
+                transform::add8(luma, width, py*width+px, qp as usize, &mut block8,&bits.scaling[if inter { 7 } else { 6 }]);
                 for row in 0..2 {
                     let start = at+row*(width/4);
                     history.ya[start..start+2].fill(1);
@@ -331,7 +332,7 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
         }
         if !large && history.ya[at] == 0 { continue; }
         let value = if large { Some(dc[by*4+bx]) } else { None };
-        transform::add(luma, width, py*width+px, qp as usize, &mut coeff, value);
+        transform::add(luma, width, py*width+px, qp as usize, &mut coeff, value,&bits.scaling[list]);
     }
     if cbp == 0 { return Some((qp,prev,super::deblock::mark(qp,eight))); }
     let cq = intra::chroma_qp(qp+offset);
@@ -340,10 +341,10 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
     if cbp != 0 {
         block(dec, bits, 3, &mut history.ud, i, cols, missing, first, &mut du)?;
         block(dec, bits, 3, &mut history.vd, i, cols, missing, first, &mut dv)?;
-        transform::chroma_dc(&mut du, cq);
-        transform::chroma_dc(&mut dv, cq);
+        transform::chroma_dc(&mut du, cq,bits.scaling[list+1][0]);
+        transform::chroma_dc(&mut dv, cq,bits.scaling[list+2][0]);
     }
-    chroma(dec, bits, u, width/2, x/2, y/2, missing, cq, cbp == 2, &du, &mut history.ua, first)?;
-    chroma(dec, bits, v, width/2, x/2, y/2, missing, cq, cbp == 2, &dv, &mut history.va, first)?;
+    chroma(dec, bits, u, width/2, x/2, y/2, missing, cq, cbp == 2, &du, &mut history.ua, first,list+1)?;
+    chroma(dec, bits, v, width/2, x/2, y/2, missing, cq, cbp == 2, &dv, &mut history.va, first,list+2)?;
     Some((qp,prev,super::deblock::mark(qp,eight)))
 }

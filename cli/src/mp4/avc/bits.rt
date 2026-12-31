@@ -3,6 +3,7 @@
 pub struct Bits {
     data: Vec<u8>,
     at: usize,
+    pub scaling: [[u8;64];8],
     pub transform_mode: bool,
     pub non_reference: bool,
     pub bottom_field: Option<bool>,
@@ -40,7 +41,7 @@ pub fn payload(nal: &[u8]) -> Option<Bits> {
         i += 1;
     }
     data.extend_from_slice(&nal[start..]);
-    Some(Bits { data, at: 0, transform_mode: false, non_reference: nal[0] & 96 == 0, bottom_field: None })
+    Some(Bits { data, scaling: [[16u8;64];8], at: 0, transform_mode: false, non_reference: nal[0] & 96 == 0, bottom_field: None })
 }
 
 impl Bits {

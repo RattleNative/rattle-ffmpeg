@@ -126,7 +126,7 @@ fn neighbor(grid: &[u8], width: usize, at: usize, side: usize, first: usize) -> 
 }
 
 fn residual(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
-            grid: &mut [u8], qp: usize, dc: Option<i64>, coded: bool, side: usize, first: usize) -> Option<()> {
+            grid: &mut [u8], qp: usize, dc: Option<i64>, coded: bool, side: usize, first: usize, list: usize) -> Option<()> {
     let at = (y/4)*(stride/4)+x/4;
     let mut coeff = [0i64;16];
     let mut count = 0usize;
@@ -136,15 +136,15 @@ fn residual(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize
     }
     grid[at] = count as u8;
     if count != 0 || dc.unwrap_or(0) != 0 {
-        transform::add(plane, stride, y*stride+x, qp, &mut coeff, dc);
+        transform::add(plane, stride, y*stride+x, qp, &mut coeff, dc,&bits.scaling[list]);
     }
     Some(())
 }
 
 fn chroma(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
-          grid: &mut [u8], qp: usize, ac: bool, dc: &[i64;16], first: usize) -> Option<()> {
+          grid: &mut [u8], qp: usize, ac: bool, dc: &[i64;16], first: usize, list: usize) -> Option<()> {
     for i in 0..4 {
-        residual(bits, plane, stride, x+4*(i%2), y+4*(i/2), grid, qp, Some(dc[i]), ac, 2, first)?;
+        residual(bits, plane, stride, x+4*(i%2), y+4*(i/2), grid, qp, Some(dc[i]), ac, 2, first,list)?;
     }
     Some(())
 }
@@ -152,7 +152,7 @@ fn chroma(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
 // Each CAVLC subblock supplies every fourth coefficient in scan order.
 // Neighbor counts stay on the 4x4 grid even when the transform spans 8x8.
 fn residual8(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
-             grid: &mut [u8], qp: usize, first: usize) -> Option<()> {
+             grid: &mut [u8], qp: usize, first: usize, list: usize) -> Option<()> {
     let scan = bits.scan();
     let mut coeff = [0i64;64];
     for k in 0..4 {
@@ -162,7 +162,7 @@ fn residual8(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usiz
         grid[at] = cavlc::block(bits, nc, 16, &mut group)? as u8;
         for j in 0..16 { coeff[transform::SCAN8[4*j+k]] = group[scan[j]]; }
     }
-    transform::add8(plane, stride, y*stride+x, qp, &mut coeff);
+    transform::add8(plane, stride, y*stride+x, qp, &mut coeff,&bits.scaling[list]);
     Some(())
 }
 
@@ -211,7 +211,7 @@ impl Context {
             predict16(luma, stride, x, y, 1+(kind-1)%4, self.first)?;
             let nc = neighbor(&self.y, pitch, (y/4)*pitch+x/4, 4, self.first);
             cavlc::block(bits, nc, 16, &mut dc)?;
-            transform::luma_dc(&mut dc, q);
+            transform::luma_dc(&mut dc, q,bits.scaling[0][0]);
         }
         for i in 0..16 {
             if eight && i%4 != 0 { continue; }
@@ -223,18 +223,18 @@ impl Context {
                 if eight {
                     small::predict(luma, stride, px, py, i/4, pred, self.first, 8)?;
                     if mask & (1usize << (i/4)) != 0 {
-                        residual8(bits, luma, stride, px, py, &mut self.y, q, self.first)?;
+                        residual8(bits, luma, stride, px, py, &mut self.y, q, self.first,6)?;
                     }
                     continue;
                 }
                 small::predict(luma, stride, px, py, i, pred, self.first, 4)?;
                 None
             } else { Some(dc[by*4+bx]) };
-            residual(bits, luma, stride, px, py, &mut self.y, q, value, mask & (1usize << (i/4)) != 0, 4, self.first)?;
+            residual(bits, luma, stride, px, py, &mut self.y, q, value, mask & (1usize << (i/4)) != 0, 4, self.first,0)?;
         }
         predict8(u, stride/2, x/2, y/2, mode, self.first)?;
         predict8(v, stride/2, x/2, y/2, mode, self.first)?;
-        self.chroma_blocks(bits, u, v, stride, x, y, *qp + offset, cbp)?;
+        self.chroma_blocks(bits, u, v, stride, x, y, *qp + offset, cbp,0)?;
         Some(eight)
     }
 
@@ -271,29 +271,29 @@ impl Context {
             if pattern & (1usize << (i/4)) == 0 { continue; }
             let (bx,by) = small::position(i);
             if eight {
-                if i%4 == 0 { residual8(bits, luma, stride, x+4*bx, y+4*by, &mut self.y, *qp as usize, self.first)?; }
+                if i%4 == 0 { residual8(bits, luma, stride, x+4*bx, y+4*by, &mut self.y, *qp as usize, self.first,7)?; }
             } else {
-                residual(bits, luma, stride, x+4*bx, y+4*by, &mut self.y, *qp as usize, None, true, 4, self.first)?;
+                residual(bits, luma, stride, x+4*bx, y+4*by, &mut self.y, *qp as usize, None, true, 4, self.first,3)?;
             }
         }
         if pattern < 16 { return Some(eight); }
         // The motion-compensated planes already contain the chroma prediction.
-        self.chroma_blocks(bits, u, v, stride, x, y, *qp + offset, pattern/16)?;
+        self.chroma_blocks(bits, u, v, stride, x, y, *qp + offset, pattern/16,3)?;
         Some(eight)
     }
 
     fn chroma_blocks(&mut self, bits: &mut Bits, u: &mut [u8], v: &mut [u8], stride: usize,
-                     x: usize, y: usize, quantizer: i64, cbp: usize) -> Option<()> {
+                     x: usize, y: usize, quantizer: i64, cbp: usize, list: usize) -> Option<()> {
         let cq = chroma_qp(quantizer);
         let mut du = [0i64;16];
         let mut dv = [0i64;16];
         if cbp != 0 {
             cavlc::block(bits, 0, 4, &mut du)?;
             cavlc::block(bits, 0, 4, &mut dv)?;
-            transform::chroma_dc(&mut du, cq);
-            transform::chroma_dc(&mut dv, cq);
+            transform::chroma_dc(&mut du, cq,bits.scaling[list+1][0]);
+            transform::chroma_dc(&mut dv, cq,bits.scaling[list+2][0]);
         }
-        chroma(bits, u, stride/2, x/2, y/2, &mut self.u, cq, cbp == 2, &du, self.first)?;
-        chroma(bits, v, stride/2, x/2, y/2, &mut self.v, cq, cbp == 2, &dv, self.first)
+        chroma(bits, u, stride/2, x/2, y/2, &mut self.u, cq, cbp == 2, &du, self.first,list+1)?;
+        chroma(bits, v, stride/2, x/2, y/2, &mut self.v, cq, cbp == 2, &dv, self.first,list+2)
     }
 }

@@ -1,4 +1,4 @@
-// Inverse scaling and integer transforms for 8-bit 4:2:0 with flat scaling lists.
+// Inverse scaling and integer transforms for 8-bit 4:2:0 with raster-ordered scaling matrices.
 fn factor(qp: usize, index: usize) -> i64 {
     let scales = [[10i64,13,16], [11,14,18], [13,16,20],
                   [14,18,23], [16,20,25], [18,23,29]];
@@ -24,28 +24,28 @@ fn pass(x: &mut [i64;16], stride: usize, hadamard: bool) {
     }
 }
 
-pub fn luma_dc(x: &mut [i64;16], qp: usize) {
+pub fn luma_dc(x: &mut [i64;16], qp: usize, dc: u8) {
     // The 4x4 DC basis uses the Walsh order [++++, ++--, +--+, +-+-].
     pass(x, 1, true);
     pass(x, 4, true);
-    for i in 0..16 { x[i] = (x[i]*factor(qp, 0) + 2) >> 2; }
+    for i in 0..16 { x[i] = (x[i]*factor(qp, 0)*dc as i64 + 32) >> 6; }
 }
 
-pub fn chroma_dc(x: &mut [i64;16], qp: usize) {
+pub fn chroma_dc(x: &mut [i64;16], qp: usize, dc: u8) {
     let a = x[0]+x[1];
     let b = x[0]-x[1];
     let c = x[2]+x[3];
     let d = x[2]-x[3];
-    let scale = factor(qp, 0);
-    x[0] = ((a+c)*scale) >> 1;
-    x[1] = ((b+d)*scale) >> 1;
-    x[2] = ((a-c)*scale) >> 1;
-    x[3] = ((b-d)*scale) >> 1;
+    let scale = factor(qp, 0)*dc as i64;
+    x[0] = ((a+c)*scale) >> 5;
+    x[1] = ((b+d)*scale) >> 5;
+    x[2] = ((a-c)*scale) >> 5;
+    x[3] = ((b-d)*scale) >> 5;
 }
 
 pub fn add(plane: &mut [u8], stride: usize, base: usize, qp: usize,
-           coeff: &mut [i64;16], dc: Option<i64>) {
-    for i in 0..16 { coeff[i] *= factor(qp, i); }
+           coeff: &mut [i64;16], dc: Option<i64>, matrix: &[u8;64]) {
+    for i in 0..16 { coeff[i] = (coeff[i]*factor(qp,i)*matrix[i] as i64+8)>>4; }
     if let Some(value) = dc { coeff[0] = value; }
     pass(coeff, 1, false);
     pass(coeff, 4, false);
@@ -96,14 +96,14 @@ fn pass8(x: &mut [i64;64], s: usize) {
     }
 }
 
-pub fn add8(plane: &mut [u8], stride: usize, base: usize, qp: usize, x: &mut [i64;64]) {
+pub fn add8(plane: &mut [u8], stride: usize, base: usize, qp: usize, x: &mut [i64;64], matrix: &[u8;64]) {
     let scales = [[20i64,18,32,19,25,24], [22,19,35,21,28,26], [26,23,42,24,33,31],
                   [28,25,45,26,35,33], [32,28,51,30,40,38], [36,32,58,34,46,43]];
     let classes = [0usize,3,4,3, 3,1,5,1, 4,5,2,5, 3,1,5,1];
     for i in 0..64 {
         let class = classes[(i/8)%4*4+i%4];
         let factor = scales[qp%6][class] << (qp/6);
-        x[i] = (x[i]*factor+2)>>2;
+        x[i] = (x[i]*factor*matrix[i] as i64+32)>>6;
     }
     pass8(x, 1);
     pass8(x, 8);
