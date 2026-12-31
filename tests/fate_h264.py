@@ -79,8 +79,8 @@ def compare(name, tmp):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--regression', action='store_true',
-                        help='Allow only the documented sample rejections')
-    args = parser.parse_args()
+                        help='Run the same strict checks as the default command')
+    parser.parse_args()
     entries = [line.split() for line in Path(__file__).with_name('fate-h264.sha256').read_text().splitlines()]
     CACHE.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -97,11 +97,7 @@ def main():
     for case in cases:
         print(case['status'], case['sample'], f"{case['matched_frames']}/{case['frames']}")
     print(f"{len(passed)}/{len(cases)} complete streams, {report['passed_frames']} frames. {dest}")
-    allowed = set()
-    if args.regression:
-        allowed = set(Path(__file__).with_name('fate-rejections.txt').read_text().splitlines())
-    return int(any(c['status'] != 'pass' and not (c['status'] == 'rejected' and c['sample'] in allowed)
-                   for c in cases))
+    return int(len(passed) != len(cases))
 
 
 if __name__ == '__main__':
