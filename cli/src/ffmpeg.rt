@@ -66,11 +66,20 @@ fn input() -> Option<(String, Output, String)> {
 #[unconfined]
 fn main() -> u8 {
     let Some((path, output, dest)) = input() else {
-        eprintln!("Usage: rffmpeg -i FILE.mp4 -vn -c:a copy [ -f adts ] OUTPUT.aac");
-        eprintln!("       rffmpeg -i FILE.mp4 -an -c:v copy [ -f h264 ] OUTPUT.h264");
-        eprintln!("       rffmpeg -i FILE.mp4 -c copy [ -f mp4 ] OUTPUT.mp4");
-        eprintln!("       rffmpeg -ss START -i FILE.mp4 -t LENGTH -c copy [ -f mp4 ] OUTPUT.mp4");
-        eprintln!("Use a new file or specify -f FORMAT - for stdout.");
+        let mut args = std::env::args().skip(1);
+        if let Some(flag) = args.next() {
+            if args.next().is_none() {
+                if flag.as_str() == "-version" {
+                    println!("rffmpeg version 0.1-dev");
+                    return 0;
+                }
+                if flag.as_str() == "--help" || flag.as_str() == "-h" {
+                    help();
+                    return 0;
+                }
+            }
+        }
+        eprintln!("Invalid arguments. Run rffmpeg --help for usage.");
         return 2;
     };
     let Ok(mut file) = std::fs::File::open(&path) else {
@@ -110,4 +119,14 @@ fn process<W: std::io::Write + Drop>(sink: W, file: &mut std::fs::File,
         Output::Clip(start, length) => mp4::clip::cut(sink, file, movie, start, length),
         Output::Mp4 => mp4::remux::copy(sink, file, movie),
     }
+}
+
+#[unconfined]
+fn help() {
+    println!("Usage: rffmpeg -i FILE.mp4 -vn -c:a copy [ -f adts ] OUTPUT.aac");
+    println!("       rffmpeg -i FILE.mp4 -an -c:v copy [ -f h264 ] OUTPUT.h264");
+    println!("       rffmpeg -i FILE.mp4 -c copy [ -f mp4 ] OUTPUT.mp4");
+    println!("       rffmpeg -ss START -i FILE.mp4 -t LENGTH -c copy [ -f mp4 ] OUTPUT.mp4");
+    println!("Use a new file or specify -f FORMAT - for stdout.");
+    println!("START and LENGTH are seconds. Clips expand to complete groups of pictures.");
 }

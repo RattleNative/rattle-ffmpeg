@@ -13,6 +13,10 @@ def run(args, dest, status=0):
 
 
 def check_outputs(path):
+    for flag, message in [('--help', b'OUTPUT.mp4'), ('-h', b'stdout'),
+                          ('-version', b'rffmpeg version')]:
+        if message not in subprocess.check_output([TOOL, flag], timeout=5):
+            raise AssertionError(flag)
     base = ['-i', path]
     mp4 = ['-c', 'copy', '-f', 'mp4']
     cases = [
