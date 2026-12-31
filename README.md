@@ -1,6 +1,6 @@
 # rattle-ffmpeg
 
-以 Rattle 從零實作影音工具。第一個可執行檔 `rffprobe` 讀取本機 MP4 / M4A 的部分中繼資料，輸出 JSON。執行時不呼叫 FFmpeg，也不解碼影格。
+以 Rattle 從零實作影音工具。使用 `rffprobe` 讀取本機 MP4 / M4A 的部分中繼資料和封包索引，輸出 JSON。使用 `rffmpeg` 將單一 AAC-LC 音軌複製為 ADTS。執行時不呼叫 FFmpeg，也不解碼影格。
 
 ## 建置和執行
 
@@ -32,7 +32,7 @@ python3 tests/check.py --bench 50
 參考指令如下。
 
 ```sh
-ffprobe -v error -show_entries stream=index,codec_type,codec_tag_string,width,height:format=size,duration -of json video.mp4
+ffprobe -v error -show_entries stream=index,time_base,codec_type,codec_tag_string,width,height:format=size,duration -of json video.mp4
 ```
 
 在 AMD Ryzen AI Max+ 395、Linux x86-64、FFmpeg n9.1 上，使用 3 秒 640×360、30 fps、H.264 + AAC 的合成短片。每項先暖機兩輪，再交錯執行 50 輪，取包含建立程序的耗時中位數，輸出導向 /dev/null。
@@ -50,8 +50,19 @@ ffprobe -v error -show_entries stream=index,codec_type,codec_tag_string,width,he
 ./build/rffprobe -show_packets video.mp4
 ```
 
-輸出 JSON 的 `packets` 陣列，每筆有 `stream_index`、檔案位移 `pos` 和位元組數 `size`。依檔案位置排序。比對時會將 ffprobe 的相同欄位依 pos 排序。尚未套用 edit list，也沒有 PTS、DTS 或關鍵幀標記。每個 MP4 sample 視為一筆，因此會和合併多個 sample 的解封裝器有差異。
+輸出 JSON 的 `packets` 陣列。每筆包含 `stream_index`、檔案位移 `pos`、位元組數 `size`、解碼時間 `dts`、播放時間 `pts` 和布林值 `key_frame`。時間戳乘上同一條軌道的 `time_base` 即為秒數。AAC 編碼延遲和 B 幀排序都可能造成負時間戳。
 
-只有指定這個選項才展開 stsz、stsc 和 stco / co64。索引最多容納 200 萬筆非空 sample，並檢查每筆都位於 mdat 內且互不重疊。檔案最多支援 4096 個 mdat。一般資訊查詢不會驗證封包表。
+- 依檔案位置排序。測試將 ffprobe 的對應欄位依 pos 排序，並從 flags 取出 K 標記。每個 MP4 sample 視為一筆，因此會和合併多個 sample 的解封裝器有差異。
+- 支援 stsz、stsc、stco / co64、stts、ctts v0/v1、stss。沒有 stss 時將所有 sample 標為同步點。沒有 ctts 時 PTS 等於 DTS。
+- 支援無編輯清單、單一正常速率媒體段，以及前面加一段空白延遲。只校正時間起點，不依片段長度裁切。format.duration 取自 mvhd，延遲音軌的整片時長可能和 ffprobe 推算值不同。
+- 索引最多容納 200 萬筆非空 sample，並檢查每筆都位於 mdat 內且互不重疊。檔案最多支援 4096 個 mdat。一般資訊查詢不展開封包表。
 
-`python3 tests/check.py --bench 30` 也會建立 10 分鐘的 48 kHz 單聲道 AAC 靜音檔並比對所有封包。在上述主機上，28,126 筆封包的 JSON 清單交錯量測 30 輪，中位耗時為 rffprobe 1.131 ms、ffprobe 76.901 ms。包含啟動、索引和 JSON 輸出到 /dev/null。rffprobe 只讀取索引，ffprobe 會讀取封包，因此不能用這組數字估算音訊抽取速度。
+## 原生 AAC 抽取
+
+```sh
+./build/rffmpeg -i video.mp4 -vn -c:a copy -f adts - > audio.aac
+```
+
+目前只支援以上參數順序，輸出寫到標準輸出。請選用新的輸出檔名，避免 shell 覆寫既有檔案。需要恰好一條音軌、版本 0 的 mp4a 項目和直接內嵌的 esds，使用 AAC-LC、標準取樣率索引和聲道配置 1 至 7。每個封包最多 8184 位元組，且在檔案中須按解碼順序排列。程式保留原始 AAC 資料並加入 7 位元組 ADTS 標頭，不保留 MP4 的時間戳或編輯清單。遇到讀寫錯誤時可能留下部分輸出。
+
+`python3 tests/check.py --bench 30` 另外產生 10 分鐘、48 kHz 單聲道的 AAC 靜音檔。測試先逐筆比對 28,126 筆封包，再逐位元組比對 311,256 位元組的 ADTS 輸出。單獨交錯測量 30 輪抽取，rffmpeg 中位耗時 1.025 ms、FFmpeg 78.610 ms。另一次交錯比較 Rattle 前後版本，逐包讀取為 4.085 ms，連續緩衝讀取為 0.614 ms。計時包含程序啟動，輸出導向 /dev/null。靜音壓縮後很小，這些結果無法代表一般影音交錯檔的持續吞吐量。
