@@ -43,9 +43,11 @@ fn chroma(dec: &mut Decoder, bits: &mut Bits, plane: &mut [u8], stride: usize,
         let px = x+4*(k%2);
         let py = y+4*(k/2);
         let mut coeff = [0i64;16];
+        let at = py/4*(stride/4)+px/4;
         if ac {
-            block(dec, bits, 4, flags, py/4*(stride/4)+px/4, stride/4, missing, first, &mut coeff)?;
+            block(dec, bits, 4, flags, at, stride/4, missing, first, &mut coeff)?;
         }
+        if dc[k] == 0 && (!ac || flags[at] == 0) { continue; }
         transform::add(plane, stride, py*stride+px, qp, &mut coeff, Some(dc[k]));
     }
     Some(())
@@ -261,6 +263,9 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
         history.transforms[i] = eight as u8;
     }
     history.patterns[i] = (mask+16*cbp) as u8;
+    // An inter block already contains its prediction. No coded residual
+    // also means no QP delta and no transform-size flag.
+    if inter && mask == 0 && cbp == 0 { return Some((qp,0,qp as u8)); }
     let change = if large || history.patterns[i] != 0 { delta(dec, bits, prev)? } else { 0i64 };
     if change > 25 { return None; }
     prev = if change == 0 { 0 } else { 1 };
@@ -271,6 +276,7 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
         transform::luma_dc(&mut dc, qp as usize);
     }
     for k in 0..16 {
+        if inter && mask & (1usize << (k/4)) == 0 { continue; }
         let (bx,by) = small::position(k);
         let px = x+4*bx;
         let py = y+4*by;
@@ -295,9 +301,11 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
             let cat = if large { 1usize } else { 2usize };
             block(dec, bits, cat, &mut history.ya, at, width/4, missing, first, &mut coeff)?;
         }
+        if !large && history.ya[at] == 0 { continue; }
         let value = if large { Some(dc[by*4+bx]) } else { None };
         transform::add(luma, width, py*width+px, qp as usize, &mut coeff, value);
     }
+    if cbp == 0 { return Some((qp,prev,super::deblock::mark(qp,eight))); }
     let cq = intra::chroma_qp(qp+offset);
     let mut du = [0i64;16];
     let mut dv = [0i64;16];
