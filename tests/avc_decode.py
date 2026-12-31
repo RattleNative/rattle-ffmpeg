@@ -1,0 +1,57 @@
+"""Create independent Baseline IDR fixtures and verify raw YUV420p decoding."""
+from pathlib import Path
+import subprocess
+
+TOOL = Path(__file__).resolve().parents[1] / 'build/rffmpeg'
+
+
+def ue(value):
+    bits = bin(value + 1)[2:]
+    return '0' * (len(bits) - 1) + bits
+
+
+def pack(bits):
+    padded = bits + '0' * (-len(bits) % 8)
+    return int(padded, 2).to_bytes(len(padded) // 8, 'big')
+
+
+def nal(header, payload):
+    result = bytearray([0, 0, 0, 1, header])
+    for byte in payload:
+        if byte <= 3 and result[-2:] == b'\0\0':
+            result.append(3)
+        result.append(byte)
+    return bytes(result)
+
+
+def pcm_fixture(folder):
+    # 2x2 macroblocks, POC type 2, no frame cropping or VUI.
+    sps = bytes([66, 0xc0, 30]) + pack(ue(0)*2 + ue(2) + ue(1) + '0' + ue(1)*2 + '11001')
+    pps = pack(ue(0)*2 + '00' + ue(0)*3 + '000' + ue(0)*3 + '1001')
+    stream = nal(0x67, sps) + nal(0x68, pps)
+    expected = bytearray()
+    for frame in range(3):
+        header = ue(0) + ue(7) + ue(0) + '0000' + ue(frame) + '00' + ue(0) + ue(1)
+        payload = bytearray()
+        planes = [bytearray(n*n) for n in (32, 16, 16)]
+        for mb in range(4):
+            payload.extend(pack(header + ue(25)))
+            header = ''
+            for plane, size in zip(planes, (16, 8, 8)):
+                block = bytes((i + mb*43 + frame*19) % 256 for i in range(size*size))
+                block = bytes([0, 0, mb]) + block[3:]
+                payload.extend(block)
+                for row in range(size):
+                    pos = ((mb//2 * size + row)*2 + mb%2) * size
+                    plane[pos:pos+size] = block[row*size:(row+1)*size]
+        stream += nal(0x65, payload + b'\x80')
+        expected.extend(b''.join(planes))
+    path = folder / 'pcm.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', path],
+                   input=stream, check=True, timeout=10)
+    return path, expected
+
+
+def reference(path):
+    return subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', '-i', path,
+                                    '-an', '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-'], timeout=10)
