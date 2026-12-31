@@ -89,16 +89,24 @@ pub fn write_movie<W: Write + Drop>(output: W, file: &mut File, brands: &[u8], m
     out.write_all(moov).ok()?;
     out.write_all(b"\x00\x00\x00\x01mdat").ok()?;
     out.write_all(&mdat_size.to_be_bytes()).ok()?;
-    let mut input = io::BufReader::new(file);
-    let mut next = None;
-    let mut buf = [0u8; 16384];
-    for p in index.iter() {
-        if next != Some(p.pos) { input.seek(SeekFrom::Start(p.pos)).ok()?; }
-        next = Some(p.pos + p.size);
-        let mut remaining = p.size as usize;
+    // Copy adjacent samples as a single range, even across track boundaries.
+    // A cut or unused padding can leave gaps that must never reach the output.
+    let mut buf = Vec::new();
+    buf.resize(256 * 1024, 0u8);
+    let mut i = 0usize;
+    while i < index.len() {
+        let start = index[i].pos;
+        let mut end = start + index[i].size;
+        i += 1;
+        while i < index.len() && index[i].pos == end {
+            end += index[i].size;
+            i += 1;
+        }
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut remaining = (end - start) as usize;
         while remaining > 0 {
             let n = remaining.min(buf.len());
-            input.read_exact(&mut buf[..n]).ok()?;
+            file.read_exact(&mut buf[..n]).ok()?;
             out.write_all(&buf[..n]).ok()?;
             remaining -= n;
         }
