@@ -68,6 +68,7 @@ def check_decode(folder):
         raise AssertionError('I_PCM decoding mismatch')
     print('I_PCM planes match source and FFmpeg')
     check_intra(folder)
+    check_tiles(folder)
 
 
 def encode(path, color, qp):
@@ -86,3 +87,21 @@ def check_intra(folder):
         if len(actual) != 3 * 64 * 48 * 3 // 2 or actual != reference(path):
             raise AssertionError((color, qp))
     print('Intra16x16 reconstruction matches FFmpeg')
+
+
+def check_tiles(folder):
+    path = folder / 'tiles.mp4'
+    # Change every macroblock and frame so stale pixels cannot pass the comparison.
+    raw = bytes(25 + ((x//side*11 + y//side*17 + frame*37)*3) % 190
+                for frame in range(3) for side in (16, 8, 8)
+                for y in range(3*side) for x in range(4*side))
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'yuv420p',
+                    '-s', '64x48', '-i', '-', '-c:v', 'libx264', '-profile:v', 'baseline',
+                    '-qp', '24', '-x264-params', 'keyint=1:no-deblock=1:threads=1:analyse=none',
+                    path], input=raw, check=True, timeout=10)
+    output = folder / 'tiles.yuv'
+    subprocess.run(command(path, output), check=True, timeout=10)
+    decoded = output.read_bytes()
+    if len(decoded) != len(raw) or decoded != reference(path):
+        raise AssertionError('Changing macroblock predictions differ from FFmpeg')
+    print('Three changing tiled pictures match FFmpeg')
