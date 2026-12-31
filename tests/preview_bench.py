@@ -160,7 +160,7 @@ def trial(browser, base, src, mode, folder):
 
 def measure(page, src, mode, folder, native):
     start_cpu = cpu()
-    start = time.perf_counter()
+    start = time.monotonic()
     url = f"/{folder.name}/index.m3u8"
     event = None
     if mode == "direct":
@@ -183,10 +183,10 @@ def measure(page, src, mode, folder, native):
         else:
             args = [*FF, "-i", src, *flags, *HLS]
         event = event_process(args, folder, 0.0002 if "--hls" in sys.argv else 0.002)
-    with event if event is not None else nullcontext():
-        ready = time.perf_counter() - start
+    with (event if event is not None else nullcontext(time.monotonic())) as ready_at:
+        ready = ready_at - start
         position = page.evaluate(PLAY, url)
-        first = time.perf_counter() - start
+        first = time.monotonic() - start
     if position > 0.5:
         raise RuntimeError(f"playback skipped the beginning: {position}")
     if event is not None and "#EXT-X-ENDLIST" not in (folder / "index.m3u8").read_text():

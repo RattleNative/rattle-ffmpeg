@@ -48,9 +48,10 @@ def event_process(args, folder, interval, ready_timeout=60, finish_timeout=300, 
                     raise subprocess.TimeoutExpired(args, ready_timeout)
                 time.sleep(interval)
             # Enforce the deadline even while the caller blocks in the browser.
-            deadline = time.monotonic() + finish_timeout
+            published_at = time.monotonic()
+            deadline = published_at + finish_timeout
             finished = worker.submit(wait_for_completion, process, deadline, stop_timeout)
-            yield
+            yield published_at
             finished.result()
         finally:
             # On playback failure release the waiter before joining its thread.

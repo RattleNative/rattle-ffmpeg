@@ -70,7 +70,9 @@ folder = Path(sys.argv[1])
 (folder / 's0.m4s').write_bytes(b'fragment')
 (folder / 'index.m3u8').touch()
 """, str(self.folder)]
-        with event_process(args, self.folder, 0.001, 2, 0.2):
+        start = time.monotonic()
+        with event_process(args, self.folder, 0.001, 2, 0.2) as ready_at:
+            self.assertTrue(start <= ready_at <= time.monotonic())
             time.sleep(0.3)
 
     def test_playback_failure_reaps_packager(self):
