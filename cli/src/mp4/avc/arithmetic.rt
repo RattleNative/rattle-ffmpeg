@@ -172,6 +172,8 @@ pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
                 continue;
             }
             history.coded[i] = 1;
+        } else if !history.vectors.is_empty() {
+            motion::fill(&mut history.vectors,width/4,x/4,y/4,4,4,(0,0,1));
         }
         let base = if buffer.is_some() { 17usize } else { 0usize };
         let result = residual(&mut dec,bits,history,luma,u,v,width,i,first,inter,base,qp,prev,offset)?;

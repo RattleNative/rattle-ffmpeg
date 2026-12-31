@@ -152,6 +152,7 @@ struct Header {
     whole: bool,
     idr: bool,
     inter: bool,
+    uniform: bool,
     identity: (usize,usize,usize,i64,usize),
     next_frame: Option<usize>,
     active: usize,
@@ -253,8 +254,12 @@ impl Picture {
         let mut filter = false;
         let mut vectors = Vec::new();
         let cabac = self.params.cabac;
-        let mut grids = super::arithmetic::history(if cabac { size/256 } else { 0 }, h.inter);
-        if h.inter && cabac && self.reorder() { self.colocated.resize(size/16,(0i16,0i16,0u8)); }
+        // A progressive CABAC picture can start with I slices and switch to P.
+        let mixed = cabac && !h.idr && !h.uniform;
+        let mut uniform = h.uniform;
+        let mut changed = false;
+        let mut grids = super::arithmetic::history(if cabac { size/256 } else { 0 }, h.inter || mixed);
+        if (h.inter || mixed) && cabac && self.reorder() { self.colocated.resize(size/16,(0i16,0i16,0u8)); }
         if field && !h.inter { vectors.resize(size/16, (0i64,0i64,1u8)); }
         if h.inter && !cabac { vectors.resize(size/16, (0i64,0i64,0u8)); }
         for i in 1..nals.len()+1 {
@@ -263,7 +268,10 @@ impl Picture {
             let following = if i < nals.len() {
                 let mut data = payload(nals[i])?;
                 let other = self.header(nals[i], &mut data)?;
-                if other.whole != whole || other.idr != h.idr || other.inter != h.inter || other.identity != h.identity { return None; }
+                if other.whole != whole || other.idr != h.idr || other.identity != h.identity { return None; }
+                uniform = uniform || other.uniform;
+                changed = changed || other.inter != h.inter;
+                if changed && (!mixed || uniform) { return None; }
                 Some((data, other))
             } else { None };
             let end = if let Some(pair) = &following { pair.1.first } else { size/256 };
@@ -641,7 +649,7 @@ impl Picture {
         let qp = self.params.qp + bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let (idc, a, b) = filter_settings(bits, self.params.filter_control)?;
-        Some(Header { first, whole, idr, inter, identity, next_frame, active, order, weights,
+        Some(Header { first, whole, idr, inter, uniform: slice >= 5, identity, next_frame, active, order, weights,
                       qp, init, idc, a, b })
     }
 
