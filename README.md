@@ -82,10 +82,10 @@ Use unencrypted files with complete indexes. The writer reuses the original moov
 
 ## Experimental H.264 decoding
 
-The native decoder handles a small subset of H.264 Baseline in MP4. Most camera recordings and web videos use unsupported coding tools. To try a known input, generate three solid-color IDR pictures with x264, decode them with Rattle, and compare the raw bytes with FFmpeg.
+The native decoder handles a small subset of H.264 Baseline in MP4. Most camera recordings and web videos use unsupported coding tools. To try a known input, generate three moving test frames as IDR pictures with x264, decode them with Rattle, and compare the raw bytes with FFmpeg.
 
 ```sh
-ffmpeg -v error -f lavfi -i color=orange:s=1920x1080:r=3:d=1 \
+ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=3:d=1 \
   -c:v libx264 -profile:v baseline -qp 24 \
   -x264-params keyint=1:no-deblock=1:threads=1 fixture.mp4
 ./build/rffmpeg -i fixture.mp4 -an -pix_fmt yuv420p -f rawvideo decoded.yuv
@@ -95,10 +95,11 @@ ffmpeg -v error -i fixture.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp decoded.
 The middle command runs entirely in Rattle. Use `-` instead of `decoded.yuv` to pipe frames to another tool. Each frame contains the visible Y, U, and V planes after SPS cropping. Output has no audio, header, or timestamps. The decoder processes all video samples in decode order without applying edit-list trimming.
 
 - Use one avc1 track, one SPS and PPS, progressive 8-bit 4:2:0, picture order count type 0 or 2, and one IDR I-slice per sample. Coded width and height are limited to 8,192 each. Disable the in-loop deblocking filter.
-- Each picture must contain either only I_PCM macroblocks or only Intra16x16 macroblocks. Supported predictors are vertical, horizontal, and DC. The CAVLC subset permits no AC coefficients and at most the first DC transform coefficient for each plane.
-- P and B slices, CABAC, Intra4x4, plane prediction, multiple slices, and general residual decoding remain unsupported. An error after a valid picture can leave earlier frames on stdout. Named outputs follow the cleanup behavior above.
+- A slice can mix I_PCM, Intra16x16, and Intra4x4 macroblocks. The decoder supports vertical, horizontal, DC, and plane prediction for Intra16x16 and chroma, plus all nine Intra4x4 luma modes.
+- The decoder reads coded block patterns and uses neighboring coefficient counts to decode CAVLC residuals. It reconstructs luma and chroma DC and AC coefficients using inverse scaling and integer transforms. The CAVLC tables follow [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264/en) (August 2021), Tables 9-5 and 9-7 through 9-10.
+- P and B slices, CABAC, multiple slices per picture, and in-loop deblocking remain unsupported. An error after a valid picture can leave earlier frames on stdout. Named outputs follow the cleanup behavior above.
 
-The tests build I_PCM streams from known pixel patterns, check asymmetric crop offsets, and compare compressed x264 fixtures against FFmpeg. They also cover changing macroblock colors, escaped payload bytes, and failures in later samples.
+The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 
 ## H.264 Annex B extraction
 
