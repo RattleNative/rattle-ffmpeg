@@ -1,6 +1,6 @@
 # rattle-ffmpeg
 
-Two native Rattle tools for local MP4, M4A, and raw video. `rffprobe` reports metadata and packet indexes as JSON. `rffmpeg` cuts and repacks MP4 files and extracts H.264 video or AAC-LC audio. It also converts and scales raw frames and includes an experimental H.264 decoder for a narrow Baseline subset. Both run without FFmpeg libraries or subprocesses. Stream copy preserves compressed samples without decoding or re-encoding them.
+Two native Rattle tools for local MP4, M4A, and raw video. `rffprobe` reports metadata and packet indexes as JSON. `rffmpeg` cuts and repacks MP4 files and extracts H.264 video or AAC-LC audio. It also converts and scales raw frames and includes an experimental H.264 decoder for subsets of Baseline and Main profiles. Both run without FFmpeg libraries or subprocesses. Stream copy preserves compressed samples without decoding or re-encoding them.
 
 ## Build and run
 
@@ -82,7 +82,7 @@ Use unencrypted files with complete indexes. The writer reuses the original moov
 
 ## Experimental H.264 decoding
 
-The native decoder handles a small subset of H.264 Baseline in MP4. Most camera recordings and web videos use unsupported coding tools. To try a known input, generate three moving test frames as IDR pictures with x264, decode them with Rattle, and compare the raw bytes with FFmpeg.
+The native decoder handles subsets of H.264 Baseline and Main profiles in MP4. Most camera recordings and web videos use unsupported coding tools. To try a known input, generate three moving test frames as IDR pictures with x264, decode them with Rattle, and compare the raw bytes with FFmpeg.
 
 ```sh
 ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=3:d=1 \
@@ -95,12 +95,26 @@ ffmpeg -v error -i fixture.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp decoded.
 The middle command runs entirely in Rattle. Use `-` instead of `decoded.yuv` to pipe frames to another tool. Each frame contains the visible Y, U, and V planes after SPS cropping. Output has no audio, header, or timestamps. The decoder processes all video samples in decode order without applying edit-list trimming.
 
 - Use one avc1 track, one SPS and PPS, progressive 8-bit 4:2:0, picture order count type 0 or 2, and one slice per sample starting with an IDR picture. Coded width and height are limited to 8,192 each.
-- An IDR slice can mix I_PCM, Intra16x16, and Intra4x4 macroblocks. The decoder supports vertical, horizontal, DC, and plane prediction for Intra16x16 and chroma, plus all nine Intra4x4 luma modes.
+- A CAVLC IDR slice can mix I_PCM, Intra16x16, and Intra4x4 macroblocks. The decoder supports vertical, horizontal, DC, and plane prediction for Intra16x16 and chroma, plus all nine Intra4x4 luma modes.
 - The decoder reads coded block patterns and uses neighboring coefficient counts to decode CAVLC residuals. It reconstructs luma and chroma DC and AC coefficients using inverse scaling and integer transforms. The CAVLC tables follow [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264/en) (August 2021), Tables 9-5 and 9-7 through 9-10.
 - The in-loop deblocking filter runs on the reconstructed Y, U, and V planes before cropping. It honors the slice alpha and beta offsets. Mode 1 disables filtering. Mode 2 skips slice boundaries, so it behaves like mode 0 for these single-slice pictures. If the PPS omits filter controls, the decoder uses mode 0 with zero offsets.
-- B slices, CABAC, and multiple slices per picture remain unsupported. An error after a valid picture can leave earlier frames on stdout. Named outputs follow the cleanup behavior above.
+- B slices and multiple slices per picture remain unsupported. An error after a valid picture can leave earlier frames on stdout. Named outputs follow the cleanup behavior above.
 
-### P pictures and short-term references
+### Main profile CABAC
+
+Use this command to exercise CABAC with three independently coded Main profile pictures.
+
+```sh
+ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=3:d=1 \
+  -pix_fmt yuv420p -c:v libx264 -profile:v main -qp 24 \
+  -x264-params threads=1:keyint=1:cabac=1 main.mp4
+./build/rffmpeg -i main.mp4 -an -pix_fmt yuv420p -f rawvideo main.yuv
+ffmpeg -v error -i main.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp main.yuv -
+```
+
+The CABAC decoder handles Intra4x4 and Intra16x16 IDR pictures, including chroma residuals, cropping, and deblocking. Its probability tables follow ITU-T H.264 (August 2021), Tables 9-12, 9-13, 9-17 through 9-21, 9-44, and 9-45. It accepts all three CABAC initialization modes for P slices consisting entirely of skipped macroblocks. CABAC I_PCM and P slices with any coded macroblocks remain unsupported.
+
+### CAVLC P pictures and short-term references
 
 Generate one IDR picture followed by seven P pictures with up to three short-term references. Compare the decoded bytes with FFmpeg.
 
@@ -134,7 +148,7 @@ Use one audio track with a version 0 mp4a entry, a directly nested esds, a stand
 
 ## Tests and benchmarks
 
-Install Python 3, ffprobe, and an FFmpeg build with libx264, AAC, and lavfi. The temporary directory must support sparse files.
+Install Python 3, ffprobe, and an FFmpeg build with libx264, AAC, lavfi, and the `trace_headers` bitstream filter. The temporary directory must support sparse files.
 
 ```sh
 python3 tests/check.py
