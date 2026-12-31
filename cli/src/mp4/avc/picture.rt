@@ -464,7 +464,7 @@ impl Picture {
                                                  self.width/4,pixels.len()/24);
             let scales = super::paff::scales(&self.distances,behind,source.count(),bits.bottom_field);
             let mut slices = Vec::new();
-            slices.push(super::bidirectional::Slice { first: 0, bits, spatial: false,
+            slices.push(super::bidirectional::Slice { first: 0, kind: 1, bits, spatial: false,
                         active: [active,backward], init: 0, qp, idc, a, b });
             super::bidirectional::decode(&mut slices,source,&mut pixels,self.width,&mapped,1,
                                          self.direct8,&scales,self.params.chroma_offset,false)?;
@@ -530,6 +530,9 @@ impl Picture {
         let mut slices = Vec::new();
         let mut poc = 0usize;
         let mut last = 0usize;
+        let mut has_b = false;
+        let mut mixed = false;
+        let mut uniform = false;
         for nal in nals.iter() {
             if nal[0] != 1 { return None; }
             let mut bits = payload(nal)?;
@@ -537,23 +540,37 @@ impl Picture {
             if first >= self.capacity() || (slices.is_empty() && first != 0) ||
                (!slices.is_empty() && first <= last) { return None; }
             last = first;
-            if !matches!(bits.ue()?, 1 | 6) || bits.ue()? != self.params.pps ||
+            let code = bits.ue()?;
+            let kind = code%5;
+            if code > 7 || kind > 2 { return None; }
+            has_b = has_b || kind == 1;
+            mixed = mixed || kind != 1;
+            uniform = uniform || code >= 5;
+            if mixed && (uniform || !self.params.cabac || (kind == 0 && self.params.weighted)) { return None; }
+            if bits.ue()? != self.params.pps ||
                Some(bits.take(self.frame_bits)?) != self.next_frame { return None; }
             let order = bits.take(self.poc_bits)?;
             if !slices.is_empty() && order != poc { return None; }
             poc = order;
-            let spatial = bits.take(1)? != 0;
-            let active = if bits.take(1)? != 0 { [bits.ue()?+1,bits.ue()?+1] }
-                         else { [self.params.default_refs,self.params.backward_refs] };
-            if active[0] > self.buffer.count() || active[1] > self.buffer.count() ||
-               bits.take(2)? != 0 { return None; } // Default list ordering.
-            let init = if self.params.cabac { bits.ue()? } else { 0usize };
+            let spatial = kind == 1 && bits.take(1)? != 0;
+            let mut active = [0usize;2];
+            if kind != 2 {
+                let change = bits.take(1)? != 0;
+                active[0] = if change { bits.ue()?+1 } else { self.params.default_refs };
+                if kind == 1 {
+                    active[1] = if change { bits.ue()?+1 } else { self.params.backward_refs };
+                }
+                if active[0] > self.buffer.count() || active[1] > self.buffer.count() ||
+                   bits.take(kind+1)? != 0 { return None; }
+            }
+            let init = if self.params.cabac && kind != 2 { bits.ue()? } else { 0usize };
             if init > 2 { return None; }
             let qp = self.params.qp+bits.se()?;
             if qp < 0 || qp > 51 { return None; }
             let (idc, a, b) = filter_settings(&mut bits, self.params.filter_control)?;
-            slices.push(super::bidirectional::Slice { first, bits, spatial, active, init, qp, idc, a, b });
+            slices.push(super::bidirectional::Slice { first, kind, bits, spatial, active, init, qp, idc, a, b });
         }
+        if !has_b { return None; }
         let modulus = 1usize << self.poc_bits;
         let behind = (self.current_poc+modulus-poc)%modulus;
         if behind == 0 || behind > modulus/2 || behind >= self.displayed { return None; }

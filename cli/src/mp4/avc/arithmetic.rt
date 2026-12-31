@@ -117,6 +117,8 @@ pub fn history(count: usize, inter: bool) -> History {
 }
 
 impl History {
+    pub fn motion(&self) -> &[(i64,i64,u8)] { &self.vectors }
+
     pub fn luma_counts(&self) -> &[u8] { &self.ya }
 
     pub fn strengths(&self, width: usize) -> Vec<u8> {
