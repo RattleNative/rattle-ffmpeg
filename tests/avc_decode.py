@@ -1416,6 +1416,27 @@ def check_mbaff_order(folder):
         header = ue(0)+ue(6)+ue(0)+f'00100{poc:04b}'+se(1)+f'{spatial}000'+se(0)+ue(1)
         return nal(1, pack(header+ue(run)+'1'))
 
+    # A three-pixel anchor displacement gives one- and two-pixel B motion.
+    # Clamping the two predictors separately also checks edge extension.
+    row = bytes(range(16, 144, 8))
+    pcm = row*16+bytes([128])*128
+    ramp = nal(0x65, pack(idr+'0'+ue(25))+pcm+pack(ue(25))+pcm+b'\x80')
+    for sign in (-1, 1):
+        blocks = ue(0)+'0'+ue(0)+se(sign*12)+se(0)+ue(0)
+        blocks += ue(0)*2+se(0)*2+ue(0)
+        moved = nal(0x41, pack(p_header(6, True)+blocks+'1'))
+        data = prefix+ramp+moved+b_skip(2, 0)+b_skip(4, 0)
+        planes = bytearray()
+        for step in range(4):
+            predicted = bytearray()
+            for x in range(16):
+                past = row[max(0, min(15, x+sign*step))]
+                future_x = max(0, min(15, x+sign*(step-3)))
+                future = row[max(0, min(15, future_x+sign*3))]
+                predicted.append(past if step == 0 else (past+future+1)//2)
+            planes += predicted*32+bytes([128])*256
+        compare_ordered_planes(folder / f'mbaff-motion-{sign}.mp4', data, planes)
+
     middle = b_skip()
     stream = prefix+first+leading(12, 12)+leading(14, 24)+anchor+middle+nal(11, b'')
     expected = bytes([12])*768+bytes([24])*768+bytes([40])*768
