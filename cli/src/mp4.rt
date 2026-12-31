@@ -162,3 +162,4 @@ pub fn probe(file: &mut File) -> Option<Movie> {
 pub mod packets;
 pub mod aac;
 pub mod avc;
+pub mod remux;

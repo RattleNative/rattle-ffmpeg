@@ -44,6 +44,28 @@ def extract(path, valid=True, video=False):
     print('H.264' if video else 'AAC', 'byte match', path.name, len(ref))
 
 
+def remux(path):
+    output = path.with_suffix('.copy.mp4')
+    with output.open('wb') as target:
+        subprocess.run([ROOT / 'build/rffmpeg', '-i', path, '-c', 'copy',
+                        '-f', 'mp4', '-'], stdout=target, check=True, timeout=10)
+    data = output.read_bytes()
+    ftyp = int.from_bytes(data[:4])
+    mdat = ftyp + int.from_bytes(data[ftyp:ftyp+4])
+    if (data[4:8], data[ftyp+4:ftyp+8], data[mdat+4:mdat+8]) != (b'ftyp', b'moov', b'mdat'):
+        raise AssertionError('unexpected MP4 layout')
+    if mdat + int.from_bytes(data[mdat+8:mdat+16]) != len(data):
+        raise AssertionError('incorrect mdat length')
+    probe = ['ffprobe', '-v', 'error', '-show_data_hash', 'sha256', '-show_entries',
+             'packet=stream_index,pts,dts,duration,size,flags,data_hash:stream=codec_name,time_base',
+             '-of', 'json']
+    before, after = [json.loads(subprocess.check_output([*probe, item], timeout=10))
+                     for item in (path, output)]
+    if not before['packets'] or before != after or 'data_hash' not in before['packets'][0]:
+        raise AssertionError(('remux mismatch', path))
+    print('MP4 packet hashes and timing match', path.name)
+
+
 def compare(path):
     ours, ref = [json.loads(subprocess.check_output(cmd, timeout=10)) for cmd in commands(path)]
     if ours != ref:
@@ -95,6 +117,7 @@ def check(folder, rounds):
                          '-g', '24', '-threads', '2', '-c:a', 'aac', av], check=True)
     compare(av)
     extract(av)
+    remux(av)
     extract(av, video=True)
     for name, flags in [('audio.m4a', ['-vn']), ('video.mp4', ['-an']),
                         ('signed.mp4', ['-an', '-movflags', '+negative_cts_offsets']),
@@ -106,6 +129,7 @@ def check(folder, rounds):
             reject(path)
         else:
             compare(path)
+            remux(path)
 
     for name in ['video.mp4', 'signed.mp4', 'fast.mp4']:
         extract(folder / name, video=True)
@@ -128,6 +152,7 @@ def check(folder, rounds):
                    check=True)
     # mvhd duration and ffprobe's aggregate duration may differ for delayed tracks.
     compare_packets(delayed)
+    remux(delayed)
     data = av.read_bytes()
     bad_video = folder / 'invalid-avc.mp4'
     config = data.index(b'avcC', data.index(b'moov')) + 4
@@ -187,6 +212,7 @@ def check(folder, rounds):
         f.write(video[split:video.index(b'moov') - 4])
         f.write(trailer)
     compare(relocated)
+    remux(relocated)
     tail = data.index(b'mvhd')
     # Expand creation time, modification time and duration for mvhd v1.
     v1 = bytearray(data)

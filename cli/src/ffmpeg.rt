@@ -2,7 +2,7 @@
 mod mp4;
 
 #[derive(Drop)]
-enum Output { Adts, AnnexB }
+enum Output { Adts, AnnexB, Mp4 }
 
 fn input() -> Option<(String, Output)> {
     let mut args = std::env::args().skip(1);
@@ -11,9 +11,11 @@ fn input() -> Option<(String, Output)> {
     let (output, codec, format) = match args.next()?.as_str() {
         "-vn" => (Output::Adts, "-c:a", "adts"),
         "-an" => (Output::AnnexB, "-c:v", "h264"),
+        "-c" => (Output::Mp4, "", "mp4"),
         _ => return None,
     };
-    for arg in [codec, "copy", "-f", format, "-"].iter() {
+    if codec != "" && args.next()?.as_str() != codec { return None; }
+    for arg in ["copy", "-f", format, "-"].iter() {
         if args.next()?.as_str() != *arg { return None; }
     }
     if args.next().is_some() { return None; }
@@ -25,6 +27,7 @@ fn main() -> u8 {
     let Some((path, output)) = input() else {
         eprintln!("Usage: rffmpeg -i FILE.mp4 -vn -c:a copy -f adts -");
         eprintln!("       rffmpeg -i FILE.mp4 -an -c:v copy -f h264 -");
+        eprintln!("       rffmpeg -i FILE.mp4 -c copy -f mp4 -");
         return 2;
     };
     let Ok(mut file) = std::fs::File::open(&path) else {
@@ -38,6 +41,7 @@ fn main() -> u8 {
     let result = match output {
         Output::Adts => mp4::aac::extract(&mut file, &movie),
         Output::AnnexB => mp4::avc::extract(&mut file, &movie),
+        Output::Mp4 => mp4::remux::copy(&mut file, &movie),
     };
     if result.is_none() {
         eprintln!("Stream copy failed. Check the track format and output.");

@@ -1,0 +1,100 @@
+// Reuse the movie's sample descriptions and timing tables. Repack samples
+// in physical order into one mdat, after ftyp and a relocated moov.
+use super::{Movie, Region, next_box, packets, read, wide, word};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+
+#[unconfined]
+fn headers(file: &mut File, size: u64) -> Option<(Vec<u8>, Region)> {
+    let mut root = Region { start: 0, end: size };
+    let mut brands = Vec::new();
+    let mut moov = None;
+    while root.start < size {
+        let (tag, body) = next_box(file, &mut root, true)?;
+        if &tag[..] == b"ftyp" {
+            let len = (body.end - body.start) as usize;
+            if !brands.is_empty() || len < 8 || len > 65536 { return None; }
+            brands.resize(len, 0u8);
+            read(file, body, &mut brands)?;
+        } else if &tag[..] == b"moov" {
+            moov = Some(body);
+        } else if &tag[..] != b"mdat" && &tag[..] != b"free" && &tag[..] != b"skip" && &tag[..] != b"wide" {
+            return None;
+        }
+    }
+    if brands.is_empty() { return None; }
+    Some((brands, moov?))
+}
+
+#[unconfined]
+fn relocate(file: &mut File, mut table: Region, base: u64, buf: &mut [u8],
+            index: &[packets::Packet], positions: &[u64]) -> Option<()> {
+    while table.start < table.end {
+        let (tag, body) = next_box(file, &mut table, false)?;
+        if &tag[..] == b"saio" || &tag[..] == b"senc" { return None; }
+        let small = &tag[..] == b"stco";
+        if !small && &tag[..] != b"co64" { continue; }
+        // packets::index checked entry counts and table sizes before this pass.
+        let mut i = (body.start - base) as usize + 8;
+        let end = (body.end - base) as usize;
+        let stride = if small { 4usize } else { 8usize };
+        while i < end {
+            if end - i < stride { return None; }
+            let old = if small { word(&buf[i..]) as u64 } else { wide(&buf[i..]) };
+            let n = index.binary_search_by_key(&old, |p| p.pos).ok()?;
+            let pos = positions[n];
+            if small && pos > 4294967295 { return None; }
+            let bytes = pos.to_be_bytes();
+            buf[i..i+stride].copy_from_slice(&bytes[8-stride..]);
+            i += stride;
+        }
+    }
+    Some(())
+}
+
+#[unconfined]
+pub fn copy(file: &mut File, movie: &Movie) -> Option<()> {
+    let (brands, area) = headers(file, movie.size)?;
+    let len = (area.end - area.start) as usize;
+    if len > 67108864 { return None; }
+    let index = packets::index(file, movie)?;
+    let mut moov = Vec::new();
+    moov.resize(len, 0u8);
+    read(file, area, &mut moov)?;
+    // Always use an extended-size mdat so its header size is fixed.
+    let mut pos = (brands.len() + len + 32) as u64;
+    let mdat = pos - 16;
+    let mut positions = Vec::new();
+    for p in index.iter() {
+        positions.push(pos);
+        pos = pos.checked_add(p.size)?;
+    }
+    for track in movie.tracks.iter() {
+        if &track.tag[..] == b"encv" || &track.tag[..] == b"enca" { return None; }
+        relocate(file, track.table, area.start, &mut moov, &index, &positions)?;
+    }
+    let mut out = io::BufWriter::new(io::stdout());
+    out.write_all(&((brands.len() + 8) as u32).to_be_bytes()).ok()?;
+    out.write_all(b"ftyp").ok()?;
+    out.write_all(&brands).ok()?;
+    out.write_all(&((len + 8) as u32).to_be_bytes()).ok()?;
+    out.write_all(b"moov").ok()?;
+    out.write_all(&moov).ok()?;
+    out.write_all(b"\x00\x00\x00\x01mdat").ok()?;
+    out.write_all(&(pos - mdat).to_be_bytes()).ok()?;
+    let mut input = io::BufReader::new(file);
+    let mut next = None;
+    let mut buf = [0u8; 16384];
+    for p in index.iter() {
+        if next != Some(p.pos) { input.seek(SeekFrom::Start(p.pos)).ok()?; }
+        next = Some(p.pos + p.size);
+        let mut remaining = p.size as usize;
+        while remaining > 0 {
+            let n = remaining.min(buf.len());
+            input.read_exact(&mut buf[..n]).ok()?;
+            out.write_all(&buf[..n]).ok()?;
+            remaining -= n;
+        }
+    }
+    out.flush().ok()
+}
