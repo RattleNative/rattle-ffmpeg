@@ -51,12 +51,45 @@ fn chroma(dec: &mut Decoder, bits: &mut Bits, plane: &mut [u8], stride: usize,
     Some(())
 }
 
+fn modes(dec: &mut Decoder, bits: &mut Bits, grid: &mut [u8], pitch: usize,
+         x: usize, y: usize) -> Option<()> {
+    for k in 0..16 {
+        let (bx,by) = small::position(k);
+        let at = (y+by)*pitch+x+bx;
+        let pred = if x+bx == 0 || y+by == 0 { 2u8 }
+                   else { grid[at-1].min(grid[at-pitch]) };
+        grid[at] = if dec.bin(bits, 68)? == 1 { pred } else {
+            let rem = (dec.bin(bits, 69)?+2*dec.bin(bits, 69)?+4*dec.bin(bits, 69)?) as u8;
+            if rem >= pred { rem+1 } else { rem }
+        };
+    }
+    Some(())
+}
+
+fn pattern(dec: &mut Decoder, bits: &mut Bits, patterns: &[u8], at: usize,
+           cols: usize) -> Option<(usize,usize)> {
+    let (left,top) = neighbors(patterns, at, cols, 15);
+    let mut mask = 0usize;
+    for k in 0..4 {
+        let a = if k%2 == 0 { (left >> (k+1)) & 1 } else { (mask >> (k-1)) & 1 };
+        let b = if k < 2 { (top >> (k+2)) & 1 } else { (mask >> (k-2)) & 1 };
+        mask += dec.bin(bits, 76-a-2*b)? << k;
+    }
+    let a = left/16;
+    let b = top/16;
+    if dec.bin(bits, 77+a.min(1)+2*b.min(1))? == 0 { return Some((mask,0)); }
+    Some((mask,1+dec.bin(bits, 81+a/2+2*(b/2))?))
+}
+
 pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
               width: usize, mut qp: i64, offset: i64, quantizers: &mut Vec<u8>) -> Option<()> {
     let mut dec = cabac::start(bits, qp)?;
     let count = luma.len()/256;
     let cols = width/16;
     let mut kinds = intra::zeros(count);
+    let mut grid = intra::zeros(count*16);
+    grid.fill(2);
+    let mut patterns = intra::zeros(count);
     let mut chroma_modes = intra::zeros(count);
     let mut yd = intra::zeros(count);
     let mut ud = intra::zeros(count);
@@ -69,32 +102,47 @@ pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
         let x = (i%cols)*16;
         let y = (i/cols)*16;
         let (left,top) = neighbors(&kinds, i, cols, 0);
-        if dec.bin(bits, 3+left+top)? == 0 || dec.terminate(bits)? { return None; }
-        kinds[i] = 1;
-        let ac = dec.bin(bits, 6)? != 0;
-        let cbp = if dec.bin(bits, 7)? == 0 { 0usize } else { 1+dec.bin(bits, 8)? };
-        let pred = 1+2*dec.bin(bits, 9)?+dec.bin(bits, 10)?;
+        let large = dec.bin(bits, 3+left+top)? != 0;
+        let (mask,cbp) = if large {
+            if dec.terminate(bits)? { return None; } // I_PCM
+            kinds[i] = 1;
+            let mask = 15*dec.bin(bits, 6)?;
+            let cbp = if dec.bin(bits, 7)? == 0 { 0usize } else { 1+dec.bin(bits, 8)? };
+            let pred = 1+2*dec.bin(bits, 9)?+dec.bin(bits, 10)?;
+            intra::predict16(luma, width, x, y, pred)?;
+            (mask,cbp)
+        } else {
+            modes(&mut dec, bits, &mut grid, width/4, x/4, y/4)?;
+            (0,0)
+        };
         let (a,b) = neighbors(&chroma_modes, i, cols, 0);
         let mode = chroma_mode(&mut dec, bits, a+b)?;
         if mode != 0 { chroma_modes[i] = 1; }
-        let change = delta(&mut dec, bits, prev)?;
+        let (mask,cbp) = if large { (mask,cbp) } else { pattern(&mut dec, bits, &patterns, i, cols)? };
+        patterns[i] = (mask+16*cbp) as u8;
+        let change = if large || patterns[i] != 0 { delta(&mut dec, bits, prev)? } else { 0i64 };
         if change > 25 { return None; }
         prev = if change == 0 { 0 } else { 1 };
         qp = (qp+change+52)%52;
         quantizers.push(qp as u8);
         let mut dc = [0i64;16];
-        intra::predict16(luma, width, x, y, pred)?;
-        block(&mut dec, bits, 0, &mut yd, i, cols, &mut dc)?;
-        transform::luma_dc(&mut dc, qp as usize);
+        if large {
+            block(&mut dec, bits, 0, &mut yd, i, cols, &mut dc)?;
+            transform::luma_dc(&mut dc, qp as usize);
+        }
         for k in 0..16 {
             let (bx,by) = small::position(k);
             let px = x+4*bx;
             let py = y+4*by;
             let mut coeff = [0i64;16];
-            if ac {
-                block(&mut dec, bits, 1, &mut ya, py/4*(width/4)+px/4, width/4, &mut coeff)?;
+            let at = py/4*(width/4)+px/4;
+            if !large { small::predict(luma, width, px, py, k, grid[at])?; }
+            if mask & (1usize << (k/4)) != 0 {
+                let cat = if large { 1usize } else { 2usize };
+                block(&mut dec, bits, cat, &mut ya, at, width/4, &mut coeff)?;
             }
-            transform::add(luma, width, py*width+px, qp as usize, &mut coeff, Some(dc[by*4+bx]));
+            let value = if large { Some(dc[by*4+bx]) } else { None };
+            transform::add(luma, width, py*width+px, qp as usize, &mut coeff, value);
         }
         let cq = intra::chroma_qp(qp+offset);
         let mut du = [0i64;16];

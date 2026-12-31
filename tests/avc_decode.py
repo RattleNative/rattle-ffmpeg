@@ -666,11 +666,14 @@ def check_shared_reference_filter(folder):
 
 
 def check_cabac(folder):
-    cases = [('color=orange', 16, 16, 12), ('color=blue', 128, 96, 24)]
+    cases = [('color=orange', 16, 16, 12), ('color=blue', 128, 96, 24),
+             ('testsrc2', 50, 54, 6), ('gradients=seed=42', 128, 96, 32),
+             ('testsrc2', 320, 180, 51), ('testsrc2', 1920, 1080, 24)]
     for i, (source, w, h, qp) in enumerate(cases):
         path = folder / f'cabac-{i}.mp4'
+        separator = ':' if '=' in source else '='
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
-                        f'{source}:s={w}x{h}:r=3:d=1', '-pix_fmt', 'yuv420p',
+                        f'{source}{separator}s={w}x{h}:r=3:d=1', '-pix_fmt', 'yuv420p',
                         '-c:v', 'libx264', '-profile:v', 'main', '-qp', str(qp),
                         '-x264-params', 'threads=1:keyint=1:cabac=1', path],
                        check=True, timeout=10)
