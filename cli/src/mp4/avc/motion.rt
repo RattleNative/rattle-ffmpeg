@@ -115,7 +115,7 @@ pub fn predictor(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usize,
 
 pub fn partition(dx: i64, dy: i64, src: &[u8], weights: &super::weight::Table, y: &mut [u8], u: &mut [u8],
              v: &mut [u8], width: usize, vectors: &mut [(i64,i64,u8)], x: usize,
-             top: usize, bw: usize, bh: usize, skip: bool, tag: u8, first: usize) -> Option<()> {
+             top: usize, bw: usize, bh: usize, skip: bool, tag: u8, first: usize, chroma_shift: i64) -> Option<()> {
     let (px,py) = predictor(vectors, width/4, x, top, bw, bh, skip, tag, first);
     let (mx,my) = if skip { (px,py) } else {
         if dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767 { return None; }
@@ -124,8 +124,8 @@ pub fn partition(dx: i64, dy: i64, src: &[u8], weights: &super::weight::Table, y
     fill(vectors, width/4, x, top, bw, bh, (mx,my,tag));
     let size = y.len();
     predict(&src[..size], y, width, x, top, bw, bh, 4, mx, my, false);
-    predict(&src[size..size+size/4], u, width/2, x, top, bw, bh, 2, mx, my, false);
-    predict(&src[size+size/4..], v, width/2, x, top, bw, bh, 2, mx, my, false);
+    predict(&src[size..size+size/4], u, width/2, x, top, bw, bh, 2, mx, my+chroma_shift, false);
+    predict(&src[size+size/4..], v, width/2, x, top, bw, bh, 2, mx, my+chroma_shift, false);
     let index = (tag-2) as usize;
     weights.apply(index, 0, y, width, x*4, top*4, bw*4, bh*4);
     weights.apply(index, 1, u, width/2, x*2, top*2, bw*2, bh*2);
@@ -217,8 +217,12 @@ pub fn slice(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: &
                 let top = row*4+(k/2)*2+(part*bw/span)*bh;
                 let index = if groups == 4 { refs[k] } else { refs[part] };
                 let (dx,dy) = if skip { (0i64,0i64) } else { (bits.se()?,bits.se()?) };
+                // Opposite fields sample 4:2:0 chroma a quarter row apart.
+                let shift = if let Some(bottom) = bits.bottom_field {
+                    if order[index]%2 == 1 { 0i64 } else if bottom { 2 } else { -2 }
+                } else { 0i64 };
                 partition(dx, dy, buffer.get(order[index])?, weights, y, u, v, width, vectors,
-                          x, top, bw, bh, skip, 2+index as u8, first)?;
+                          x, top, bw, bh, skip, 2+index as u8, first, shift)?;
             }
         }
         if !skip {

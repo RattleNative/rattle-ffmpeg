@@ -87,7 +87,7 @@ pub fn predict(dec: &mut Decoder, bits: &mut Bits, buffer: &super::dpb::Buffer,
             };
             motion::fill(diffs, pitch, bx, by, bw, bh, (dx.max(-dx),dy.max(-dy),index as u8));
             motion::partition(dx, dy, buffer.get(order[index])?, weights, y, u, v, width, vectors,
-                              bx, by, bw, bh, skip, 2+index as u8, first)?;
+                              bx, by, bw, bh, skip, 2+index as u8, first, 0)?;
         }
     }
     Some(())

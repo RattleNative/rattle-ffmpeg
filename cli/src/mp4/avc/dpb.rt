@@ -40,6 +40,17 @@ impl Buffer {
         Some(&self.frames[self.slots[index]])
     }
 
+    // Top-first field pairs occupy consecutive slots in reverse decode order.
+    // Alternate same and opposite parity, then append any unpaired top field.
+    pub fn field_list(&self, order: &mut [usize], bottom: bool) -> Option<()> {
+        let available = if bottom && self.count == self.limit { self.count-1 } else { self.count };
+        if order.len() > available { return None; }
+        for i in 0..order.len() {
+            order[i] = if i%2 == 1 { i-1 } else { (i+1).min(available-1) };
+        }
+        Some(())
+    }
+
     // Consecutive frame numbers let us express PicNum as a distance from
     // the current picture. Commands 0 and 1 subtract and add modulo MaxPicNum.
     pub fn list(&self, bits: &mut super::bits::Bits, order: &mut [usize], modulus: usize) -> Option<()> {

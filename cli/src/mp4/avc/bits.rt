@@ -3,6 +3,7 @@
 pub struct Bits {
     data: Vec<u8>,
     at: usize,
+    pub bottom_field: Option<bool>,
 }
 
 pub fn payload(nal: &[u8]) -> Option<Bits> {
@@ -21,7 +22,7 @@ pub fn payload(nal: &[u8]) -> Option<Bits> {
         zeros = if byte == 0 { zeros+1 } else { 0 };
         data.push(byte);
     }
-    Some(Bits { data, at: 0 })
+    Some(Bits { data, at: 0, bottom_field: None })
 }
 
 impl Bits {
