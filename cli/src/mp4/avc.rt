@@ -10,6 +10,7 @@ mod dpb;
 mod intra;
 mod mbaff;
 mod motion;
+mod interpolation;
 mod weight;
 mod picture;
 mod paff;

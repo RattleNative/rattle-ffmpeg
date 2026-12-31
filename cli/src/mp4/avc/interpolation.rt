@@ -1,0 +1,33 @@
+// Eight adjacent pixels. The caller checks the entire filter footprint
+// against the coded dimensions before entering these kernels.
+use core::simd::prelude::{i16x8, u8x8};
+
+#[inline(always)]
+fn load(src: &[u8], at: usize) -> i16x8 {
+    u8x8::from_slice(&src[at..]).cast::<i16>()
+}
+
+#[inline(always)]
+fn store(dst: &mut [u8], at: usize, value: i16x8, average: bool) {
+    let out = if average { (value + load(dst,at) + i16x8::splat(1)) >> i16x8::splat(1) }
+              else { value };
+    out.cast::<u8>().copy_to_slice(&mut dst[at..]);
+}
+
+// Chroma interpolation uses eighth-pixel weights. The largest unrounded
+// result is 64*255, so both passes fit in signed 16-bit lanes.
+pub fn chroma(src: &[u8], pitch: usize, start: usize, dst: &mut [u8], stride: usize,
+              dst_at: usize, rows: usize, fx: i64, fy: i64, average: bool) {
+    let ax = i16x8::splat((8-fx) as i16);
+    let bx = i16x8::splat(fx as i16);
+    let ay = i16x8::splat((8-fy) as i16);
+    let by = i16x8::splat(fy as i16);
+    let mut top = ax*load(src,start) + bx*load(src,start+1);
+    for j in 0..rows {
+        let at = start+(j+1)*pitch;
+        let bottom = ax*load(src,at) + bx*load(src,at+1);
+        let value = (ay*top + by*bottom + i16x8::splat(32)) >> i16x8::splat(6);
+        store(dst,dst_at+j*stride,value,average);
+        top = bottom;
+    }
+}

@@ -68,9 +68,17 @@ pub fn predict_into(src: &[u8], width: usize, pitch: usize, dst: &mut [u8], stri
     let fx = mx & mask;
     let fy = my & mask;
     let left = (col*unit) as i64 + (mx >> shift);
-    for j in 0..bh*unit {
+    let top = (row*unit) as i64 + (my >> shift);
+    let rows = bh*unit;
+    if unit == 2 && span == 8 && (fx != 0 || fy != 0) && left >= 0 &&
+        left+8 < w && top >= 0 && top+(rows as i64) < h {
+        super::interpolation::chroma(src,pitch as usize,(top*pitch+left) as usize,
+                                     dst,stride,dst_at,rows,fx,fy,average);
+        return;
+    }
+    for j in 0..rows {
         let at = dst_at+j*stride;
-        let y = (row*unit+j) as i64 + (my >> shift);
+        let y = top+j as i64;
         if !average && fx == 0 && fy == 0 && left >= 0 && left+span as i64 <= w {
             let start = (y.max(0).min(h-1)*pitch+left) as usize;
             dst[at..at+span].copy_from_slice(&src[start..start+span]);
