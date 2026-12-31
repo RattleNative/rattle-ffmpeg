@@ -26,3 +26,56 @@ fn boundary(pixels: &mut [u8], at: usize, step: usize, luma: bool, alpha: i64, b
         pixels[at] = ((2*q1+q0+p1+2) >> 2) as u8;
     }
 }
+
+// Internal 4x4 edges in intra macroblocks have bS = 3.
+fn internal(pixels: &mut [u8], at: usize, step: usize, luma: bool, tc0: i64, beta: i64,
+            p1: i64, p0: i64, q0: i64, q1: i64) {
+    let mut tc = tc0;
+    if luma {
+        let mid = (p0+q0+1) >> 1;
+        let p2 = pixels[at-3*step] as i64;
+        let q2 = pixels[at+2*step] as i64;
+        if distance(p2, p0) < beta {
+            tc += 1;
+            pixels[at-2*step] = (p1 + ((p2+mid-2*p1) >> 1).max(-tc0).min(tc0)) as u8;
+        }
+        if distance(q2, q0) < beta {
+            tc += 1;
+            pixels[at+step] = (q1 + ((q2+mid-2*q1) >> 1).max(-tc0).min(tc0)) as u8;
+        }
+    } else {
+        tc += 1;
+    }
+    let delta = ((4*(q0-p0)+p1-q1+4) >> 3).max(-tc).min(tc);
+    pixels[at-step] = (p0+delta).max(0).min(255) as u8;
+    pixels[at] = (q0-delta).max(0).min(255) as u8;
+}
+
+fn edge(pixels: &mut [u8], start: usize, step: usize, along: usize, side: usize,
+        outer: bool, qp: i64, a: i64, b: i64) {
+    // Tables 8-16 and 8-17. Below index 16 at least one threshold is zero.
+    if qp+a < 16 || qp+b < 16 { return; }
+    let i = ((qp+a).min(51)-16) as usize;
+    let j = ((qp+b).min(51)-16) as usize;
+    let alpha = [4i64,4,5,6,7,8,9,10,12,13,15,17,20,22,25,28,32,36,40,45,50,56,
+                 63,71,80,90,101,113,127,144,162,182,203,226,255,255][i];
+    let beta = [2i64,2,2,3,3,3,3,4,4,4,6,6,7,7,8,8,9,9,10,10,11,11,12,12,
+                13,13,14,14,15,15,16,16,17,17,18,18][j];
+    let tc0 = [0i64,1,1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,4,4,4,5,6,6,7,8,
+               9,10,11,13,14,16,18,20,23,25][i];
+    for line in 0..side {
+        let at = start+line*along;
+        let p1 = pixels[at-2*step] as i64;
+        let p0 = pixels[at-step] as i64;
+        let q0 = pixels[at] as i64;
+        let q1 = pixels[at+step] as i64;
+        if distance(p0,q0) >= alpha || distance(p1,p0) >= beta || distance(q1,q0) >= beta {
+            continue;
+        }
+        if outer {
+            boundary(pixels, at, step, side == 16, alpha, beta, p1, p0, q0, q1);
+        } else {
+            internal(pixels, at, step, side == 16, tc0, beta, p1, p0, q0, q1);
+        }
+    }
+}
