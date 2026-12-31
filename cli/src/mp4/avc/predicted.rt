@@ -15,7 +15,7 @@ fn split(dec: &mut Decoder, bits: &mut Bits) -> Option<usize> {
     Some(3-dec.bin(bits, 23)?)
 }
 
-fn reference(dec: &mut Decoder, bits: &mut Bits, active: usize, ctx: usize) -> Option<usize> {
+pub fn reference(dec: &mut Decoder, bits: &mut Bits, active: usize, ctx: usize) -> Option<usize> {
     if active == 1 || dec.bin(bits, 54+ctx)? == 0 { return Some(0); }
     let mut index = 1usize;
     while dec.bin(bits, if index == 1 { 58 } else { 59 })? != 0 {
@@ -26,7 +26,7 @@ fn reference(dec: &mut Decoder, bits: &mut Bits, active: usize, ctx: usize) -> O
 }
 
 // The magnitude prefix saturates at nine. Larger differences use UEG3.
-fn difference(dec: &mut Decoder, bits: &mut Bits, base: usize, sum: usize) -> Option<i64> {
+pub fn difference(dec: &mut Decoder, bits: &mut Bits, base: usize, sum: usize) -> Option<i64> {
     let ctx = if sum > 32 { 2usize } else if sum > 2 { 1usize } else { 0usize };
     if dec.bin(bits, base+ctx)? == 0 { return Some(0); }
     let mut value = 1usize;

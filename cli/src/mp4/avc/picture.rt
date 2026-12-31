@@ -228,7 +228,7 @@ impl Picture {
             let end = if let Some(pair) = &following { pair.1.first } else { size/256 };
             if end <= h.first || end > size/256 { return None; }
             if cabac {
-                let dec = if h.inter { super::cabac::start_p(&mut bits, h.qp, h.init)? }
+                let dec = if h.inter { super::cabac::start_inter(&mut bits, h.qp, h.init)? }
                           else { super::cabac::start(&mut bits, h.qp)? };
                 let buffer = if h.inter { Some(&self.buffer) } else { None };
                 super::arithmetic::slice(&mut bits, luma, u, v, self.width, h.qp,
@@ -401,7 +401,7 @@ impl Picture {
         if inter {
             // All-skip pictures have zero edge strengths but can still apply weights.
             if self.params.cabac {
-                let mut dec = super::cabac::start_p(&mut bits, qp, init)?;
+                let mut dec = super::cabac::start_inter(&mut bits, qp, init)?;
                 let mut leading = 0usize;
                 while dec.bin(&mut bits, 11)? != 0 {
                     leading += 1;

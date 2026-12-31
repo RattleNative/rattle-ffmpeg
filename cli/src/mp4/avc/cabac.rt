@@ -31,7 +31,7 @@ pub fn start(bits: &mut Bits, qp: i64) -> Option<Decoder> {
     Some(dec)
 }
 
-pub fn start_p(bits: &mut Bits, qp: i64, init: usize) -> Option<Decoder> {
+pub fn start_inter(bits: &mut Bits, qp: i64, init: usize) -> Option<Decoder> {
     let mut dec = initialize(bits)?;
     for i in 11..276 {
         let (m,n) = match init {
@@ -135,5 +135,32 @@ impl Decoder {
             dst[positions[count]] = if self.bypass(bits)? == 0 { level } else { -level };
         }
         Some(1)
+    }
+}
+
+// B slice binarizations from H.264 Tables 9-37 and 9-38.
+impl Decoder {
+    pub fn b_kind(&mut self, bits: &mut Bits, neighbors: usize) -> Option<usize> {
+        if self.bin(bits,27+neighbors)? == 0 { return Some(0); }
+        if self.bin(bits,30)? == 0 { return Some(1+self.bin(bits,32)?); }
+        let mut prefix = self.bin(bits,31)?;
+        for _ in 0..3 { prefix = 2*prefix+self.bin(bits,32)?; }
+        match prefix {
+            13 => Some(23), // Intra suffix follows.
+            14 => Some(11),
+            15 => Some(22),
+            _ if prefix < 8 => Some(3+prefix),
+            _ => Some(12+2*(prefix-8)+self.bin(bits,32)?),
+        }
+    }
+
+    pub fn b_sub(&mut self, bits: &mut Bits) -> Option<usize> {
+        if self.bin(bits,36)? == 0 { return Some(0); }
+        if self.bin(bits,37)? == 0 { return Some(1+self.bin(bits,39)?); }
+        let base = if self.bin(bits,38)? == 0 { 3usize } else {
+            if self.bin(bits,39)? != 0 { return Some(11+self.bin(bits,39)?); }
+            7usize
+        };
+        Some(base+2*self.bin(bits,39)?+self.bin(bits,39)?)
     }
 }
