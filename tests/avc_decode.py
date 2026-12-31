@@ -94,11 +94,12 @@ def check_intra(folder):
         actual = subprocess.check_output(command(path), timeout=10)
         if len(actual) != 3 * 64 * 48 * 3 // 2 or actual != reference(path):
             raise AssertionError((color, qp))
-    cropped = folder / 'cropped.mp4'
-    encode(cropped, 'orange', 24, '62x34')
-    actual = subprocess.check_output(command(cropped), timeout=10)
-    if len(actual) != 3 * 62 * 34 * 3 // 2 or actual != reference(cropped):
-        raise AssertionError('SPS crop mismatch')
+    for width, height in [(62, 34), (1920, 1080)]:
+        cropped = folder / f'cropped-{width}.mp4'
+        encode(cropped, 'orange', 24, f'{width}x{height}')
+        actual = subprocess.check_output(command(cropped), timeout=10)
+        if len(actual) != 3 * width * height * 3 // 2 or actual != reference(cropped):
+            raise AssertionError(('SPS crop mismatch', width, height))
     print('Intra16x16 reconstruction and SPS cropping match FFmpeg')
 
 
