@@ -58,6 +58,21 @@ impl Bits {
         Some(())
     }
 
+    // Prefetch up to 24 arithmetic bits. Never synthesize padding at EOF.
+    pub fn refill(&mut self) -> Option<(usize,usize)> {
+        let i = self.at/8;
+        if i+4 > self.data.len() {
+            let n = self.data.len()*8-self.at;
+            return Some((self.take(n)?,n));
+        }
+        let word = u32::from_be_bytes([self.data[i],self.data[i+1],self.data[i+2],self.data[i+3]]);
+        let value = (word << (self.at%8)) >> 8;
+        self.at += 24;
+        Some((value as usize,24))
+    }
+
+    pub fn rewind(&mut self, count: usize) { self.at -= count; }
+
     pub fn take(&mut self, count: usize) -> Option<usize> {
         if count > 31 || self.at + count > self.data.len()*8 { return None; }
         let mut value = 0usize;
