@@ -566,8 +566,7 @@ impl Picture {
             &mut next[..]
         };
         if self.mbaff {
-            if idc != 1 { return None; }
-            super::mbaff::decode(&mut bits,pixels,self.width,qp,self.params.chroma_offset)?;
+            super::mbaff::decode(&mut bits,pixels,self.width,qp,self.params.chroma_offset,idc != 1,a,b)?;
             if !idr { self.buffer.advance(Some(next),0); }
             return Some(());
         }

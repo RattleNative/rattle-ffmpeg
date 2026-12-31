@@ -1,6 +1,6 @@
 // MBAFF intra slices visit vertically adjacent macroblocks as a pair.
 // Pixel rows use display order, while CAVLC counts and modes use coding order.
-use super::{intra, picture};
+use super::{deblock, intra, picture};
 use super::bits::Bits;
 
 #[derive(Drop)]
@@ -94,7 +94,7 @@ fn grid_index(fields: &[u8], cols: usize, side: usize, x: usize, y: usize) -> us
 }
 
 pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
-              offset: i64) -> Option<()> {
+              offset: i64, filter: bool, a: i64, b: i64) -> Option<()> {
     let size = pixels.len()/3*2;
     let (y,chroma) = pixels.split_at_mut(size);
     let (u,v) = chroma.split_at_mut(size/4);
@@ -130,5 +130,55 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
             block.save_grid(&mut history.v,&ctx.v,2);
         }
     }
-    bits.finish()
+    bits.finish()?;
+    if filter {
+        filter_plane(y,width,16,&fields,&quantizers,0,a,b);
+        filter_plane(u,width/2,8,&fields,&quantizers,offset,a,b);
+        filter_plane(v,width/2,8,&fields,&quantizers,offset,a,b);
+    }
+    Some(())
+}
+
+// Filter in macroblock address order. A mixed edge can meet both members
+// of the neighboring pair, each with its own quantizer.
+fn filter_plane(plane: &mut [u8], stride: usize, side: usize, fields: &[u8],
+                qp: &[u8], offset: i64, a: i64, b: i64) {
+    let cols = stride/side;
+    for i in 0..qp.len() {
+        let pair = i/2;
+        let field = fields[pair] != 0;
+        let block = Block { pair, member: i%2, cols, field };
+        let (x,y,step) = block.origin(side);
+        let start = y*stride+x;
+        let q = deblock::quantizer(qp[i],side,offset);
+        if x > 0 {
+            let mixed = fields[pair-1] != fields[pair];
+            let parts = if mixed { 2usize } else { 1usize };
+            for part in 0..parts {
+                let row = if field { part*side } else { part };
+                let neighbor = if mixed { 2*(pair-1)+part } else { i-2 };
+                let p = deblock::quantizer(qp[neighbor],side,offset);
+                deblock::edge(plane,start+row*stride,1,stride*step.max(parts),side,side/parts,
+                              &[],true,(p+q+1)/2,a,b);
+            }
+        }
+        for k in 1..side/4 {
+            deblock::edge(plane,start+4*k,1,stride*step,side,side,&[],false,q,a,b);
+        }
+        if y >= step {
+            // A frame below a field pair needs one horizontal pass per parity.
+            let split = !field && i%2 == 0 && fields[pair-cols] != 0;
+            let passes = if split { 2usize } else { 1usize };
+            for parity in 0..passes {
+                let dy = step.max(passes);
+                let above = grid_index(fields,cols,side,x,y+parity-dy)/(side/4)/(side/4);
+                let p = deblock::quantizer(qp[above],side,offset);
+                deblock::edge(plane,start+parity*stride,stride*dy,1,side,side,
+                              &[],dy == 1,(p+q+1)/2,a,b);
+            }
+        }
+        for k in 1..side/4 {
+            deblock::edge(plane,start+4*k*stride*step,stride*step,1,side,side,&[],false,q,a,b);
+        }
+    }
 }
