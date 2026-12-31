@@ -1,6 +1,6 @@
 # rattle-ffmpeg
 
-以 Rattle 從零實作影音工具。使用 `rffprobe` 讀取本機 MP4 / M4A 的部分中繼資料和封包索引，輸出 JSON。使用 `rffmpeg` 將單一 AAC-LC 音軌複製為 ADTS。執行時不呼叫 FFmpeg，也不解碼影格。
+以 Rattle 從零實作影音工具。使用 `rffprobe` 讀取本機 MP4 / M4A 的部分中繼資料和封包索引，輸出 JSON。使用 `rffmpeg` 抽取 AAC-LC 音軌或 H.264 影像。執行時不呼叫 FFmpeg，也不解碼影格。
 
 ## 建置和執行
 
@@ -9,6 +9,8 @@
 ```sh
 ./build.sh
 ./build/rffprobe video.mp4
+./build/rffmpeg -i video.mp4 -an -c:v copy -f h264 - > video.h264
+./build/rffmpeg -i video.mp4 -vn -c:a copy -f adts - > audio.aac
 ```
 
 目前使用 `-O3 --unproved`，尚無 AnTT 證明。請先用可信任的本機測試檔。成功回傳 0，開檔或解析失敗回傳 1，參數數量錯誤回傳 2。
@@ -57,6 +59,16 @@ ffprobe -v error -show_entries stream=index,time_base,codec_type,codec_tag_strin
 - 支援無編輯清單、單一正常速率媒體段，以及前面加一段空白延遲。只校正時間起點，不依片段長度裁切。format.duration 取自 mvhd，延遲音軌的整片時長可能和 ffprobe 推算值不同。
 - 索引最多容納 200 萬筆非空 sample，並檢查每筆都位於 mdat 內且互不重疊。檔案最多支援 4096 個 mdat。一般資訊查詢不展開封包表。
 
+## 原生 H.264 抽取
+
+```sh
+./build/rffmpeg -i video.mp4 -an -c:v copy -f h264 - > video.h264
+```
+
+需要一條 avc1 視訊軌。程式從 avcC 讀取 SPS、PPS 和 NAL 長度欄位寬度，將 1、2 或 4 位元組的長度前綴轉成 Annex B 起始碼。每個 IDR 畫面的第一個 IDR slice 前插入一次參數集。輸出不含音訊、MP4 時間戳或編輯清單。暫不支援 avc3、樣本內嵌 SPS / PPS、超過 64 MiB 的單一樣本或超過 1 MiB 的 avcC。遇到後段損壞的樣本時可能留下部分輸出。
+
+測試涵蓋多個 GOP、帶符號的合成時間偏移、faststart 和每幀四個 slice 的影片，逐位元組對照 FFmpeg 的 H.264 輸出。
+
 ## 原生 AAC 抽取
 
 ```sh
@@ -66,3 +78,7 @@ ffprobe -v error -show_entries stream=index,time_base,codec_type,codec_tag_strin
 目前只支援以上參數順序，輸出寫到標準輸出。請選用新的輸出檔名，避免 shell 覆寫既有檔案。需要恰好一條音軌、版本 0 的 mp4a 項目和直接內嵌的 esds，使用 AAC-LC、標準取樣率索引和聲道配置 1 至 7。每個封包最多 8184 位元組，且在檔案中須按解碼順序排列。程式保留原始 AAC 資料並加入 7 位元組 ADTS 標頭，不保留 MP4 的時間戳或編輯清單。遇到讀寫錯誤時可能留下部分輸出。
 
 `python3 tests/check.py --bench 30` 另外產生 10 分鐘、48 kHz 單聲道的 AAC 靜音檔。測試先逐筆比對 28,126 筆封包，再逐位元組比對 311,256 位元組的 ADTS 輸出。單獨交錯測量 30 輪抽取，rffmpeg 中位耗時 1.025 ms、FFmpeg 78.610 ms。另一次交錯比較 Rattle 前後版本，逐包讀取為 4.085 ms，連續緩衝讀取為 0.614 ms。計時包含程序啟動，輸出導向 /dev/null。靜音壓縮後很小，這些結果無法代表一般影音交錯檔的持續吞吐量。
+
+## 授權
+
+本專案採用 [MIT License](LICENSE)。
