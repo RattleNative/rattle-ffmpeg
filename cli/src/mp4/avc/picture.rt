@@ -16,6 +16,7 @@ pub struct Picture {
     direct8: bool,
     previous_poc: usize,
     current_poc: usize,
+    displayed: usize,
     colocated: Vec<u8>,
     profile: usize,
     sps: usize,
@@ -71,7 +72,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let buffer = super::dpb::new(width * height * 3 / 2, refs);
     Some(Picture { width, height, left, top, visible_width, visible_height,
                    frame_bits, poc_bits, poc_delta, profile, sps: id, max_refs: refs,
-                   direct8, previous_poc: 0, current_poc: 0, colocated: Vec::new(),
+                   direct8, previous_poc: 0, current_poc: 0, displayed: 0, colocated: Vec::new(),
                    params, next_frame: None, buffer })
 }
 
@@ -173,6 +174,7 @@ impl Picture {
     fn anchor(&mut self, h: &Header) {
         self.previous_poc = self.current_poc;
         self.current_poc = h.identity.2;
+        self.displayed = self.previous_poc;
         self.colocated.clear();
     }
 
@@ -260,8 +262,13 @@ impl Picture {
 
     #[unconfined]
     pub fn write<W: Write + Drop>(&self, output: &mut W) -> Option<()> {
+        self.write_pixels(output,self.buffer.latest())
+    }
+
+    #[unconfined]
+    fn write_pixels<W: Write + Drop>(&self, output: &mut W, pixels: &[u8]) -> Option<()> {
         if self.width == self.visible_width && self.height == self.visible_height {
-            return output.write_all(self.buffer.latest()).ok();
+            return output.write_all(pixels).ok();
         }
         let mut plane = 0usize;
         for divisor in [1usize, 2, 2].iter() {
@@ -269,11 +276,48 @@ impl Picture {
             let start = plane + (self.top / *divisor)*stride + self.left / *divisor;
             for row in 0..self.visible_height / *divisor {
                 let at = start + row * stride;
-                output.write_all(&self.buffer.latest()[at..at + self.visible_width / *divisor]).ok()?;
+                output.write_all(&pixels[at..at + self.visible_width / *divisor]).ok()?;
             }
             plane += stride * (self.height / *divisor);
         }
         Some(())
+    }
+
+    // Non-reference B pictures are displayed between the two latest anchors.
+    // The picture order count is relative to the most recent reference, so
+    // wraparound does not require an unbounded presentation queue.
+    #[unconfined]
+    pub fn display_b<W: Write + Drop>(&mut self, nal: &[u8], output: &mut W) -> Option<()> {
+        if !self.reorder() || self.buffer.count() < 2 || self.params.bipred != 0 ||
+           !self.params.allow_inter || nal[0] != 1 { return None; }
+        let mut bits = payload(nal)?;
+        if bits.ue()? != 0 || !matches!(bits.ue()?, 1 | 6) || bits.ue()? != self.params.pps ||
+           Some(bits.take(self.frame_bits)?) != self.next_frame { return None; }
+        let poc = bits.take(self.poc_bits)?;
+        let modulus = 1usize << self.poc_bits;
+        let gap = (self.current_poc+modulus-self.previous_poc)%modulus;
+        let pos = (poc+modulus-self.previous_poc)%modulus;
+        let prior = (self.displayed+modulus-self.previous_poc)%modulus;
+        if gap > modulus/2 || pos <= prior || pos >= gap { return None; }
+        if bits.take(1)? == 0 { return None; } // Spatial direct mode only.
+        let active = if bits.take(1)? != 0 { [bits.ue()?+1,bits.ue()?+1] }
+                     else { [self.params.default_refs,self.params.backward_refs] };
+        if active[0] > self.buffer.count() || active[1] > self.buffer.count() ||
+           bits.take(2)? != 0 { return None; } // Default list ordering.
+        let qp = self.params.qp+bits.se()?;
+        if qp < 0 || qp > 51 { return None; }
+        let idc = if self.params.filter_control { bits.ue()? } else { 0 };
+        if idc > 2 { return None; }
+        let (a,b) = if self.params.filter_control && idc != 1 {
+            (2*bits.se()?,2*bits.se()?)
+        } else { (0i64,0i64) };
+        if a < -12 || a > 12 || b < -12 || b > 12 { return None; }
+        let mut pixels = super::intra::zeros(self.buffer.latest().len());
+        super::bidirectional::decode(&mut bits, &self.buffer, &mut pixels, self.width,
+                                     &active, &self.colocated, self.direct8, qp,
+                                     self.params.chroma_offset, idc != 1, a, b)?;
+        self.displayed = poc;
+        self.write_pixels(output,&pixels)
     }
 
     fn header(&self, nal: &[u8], bits: &mut Bits) -> Option<Header> {
