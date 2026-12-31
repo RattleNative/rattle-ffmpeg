@@ -145,7 +145,7 @@ pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Optio
                 7 if slices.is_empty() && nal == &params[0][..] => (),
                 8 if slices.is_empty() => picture.replace_pps(nal)?,
                 6 | 9 | 12 => (),
-                11 if nal == &[11u8] && cursor == sample.len() => { ended = true; }
+                10 | 11 if (nal == &[10u8] || nal == &[11u8]) && cursor == sample.len() => { ended = true; }
                 _ => return None,
             }
         }

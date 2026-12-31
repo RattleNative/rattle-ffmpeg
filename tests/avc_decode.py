@@ -1402,4 +1402,5 @@ def check_cabac_pcm(folder):
                           ('invalid offset', header+planes+b'\xff\x80'),
                           ('nonzero padding', header[:-1]+b'\xfd'+planes+restart)]:
         reject_packet(folder, sets+packet, 'CABAC PCM '+name, nal(0x65, payload))
+    reject_packet(folder, sets+packet, 'end of sequence payload', nal(10, b'\x80'))
     print('CABAC PCM preserves the source planes and rejects invalid restarts')
