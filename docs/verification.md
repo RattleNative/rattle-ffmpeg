@@ -1,24 +1,24 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `ed54cb1` with a fixed subset of 28 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `9f3ac4b` with a fixed subset of 28 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 24 | 2,541 |
-| Rejected before successful completion | 4 | 0 |
+| Complete byte match and upstream checksum match | 25 | 2,546 |
+| Rejected before successful completion | 3 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/2e4822d/docs/fate-h264.json) credited 21 streams and 2,500 frames. The same 28 inputs and upstream checksum files were used in both runs. All 21 previously passing streams retained their decoded SHA-256 digests.
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/8d697d8/docs/fate-h264.json) credited 24 streams and 2,541 frames. The same 28 inputs and upstream checksum files were used in both runs. All 24 previously passing streams retained their decoded SHA-256 digests.
 
 | Newly passing input | Decoder coverage | Frames |
 | --- | --- | ---: |
-| CVFI1_SVA_C | Single-slice I and P fields with deblocking | 7 |
-| CVFI1_Sony_D | Seven slices per field with deblocking | 17 |
-| CVNLFI1_Sony_C | Seven slices per field with deblocking disabled | 17 |
+| CVMA1_Sony_D | MBAFF intra prediction and deblocking | 5 |
+
+The MBAFF tests include a handcrafted checkerboard of frame and field pairs. The left macroblocks carry PCM row values. Horizontal prediction on the right must reproduce every row in all three planes. A second IDR checks that the decoder releases the previous frame before resetting its reference buffer. Generated x264 streams exercise both field orders, cropping, and filter settings. The tests check the encoded headers and verify that disabling FFmpeg's filter changes the cropped fixture.
 
 The three field-coded inputs contain 82 fields. The harness compares 41 complete interlaced frames after weaving each field pair. An independent fixture uses chroma ramps to verify both directions of the quarter-row shift, vertical cropping, and plane order. Other tests exercise field pairing across frame number and picture order count wraps, IDR resets, and eight malformed or unsupported inputs.
 
-The remaining four samples use MBAFF or mix frame and field pictures. The regression harness requires the decoder to reject them without emitting an incorrect display prefix.
+The remaining three samples include two MBAFF streams with P and B slices and one stream that mixes frame and field pictures. The regression harness requires the decoder to reject them without emitting an incorrect display prefix.
 
 Generated x264 streams exercise spatial and temporal direct prediction in both entropy modes with one to three consecutive B pictures, cropping, and IDR transitions. Header traces verify the prediction mode, all three CABAC initialization settings, and mid-row slice starts. Tests corrupt the second B slice and check that the decoder removes named outputs and emits no incomplete pictures to stdout.
 
@@ -37,7 +37,7 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and **returns 1** until all streams pass. Use `python3 tests/fate_h264.py --regression` to allow the [four recorded rejections](../tests/fate-rejections.txt). This mode still fails on a newly rejected sample, wrong bytes, a reference discrepancy, or a decoder crash. Remove a sample from the rejection list when support lands.
+The last command writes `build/fate-h264.json` and **returns 1** until all streams pass. Use `python3 tests/fate_h264.py --regression` to allow the [three recorded rejections](../tests/fate-rejections.txt). This mode still fails on a newly rejected sample, wrong bytes, a reference discrepancy, or a decoder crash. Remove a sample from the rejection list when support lands.
 
 ## What counts as a pass
 
