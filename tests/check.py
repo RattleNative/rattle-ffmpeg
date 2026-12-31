@@ -44,6 +44,13 @@ def extract(path, valid=True, video=False):
     print('H.264' if video else 'AAC', 'byte match', path.name, len(ref))
 
 
+def reject_remux(path):
+    result = subprocess.run([ROOT / 'build/rffmpeg', '-i', path, '-c', 'copy',
+                             '-f', 'mp4', '-'], capture_output=True, timeout=5)
+    if result.returncode != 1 or result.stdout:
+        raise AssertionError(('unexpected remux output', path, len(result.stdout)))
+
+
 def remux(path):
     output = path.with_suffix('.copy.mp4')
     with output.open('wb') as target:
@@ -127,6 +134,7 @@ def check(folder, rounds):
         subprocess.run(ff + ['-i', av, '-c', 'copy', *flags, path], check=True)
         if name == 'fragmented.mp4':
             reject(path)
+            reject_remux(path)
         else:
             compare(path)
             remux(path)
@@ -231,6 +239,7 @@ def check(folder, rounds):
                 data[:tail+16] + bytes(4) + data[tail+20:]):
         broken.write_bytes(buf)
         reject(broken)
+        reject_remux(broken)
     for tag, offset, value in [
             (b'ctts', 4, 0x02000000),   # unsupported version
             (b'ctts', 12, 0),           # empty composition run
@@ -254,6 +263,7 @@ def check(folder, rounds):
         struct.pack_into('>I', modified, data.index(tag, moov) + offset, value)
         broken.write_bytes(modified)
         reject(broken, '-show_packets')
+        reject_remux(broken)
     print('rejected 18 invalid sample tables')
     reject(folder / 'missing.mp4')
     print('rejected fragmented, missing and 7 malformed inputs')
