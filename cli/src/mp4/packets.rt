@@ -7,6 +7,7 @@ const LIMIT: usize = 2000000;
 #[derive(Drop)]
 pub struct Packet {
     pub stream: usize,
+    pub pts: i64,
     pub dts: i64,
     pub key: bool,
     pub pos: u64,
@@ -14,16 +15,20 @@ pub struct Packet {
 }
 
 #[unconfined]
-fn load(file: &mut File, area: Region, header: usize, stride: usize) -> Option<Vec<u8>> {
+fn load(file: &mut File, area: Region, kind: &[u8]) -> Option<Vec<u8>> {
+    let header = if kind == b"stsz" { 12usize } else { 8usize };
+    let stride = if kind == b"stsc" { 12usize }
+        else if kind == b"co64" || kind == b"ctts" || kind == b"stts" { 8usize }
+        else { 4usize };
     let len = (area.end - area.start) as usize;
     if len < header || len > header + LIMIT * stride { return None; }
     let mut buf = Vec::new();
     buf.resize(len, 0u8);
     read(file, area, &mut buf)?;
-    if word(&buf) != 0 { return None; }
+    if word(&buf) != 0 && !(kind == b"ctts" && word(&buf) == 0x01000000) { return None; }
     let count = word(&buf[header-4..]) as usize;
     if count == 0 || count > LIMIT { return None; }
-    let fixed = header == 12 && word(&buf[4..]) != 0;
+    let fixed = kind == b"stsz" && word(&buf[4..]) != 0;
     let bytes = if fixed { 0 } else { count * stride };
     if len != header + bytes { return None; }
     Some(buf)
@@ -64,6 +69,7 @@ fn decode_times(table: &[u8], packets: &mut [Packet], mut dts: i64) -> Option<()
         if n == 0 || n > packets.len() - i { return None; }
         for _ in 0..n {
             packets[i].dts = dts;
+            packets[i].pts = dts;
             dts = dts.checked_add(delta)?;
             i += 1;
         }
@@ -73,9 +79,36 @@ fn decode_times(table: &[u8], packets: &mut [Packet], mut dts: i64) -> Option<()
     Some(())
 }
 
+fn presentation_times(table: &[u8], packets: &mut [Packet]) -> Option<()> {
+    let mut i = 0usize;
+    let mut cursor = 8usize;
+    let mut minimum = 0i64;
+    while cursor < table.len() {
+        let n = word(&table[cursor..]) as usize;
+        let raw = word(&table[cursor+4..]);
+        let offset = if table[0] == 1 { raw.cast_signed() as i64 } else { raw as i64 };
+        if n == 0 || n > packets.len() - i { return None; }
+        if offset < minimum { minimum = offset; }
+        for _ in 0..n {
+            packets[i].pts = packets[i].dts.checked_add(offset)?;
+            i += 1;
+        }
+        cursor += 8;
+    }
+    if i != packets.len() { return None; }
+    // Match the MOV demuxer's DTS shift for negative composition offsets.
+    if minimum < 0 {
+        for p in packets.iter_mut() {
+            p.dts = p.dts.checked_add(minimum)?;
+        }
+    }
+    Some(())
+}
+
 #[unconfined]
 fn expand(file: &mut File, mut table: Region, stream: usize, start: i64, out: &mut Vec<Packet>) -> Option<()> {
     let base = out.len();
+    let mut composition = None;
     let mut times = None;
     let mut sync = None;
     let mut sizes = None;
@@ -84,26 +117,30 @@ fn expand(file: &mut File, mut table: Region, stream: usize, start: i64, out: &m
     let mut stride = 4usize;
     while table.start < table.end {
         let (tag, body) = next_box(file, &mut table, false)?;
+        if &tag[..] == b"ctts" {
+            if composition.is_some() { return None; }
+            composition = Some(load(file, body, &tag)?);
+        }
         if &tag[..] == b"stts" {
             if times.is_some() { return None; }
-            times = Some(load(file, body, 8, 8)?);
+            times = Some(load(file, body, &tag)?);
         }
         if &tag[..] == b"stss" {
             if sync.is_some() { return None; }
-            sync = Some(load(file, body, 8, 4)?);
+            sync = Some(load(file, body, &tag)?);
         }
         if &tag[..] == b"stsz" {
             if sizes.is_some() { return None; }
-            sizes = Some(load(file, body, 12, 4)?);
+            sizes = Some(load(file, body, &tag)?);
         }
         if &tag[..] == b"stsc" {
             if runs.is_some() { return None; }
-            runs = Some(load(file, body, 8, 12)?);
+            runs = Some(load(file, body, &tag)?);
         }
         if &tag[..] == b"stco" || &tag[..] == b"co64" {
             if offsets.is_some() { return None; }
             if &tag[..] == b"co64" { stride = 8; }
-            offsets = Some(load(file, body, 8, stride)?);
+            offsets = Some(load(file, body, &tag)?);
         }
     }
     let sizes = sizes?;
@@ -131,7 +168,7 @@ fn expand(file: &mut File, mut table: Region, stream: usize, start: i64, out: &m
             for _ in 0..n {
                 let size = if fixed == 0 { word(&sizes[12 + sample * 4..]) } else { fixed };
                 if size == 0 { return None; }
-                out.push(Packet { stream, dts: 0, key: sync.is_none(), pos, size: size as u64 });
+                out.push(Packet { stream, dts: 0, pts: 0, key: sync.is_none(), pos, size: size as u64 });
                 pos = pos.checked_add(size as u64)?;
                 sample += 1;
             }
@@ -140,6 +177,9 @@ fn expand(file: &mut File, mut table: Region, stream: usize, start: i64, out: &m
     }
     if sample != count { return None; }
     decode_times(&times?, &mut out[base..], start)?;
+    if let Some(entries) = composition {
+        presentation_times(&entries, &mut out[base..])?;
+    }
     // Without stss every sample is a sync sample. Entries are one-based.
     if let Some(entries) = sync {
         let mut previous = 0usize;
