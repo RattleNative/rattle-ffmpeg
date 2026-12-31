@@ -7,6 +7,7 @@ pub struct Picture {
     width: usize,
     height: usize, // Rows per coded frame or field.
     fields: bool,
+    mbaff: bool,
     bottom: bool,
     left: usize,
     top: usize,
@@ -61,11 +62,13 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     s.take(1)?;
     let width = (s.ue()? + 1) * 16;
     let height = (s.ue()? + 1) * 16;
-    let fields = s.take(1)? == 0;
-    let factor = if fields { 2usize } else { 1usize };
+    let interlaced = s.take(1)? == 0;
+    let mbaff = interlaced && s.take(1)? != 0;
+    let fields = interlaced && !mbaff;
+    let factor = if interlaced { 2usize } else { 1usize };
     if width > 8192 || height*factor > 8192 { return None; }
-    // Field pairs use one DPB entry per field. Reject MBAFF and mixed coding.
-    if fields && (s.take(1)? != 0 || profile != 77 || poc_bits == 0 || refs == 0 || refs > 8) {
+    // Separate fields use one DPB entry per field. MBAFF stores full frames.
+    if interlaced && (profile != 77 || poc_bits == 0 || (fields && (refs == 0 || refs > 8))) {
         return None;
     }
     let direct8 = s.take(1)? != 0;
@@ -79,9 +82,11 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     if visible_width != expected_width || visible_height != expected_height { return None; }
     if s.take(1)? == 0 { s.finish()?; } // VUI does not affect raw sample values.
 
-    let params = parameters(&sets[1], profile, id, fields)?;
-    let buffer = super::dpb::new(width * height * 3 / 2, refs*factor);
-    Some(Picture { width, height, fields, bottom: false, left, top, visible_width, visible_height,
+    let params = parameters(&sets[1], profile, id, interlaced)?;
+    let height = if mbaff { height*2 } else { height };
+    let top = if mbaff { top*2 } else { top };
+    let buffer = super::dpb::new(width * height * 3 / 2, if fields { refs*2 } else { refs });
+    Some(Picture { width, height, fields, mbaff, bottom: false, left, top, visible_width, visible_height,
                    frame_bits, poc_bits, poc_delta, profile, sps: id, max_refs: refs,
                    direct8, pending: 0, older_motion: Vec::new(), current_poc: 0,
                    displayed: 0, distances: [0usize;16], colocated: Vec::new(),
@@ -94,6 +99,7 @@ struct Parameters {
     qp: i64,
     chroma_offset: i64,
     filter_control: bool,
+    bottom_delta: bool,
     cabac: bool,
     default_refs: usize,
     backward_refs: usize,
@@ -102,13 +108,13 @@ struct Parameters {
     weighted: bool,
 }
 
-fn parameters(nal: &[u8], profile: usize, id: usize, fields: bool) -> Option<Parameters> {
+fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool) -> Option<Parameters> {
     let mut p = payload(nal)?;
     let pps = p.ue()?;
     if pps > 255 || p.ue()? != id { return None; }
     let cabac = p.take(1)? == 1;
     let bottom_delta = p.take(1)? != 0;
-    if (cabac && (profile != 77 || fields)) || (bottom_delta && !fields) || p.ue()? != 0 { return None; }
+    if (cabac && (profile != 77 || interlaced)) || (bottom_delta && !interlaced) || p.ue()? != 0 { return None; }
     let default_refs = p.ue()? + 1;
     let backward_refs = p.ue()?+1;
     if default_refs > 32 || backward_refs > 32 { return None; }
@@ -124,7 +130,7 @@ fn parameters(nal: &[u8], profile: usize, id: usize, fields: bool) -> Option<Par
     let constrained = p.take(1)?;
     if p.take(1)? != 0 { return None; }
     p.finish()?;
-    Some(Parameters { pps, qp, chroma_offset, filter_control, cabac, default_refs, backward_refs, bipred,
+    Some(Parameters { pps, qp, chroma_offset, filter_control, bottom_delta, cabac, default_refs, backward_refs, bipred,
                       weighted: weighted != 0, allow_inter: constrained == 0 })
 }
 
@@ -195,7 +201,7 @@ fn filter_settings(bits: &mut Bits, enabled: bool) -> Option<(usize, i64, i64)> 
 
 impl Picture {
     fn reorder(&self) -> bool {
-        !self.fields && self.profile != 66 && self.poc_bits != 0 && self.max_refs >= 2
+        !self.fields && !self.mbaff && self.profile != 66 && self.poc_bits != 0 && self.max_refs >= 2
     }
 
     fn anchor(&mut self, h: &Header) {
@@ -218,7 +224,7 @@ impl Picture {
 
     #[unconfined]
     fn assemble<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
-        if nals.is_empty() { return None; }
+        if nals.is_empty() || (self.mbaff && nals.len() != 1) { return None; }
         if !self.fields && nals.len() == 1 { return self.decode(nals[0]); }
         let size = self.width*self.height;
         let mut next = super::intra::zeros(size*3/2);
@@ -304,7 +310,7 @@ impl Picture {
     // A replacement PPS takes effect before the next slice. Its sequence and
     // picture parameter set IDs must still identify the configured stream.
     pub fn replace_pps(&mut self, nal: &[u8]) -> Option<()> {
-        let params = parameters(nal, self.profile, self.sps, self.fields)?;
+        let params = parameters(nal, self.profile, self.sps, self.fields || self.mbaff)?;
         if params.pps != self.params.pps { return None; }
         self.params = params;
         Some(())
@@ -451,6 +457,9 @@ impl Picture {
             }
             bits.bottom_field = Some(self.bottom);
         }
+        if self.mbaff && (self.params.cabac || bits.take(1)? != 0 || !matches!(slice,2 | 7)) {
+            return None;
+        }
         let inter = matches!(slice, 0 | 5);
         let mut active = 1usize;
         let mut weights = super::weight::identity();
@@ -463,7 +472,7 @@ impl Picture {
             let distance = (poc+modulus-self.current_poc)%modulus;
             if distance == 0 || distance > modulus/2 { return None; }
         }
-        let delta = if self.poc_delta { bits.se()? } else { 0i64 };
+        let delta = if self.poc_delta || (self.mbaff && self.params.bottom_delta) { bits.se()? } else { 0i64 };
         let marking = if !idr {
             if self.max_refs == 0 || !self.params.allow_inter || Some(frame) != self.next_frame { return None; }
             if inter {
@@ -556,6 +565,12 @@ impl Picture {
             next.resize(size*3/2, 0u8);
             &mut next[..]
         };
+        if self.mbaff {
+            if idc != 1 { return None; }
+            super::mbaff::decode(&mut bits,pixels,self.width,qp,self.params.chroma_offset)?;
+            if !idr { self.buffer.advance(Some(next),0); }
+            return Some(());
+        }
         let (luma, chroma) = pixels.split_at_mut(size);
         let (u, v) = chroma.split_at_mut(size/4);
         if self.params.cabac {

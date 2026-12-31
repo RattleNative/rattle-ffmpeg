@@ -8,6 +8,7 @@ mod predicted;
 mod deblock;
 mod dpb;
 mod intra;
+mod mbaff;
 mod motion;
 mod weight;
 mod picture;

@@ -1,0 +1,134 @@
+// MBAFF intra slices visit vertically adjacent macroblocks as a pair.
+// Pixel rows use display order, while CAVLC counts and modes use coding order.
+use super::{intra, picture};
+use super::bits::Bits;
+
+#[derive(Drop)]
+struct Block {
+    pair: usize,
+    member: usize,
+    cols: usize,
+    field: bool,
+}
+
+impl Block {
+    fn origin(&self, side: usize) -> (usize,usize,usize) {
+        let x = self.pair%self.cols*side;
+        let y = self.pair/self.cols*2*side;
+        if self.field { (x,y+self.member,2) } else { (x,y+self.member*side,1) }
+    }
+
+    // Leave room for the top-right samples only if that pair is available.
+    fn columns(&self) -> usize {
+        let left = self.pair%self.cols > 0;
+        let right = self.pair%self.cols+1 < self.cols && (self.field || self.member == 0);
+        1+left as usize+right as usize
+    }
+
+    fn local(&self, side: usize) -> (usize,usize,usize) {
+        let (x,y,step) = self.origin(side);
+        (if x > 0 { side } else { 0 },if y >= step { side } else { 0 },self.columns()*side)
+    }
+
+    // Stage the left column, top row, and corner for the existing predictors.
+    fn neighbors(&self, plane: &[u8], tile: &mut [u8], side: usize) {
+        let (x,y,step) = self.origin(side);
+        let (u,v,pitch) = self.local(side);
+        let stride = self.cols*side;
+        if u > 0 {
+            for i in 0..side { tile[(v+i)*pitch+u-1] = plane[(y+i*step)*stride+x-1]; }
+        }
+        if v > 0 {
+            let corner = if u > 0 { 1usize } else { 0usize };
+            let src = (y-step)*stride+x-corner;
+            let dst = (v-1)*pitch+u-corner;
+            let len = pitch-u+corner;
+            tile[dst..dst+len].copy_from_slice(&plane[src..src+len]);
+        }
+    }
+
+    fn store(&self, plane: &mut [u8], tile: &[u8], side: usize) {
+        let (x,y,step) = self.origin(side);
+        let (u,v,pitch) = self.local(side);
+        for i in 0..side {
+            let dst = (y+i*step)*self.cols*side+x;
+            let src = (v+i)*pitch+u;
+            plane[dst..dst+side].copy_from_slice(&tile[src..src+side]);
+        }
+    }
+
+    fn load_grid(&self, fields: &[u8], grid: &[u8], tile: &mut [u8], side: usize, default: u8) {
+        let (x,y,step) = self.origin(side);
+        let (u,v,pitch) = self.local(side/4);
+        for i in 0..side/4 {
+            let row = (v+i)*pitch+u;
+            tile[row..row+side/4].fill(default);
+            if u > 0 {
+                let at = grid_index(fields,self.cols,side,x-1,y+i*4*step);
+                tile[row-1] = grid[at];
+            }
+            if v > 0 {
+                let at = grid_index(fields,self.cols,side,x+i*4,y-step);
+                tile[(v-1)*pitch+u+i] = grid[at];
+            }
+        }
+    }
+
+    fn save_grid(&self, grid: &mut [u8], tile: &[u8], side: usize) {
+        let (u,v,pitch) = self.local(side);
+        let base = (self.pair*2+self.member)*side*side;
+        for i in 0..side {
+            let src = (v+i)*pitch+u;
+            let dst = base+i*side;
+            grid[dst..dst+side].copy_from_slice(&tile[src..src+side]);
+        }
+    }
+}
+
+// Map a neighboring sample to its owning 4x4 block using that pair's mode.
+fn grid_index(fields: &[u8], cols: usize, side: usize, x: usize, y: usize) -> usize {
+    let pair = y/(2*side)*cols+x/side;
+    let row = y%(2*side);
+    let local = if fields[pair] != 0 { (row%2)*side+row/2 } else { row };
+    (pair*2*side/4+local/4)*(side/4)+x%side/4
+}
+
+pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
+              offset: i64) -> Option<()> {
+    let size = pixels.len()/3*2;
+    let (y,chroma) = pixels.split_at_mut(size);
+    let (u,v) = chroma.split_at_mut(size/4);
+    let mut fields = intra::zeros(size/512);
+    let mut history = intra::context(size);
+    let mut ctx = intra::context(48*32);
+    let mut luma = intra::zeros(48*32);
+    let mut cb = intra::zeros(24*16);
+    let mut cr = intra::zeros(24*16);
+    let mut quantizers = Vec::new();
+    for pair in 0..fields.len() {
+        fields[pair] = bits.take(1)? as u8;
+        let field = fields[pair] != 0;
+        for member in 0..2 {
+            let block = Block { pair, member, cols: width/16, field };
+            bits.bottom_field = if field { Some(member == 1) } else { None };
+            block.neighbors(y,&mut luma,16);
+            block.neighbors(u,&mut cb,8);
+            block.neighbors(v,&mut cr,8);
+            block.load_grid(&fields,&history.modes,&mut ctx.modes,16,2);
+            block.load_grid(&fields,&history.y,&mut ctx.y,16,0);
+            block.load_grid(&fields,&history.u,&mut ctx.u,8,0);
+            block.load_grid(&fields,&history.v,&mut ctx.v,8,0);
+            let (x,top,stride) = block.local(16);
+            quantizers.push(picture::intra_block(bits,&mut luma,&mut cb,&mut cr,stride,
+                                                  x/16,top/16,&mut qp,offset,&mut ctx)?);
+            block.store(y,&luma,16);
+            block.store(u,&cb,8);
+            block.store(v,&cr,8);
+            block.save_grid(&mut history.modes,&ctx.modes,4);
+            block.save_grid(&mut history.y,&ctx.y,4);
+            block.save_grid(&mut history.u,&ctx.u,2);
+            block.save_grid(&mut history.v,&ctx.v,2);
+        }
+    }
+    bits.finish()
+}
