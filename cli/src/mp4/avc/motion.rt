@@ -179,9 +179,29 @@ pub fn compensate(src: &[u8], weights: &super::weight::Table, y: &mut [u8], u: &
                   v: &mut [u8], width: usize, x: usize, top: usize, bw: usize, bh: usize,
                   mx: i64, my: i64, tag: u8, chroma_shift: i64) {
     let size = src.len()/3*2;
-    predict(&src[..size], y, width, x, top, bw, bh, 4, mx, my, false);
-    predict(&src[size..size+size/4], u, width/2, x, top, bw, bh, 2, mx, my+chroma_shift, false);
-    predict(&src[size+size/4..], v, width/2, x, top, bw, bh, 2, mx, my+chroma_shift, false);
+    // Full, co-located macroblocks can copy fixed-width rows. For
+    // windowed references my includes the window origin.
+    let row = (top*4) as i64 + (my>>2);
+    if mx == 0 && my%8 == 0 && bw == 4 && bh == 4 && chroma_shift == 0 &&
+       row >= 0 && row as usize+16 <= size/width {
+        let base = row as usize*width+x*4;
+        let dst = top*4*width+x*4;
+        for j in 0..16 {
+            let a = base+j*width;
+            let b = dst+j*width;
+            y[b..b+16].copy_from_slice(&src[a..a+16]);
+        }
+        for j in 0..8 {
+            let a = size+(row as usize/2+j)*(width/2)+x*2;
+            let b = (top*2+j)*(width/2)+x*2;
+            u[b..b+8].copy_from_slice(&src[a..a+8]);
+            v[b..b+8].copy_from_slice(&src[a+size/4..a+size/4+8]);
+        }
+    } else {
+        predict(&src[..size], y, width, x, top, bw, bh, 4, mx, my, false);
+        predict(&src[size..size+size/4], u, width/2, x, top, bw, bh, 2, mx, my+chroma_shift, false);
+        predict(&src[size+size/4..], v, width/2, x, top, bw, bh, 2, mx, my+chroma_shift, false);
+    }
     let index = (tag-2) as usize;
     weights.apply(index, 0, y, width, x*4, top*4, bw*4, bh*4);
     weights.apply(index, 1, u, width/2, x*2, top*2, bw*2, bh*2);

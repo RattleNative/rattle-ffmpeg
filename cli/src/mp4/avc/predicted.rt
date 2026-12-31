@@ -49,6 +49,14 @@ pub fn predict(dec: &mut Decoder, bits: &mut Bits, buffer: Option<&super::dpb::B
                vectors: &mut [(i64,i64,u8)], diffs: &mut [(i64,i64,u8)],
                x: usize, top: usize, origin: usize, kind: usize, skip: bool, first: usize) -> Option<bool> {
     let pitch = width/4;
+    // A skipped macroblock has zero differences and uses reference 0.
+    // Its difference grid is already zeroed, including recycled rows.
+    if skip && task.is_some() {
+        let (mx,my) = motion::vector(0,0,width,vectors,x,top,4,4,true,2,first)?;
+        let (src,dy) = task?.refs[0].window(top+origin,4,my)?;
+        motion::compensate(src,weights,y,u,v,width,x,top+origin,4,4,mx,dy,2,0);
+        return Some(true);
+    }
     let groups = [1usize,2,2,4][kind];
     let w = if kind >= 2 { 2usize } else { 4usize };
     let h = if kind%2 == 1 { 2usize } else { 4usize };

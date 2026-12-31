@@ -62,7 +62,9 @@ impl Task {
         if self.filter {
             if !vectors.is_empty() {
                 let base = origin*(w/16);
-                motion::map_references(vectors,order,w/16,first-base,end-base);
+                let mut remap = false;
+                for i in 0..order.len() { remap = remap || order[i] != i; }
+                if remap { motion::map_references(vectors,order,w/16,first-base,end-base); }
                 deblock::append_strengths(strengths,vectors,&[],&counts[origin*w..],w/4,false,first-base,end-base);
             }
             deblock::slice(y,w,16,q,0,self.a,self.b,strengths,first,end,false);
