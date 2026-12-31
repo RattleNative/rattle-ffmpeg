@@ -1,20 +1,25 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `81e3ab2` with a fixed subset of 86 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `ab08975` with a fixed subset of 96 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 86 | 6,297 |
+| Complete byte match and upstream checksum match | 96 | 9,289 |
 | Rejected before successful completion | 0 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/a9af0c5/docs/fate-h264.json) credited 79 streams and 6,005 frames. All 79 retained their decoded SHA-256 digests. The seven previously rejected inputs now contribute 292 frames to the default comparison.
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/3d6a15a/docs/fate-h264.json) credited 86 streams and 6,297 frames. All 86 retained their decoded SHA-256 digests. The ten additional streams contribute 2,992 frames.
 
-| Newly passing inputs | Decoder coverage | Frames |
-| --- | --- | ---: |
-| CAMA3_Sand_E and CAMANL3_Sand_E | MBAFF temporal direct prediction with CABAC | 100 |
-| CAMANL2_TOSHIBA_B and CVMANL2_TOSHIBA_B | MBAFF temporal direct prediction with CABAC and CAVLC | 180 |
-| cama1_vtc_c, cama2_vtc_b, and cama3_vtc_b | Complementary fields followed by MBAFF frames | 12 |
+| Newly covered inputs | Frames |
+| --- | ---: |
+| CAPM3_Sony_D, CVBS3_Sony_C, CVCANLMA2_Sony_C, and CVMAQP2_Sony_G | 634 |
+| LS_SVA_D, MIDR_MW_D, and MR1_MW_A | 1,950 |
+| CVMAQP3_Sony_D | 17 |
+| CI1_FT_B and CI_MW_D | 391 |
+
+CVMAQP3_Sony_D exposed an ordering error. The decoder emitted the second reference picture before the intervening B pictures. It now retains both pending references and selects the motion vectors from the nearest future picture. Two luma ramp tests insert a later PCM reference before the intervening B pictures and check every output plane.
+
+Constrained intra prediction tests toggle the PPS flag while keeping the slice data identical. An intra block next to a skipped block must use neutral samples when the flag is set. The tests cover 4x4 and 16x16 luma prediction, both chroma planes, and rejection of horizontal prediction without an eligible left neighbor. Four x264 fixtures compare Baseline and High profiles with one or three CAVLC slices per picture.
 
 Two handcrafted streams move a luma ramp three pixels in opposite directions. The two intervening B pictures require one- and two-pixel displacements. The test computes expected samples independently, including edge extension on both predictors. Two more streams weave distinct Y, U, and V values in both field orders and reuse the resulting frame for P prediction. Negative cases cover missing or repeated fields, mismatched frame numbers, backward field order, and a frame arriving before the second field.
 
@@ -50,7 +55,7 @@ The generated tests also exercise both entropy modes with row-aligned slices, mi
 
 ## Reproduce the comparison
 
-Build from the repository root using the README instructions. The first comparison downloads about 39 MiB of media and reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
+Build from the repository root using the README instructions. The first comparison downloads about 44 MiB of media and reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
 
 ```sh
 ./build.sh
@@ -59,9 +64,32 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and exits successfully only when all 86 streams pass. The legacy `--regression` flag runs the same strict comparison.
+The last command writes `build/fate-h264.json` and exits successfully only when all 96 streams pass. The legacy `--regression` flag runs the same strict comparison.
 
-The `--extended` option writes `build/fate-h264-extended.json`. Both modes cover the same 86 inputs and produced identical reports.
+### Extended comparison
+
+Run `python3 tests/fate_h264.py --extended` to include the [additional pinned samples](../tests/fate-h264-extra.sha256). The command writes `build/fate-h264-extended.json` and exits with status 1 for the recorded run. **96 of 114 streams passed**. The decoder rejected the other 18. Any frames emitted before rejection matched the reference prefix exactly.
+
+| Rejected input | Matching prefix in frames | Total frames |
+| --- | ---: | ---: |
+| CAMACI3_Sony_C.jsv | 1 | 17 |
+| CAMASL3_Sony_B.jsv | 0 | 17 |
+| CAPA1_TOSHIBA_B.264 | 0 | 90 |
+| CAPAMA3_Sand_F.264 | 1 | 50 |
+| CVMAPAQP3_Sony_E.jsv | 1 | 8 |
+| HCBP2_HHI_A.264 | 0 | 250 |
+| HCMP1_HHI_A.264 | 0 | 250 |
+| MPS_MW_A.264 | 0 | 150 |
+| MR1_BT_A.h264 | 1 | 62 |
+| MR2_MW_A.264 | 1 | 300 |
+| MR2_TANDBERG_E.264 | 2 | 300 |
+| MR3_TANDBERG_B.264 | 2 | 300 |
+| MR4_TANDBERG_C.264 | 0 | 300 |
+| MR5_TANDBERG_C.264 | 0 | 300 |
+| MR6_BT_B.h264 | 0 | 60 |
+| MR7_BT_B.h264 | 0 | 60 |
+| MR8_BT_B.h264 | 0 | 58 |
+| MR9_BT_B.h264 | 0 | 58 |
 
 ## What counts as a pass
 
