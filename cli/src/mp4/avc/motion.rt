@@ -4,6 +4,16 @@ fn sample(src: &[u8], w: i64, h: i64, pitch: i64, x: i64, y: i64) -> i64 {
 }
 
 fn taps(src: &[u8], w: i64, h: i64, pitch: i64, x: i64, y: i64, dx: i64, dy: i64) -> i64 {
+    // Interior samples need no edge extension. Fold the symmetric filter
+    // into three pairs, using the physical pitch for interlaced sources.
+    if x >= 2*dx && x+3*dx < w && y >= 2*dy && y+3*dy < h {
+        let step = (dx+dy*pitch) as usize;
+        let at = (y*pitch+x) as usize;
+        let a = src[at-2*step] as i64 + src[at+3*step] as i64;
+        let b = src[at-step] as i64 + src[at+2*step] as i64;
+        let c = src[at] as i64 + src[at+step] as i64;
+        return a - 5*b + 20*c;
+    }
     let weights = [1i64,-5,20,20,-5,1];
     let mut sum = 0i64;
     for k in 0..6 {
