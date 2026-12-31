@@ -30,8 +30,19 @@ fn index(bits: &mut Bits, active: usize) -> Option<u8> {
     Some(2+n as u8)
 }
 
+// CAVLC MBAFF uses spatial direct prediction with 8x8 inference. The
+// caller has already mapped the neighboring vectors into the current tile.
+pub fn mbaff_vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y: usize,
+                     pitch: usize, grids: &mut [Vec<(i64,i64,u8)>;2], active: &[usize;2],
+                     colocated: &[(i16,i16,u8)], corners: &[(i64,i64,u8)]) -> Option<()> {
+    let mut decoder = None;
+    let mut diffs = [Vec::new(),Vec::new()];
+    vectors(bits,kind,p_kind,x,y,pitch,grids,active,colocated,true,true,&[0i64;16],0,0,
+            corners,&mut decoder,&mut diffs)
+}
+
 // H.264 Tables 7-14 and 7-18. Decode all reference indices before any MVD.
-pub fn vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y: usize, pitch: usize,
+fn vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y: usize, pitch: usize,
            grids: &mut [Vec<(i64,i64,u8)>;2], active: &[usize;2],
            colocated: &[(i16,i16,u8)], direct8: bool, use_spatial: bool, scales: &[i64;16], refs: usize, first: usize,
            corners: &[(i64,i64,u8)], decoder: &mut Option<Decoder>, diffs: &mut [Vec<(i64,i64,u8)>;2]) -> Option<()> {
