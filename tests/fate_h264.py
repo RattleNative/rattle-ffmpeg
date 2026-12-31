@@ -71,8 +71,6 @@ def compare(name, tmp):
                   exit_code=run.returncode, matched_frames=0)
     if run.returncode not in (0, 1):
         return dict(result, status='error')
-    if run.returncode == 1 and not run.stdout:
-        return dict(result, status='rejected')
     expected = subprocess.check_output(ff + ['-fps_mode', 'passthrough', '-enc_time_base', 'demux',
                                              '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-'], timeout=60)
     offset = 0
@@ -100,8 +98,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--regression', action='store_true',
                         help='Run the same strict checks as the default command')
-    parser.parse_args()
-    entries = parse_manifest(Path(__file__).with_name('fate-h264.sha256').read_text())
+    parser.add_argument('--extended', action='store_true',
+                        help='Include pinned streams that still expose decoder gaps')
+    args = parser.parse_args()
+    manifest = Path(__file__).with_name('fate-h264.sha256').read_text()
+    if args.extended:
+        manifest += Path(__file__).with_name('fate-h264-extra.sha256').read_text()
+    entries = parse_manifest(manifest)
     CACHE.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(checked_file, entries))
@@ -112,7 +115,7 @@ def main():
                   upstream=VERSION, decoder_sha256=sha256(TOOL.read_bytes()).hexdigest(),
                   passed=len(passed), total=len(cases), passed_frames=sum(c['frames'] for c in passed),
                   cases=cases)
-    dest = ROOT / 'build/fate-h264.json'
+    dest = ROOT / 'build' / ('fate-h264-extended.json' if args.extended else 'fate-h264.json')
     dest.write_text(json.dumps(report, indent=2) + '\n')
     for case in cases:
         print(case['status'], case['sample'], f"{case['matched_frames']}/{case['frames']}")

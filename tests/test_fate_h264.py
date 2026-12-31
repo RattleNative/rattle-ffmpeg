@@ -64,6 +64,10 @@ class ComparisonTest(unittest.TestCase):
             with self.subTest(frames=frames), self.assertRaises(ValueError):
                 self.compare(b'', oracle=b'', frames=frames)
 
+    def test_rejection_cannot_hide_an_oracle_error(self):
+        self.assertEqual(self.compare(b'', 1)['status'], 'rejected')
+        self.assertEqual(self.compare(b'', 1, oracle=b'wrong')['status'], 'oracle-mismatch')
+
     def test_exit_status_matters(self):
         self.assertEqual(self.compare(b'abcdef')['status'], 'pass')
         self.assertEqual(self.compare(b'abcdef', 1)['status'], 'rejected')
