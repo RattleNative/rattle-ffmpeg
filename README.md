@@ -156,7 +156,9 @@ ffmpeg -v error -i temporal.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f ra
 
 Picture-adaptive frame/field coding (PAFF) lets a stream switch between full frames and complementary fields. Use Main profile, CAVLC, picture order count type 0, default reference lists, and one to eight short-term reference frames. Each MP4 sample carries a frame or a single field. Fields must arrive top first, share a frame number, and advance in display order.
 
-The decoder supports I and P references, leading non-reference P pictures, and unweighted temporal direct B pictures between two anchors. Non-reference pictures require a single slice and unweighted prediction. Main profile CABAC supports separate I and P reference fields and single-slice temporal direct B fields. Switching between frames and fields requires CAVLC. Spatial direct B pictures in PAFF streams remain unsupported.
+CAVLC supports I and P references, single-slice leading non-reference P pictures, and temporal direct B pictures. Switching between frames and fields requires CAVLC and picture order count type 0.
+
+For separate fields, both CAVLC and CABAC support I and P reference fields and unweighted B fields with multiple slices. Temporal direct prediction can use either of two pending reference pairs. Spatial direct prediction requires a field-coded future pair. Separate fields also support picture order count type 1 with a single positive reference offset per cycle.
 
 The decoder adjusts chroma motion for opposite-parity references and filters each field separately. It interleaves the cropped top and bottom rows of each Y, U, and V plane without deinterlacing. It delays reference output so intervening pictures can appear in display order. A missing bottom field causes an error.
 
@@ -178,7 +180,7 @@ ffmpeg -v error -i mbaff.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvi
 
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **43 of 43 complete streams** in the pinned subset. All 4,110 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **49 of 49 complete streams** in the pinned subset. All 4,209 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 
