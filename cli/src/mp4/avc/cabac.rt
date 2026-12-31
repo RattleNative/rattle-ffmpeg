@@ -63,3 +63,54 @@ impl Decoder {
         Some(false)
     }
 }
+
+impl Decoder {
+    fn magnitude(&mut self, bits: &mut Bits, base: usize, ones: usize,
+                 larger: usize, cap: usize) -> Option<i64> {
+        let first = if larger == 0 { (ones+1).min(4) } else { 0 };
+        if self.bin(bits, base+first)? == 0 { return Some(1); }
+        let mut value = 2i64;
+        while value < 15 {
+            if self.bin(bits, base+5+larger.min(cap))? == 0 { return Some(value); }
+            value += 1;
+        }
+        // UEG0 suffix after the truncated unary prefix.
+        let mut width = 0usize;
+        while self.bypass(bits)? != 0 {
+            width += 1;
+            if width > 15 { return None; }
+        }
+        let mut suffix = 1i64;
+        for _ in 0..width { suffix = 2*suffix+self.bypass(bits)? as i64; }
+        Some(value+suffix-1)
+    }
+
+    // Categories 0..4 are luma DC, luma AC, luma 4x4, chroma DC, and chroma AC.
+    pub fn block(&mut self, bits: &mut Bits, category: usize, neighbors: usize,
+                 dst: &mut [i64;16]) -> Option<u8> {
+        if self.bin(bits, 85+category*4+neighbors)? == 0 { return Some(0); }
+        let max = [16usize,15,16,4,15][category];
+        let sig = [0usize,15,29,44,47][category];
+        let base = [227usize,237,247,257,266][category];
+        let scan = [0usize,1,4,8,5,2,3,6,9,12,13,10,7,11,14,15];
+        let mut positions = [0usize;16];
+        let mut count = 0usize;
+        for i in 0..max {
+            if i+1 == max || self.bin(bits, 105+sig+i)? != 0 {
+                positions[count] = if max == 4 { i } else { scan[i+(16-max)] };
+                count += 1;
+                if i+1 == max || self.bin(bits, 166+sig+i)? != 0 { break; }
+            }
+        }
+        let mut ones = 0usize;
+        let mut larger = 0usize;
+        let cap = if category == 3 { 3usize } else { 4usize };
+        while count > 0 {
+            count -= 1;
+            let level = self.magnitude(bits, base, ones, larger, cap)?;
+            if level == 1 { ones += 1; } else { larger += 1; }
+            dst[positions[count]] = if self.bypass(bits)? == 0 { level } else { -level };
+        }
+        Some(1)
+    }
+}
