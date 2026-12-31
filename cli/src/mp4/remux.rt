@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 #[unconfined]
-fn headers(file: &mut File, size: u64) -> Option<(Vec<u8>, Region)> {
+pub(super) fn headers(file: &mut File, size: u64) -> Option<(Vec<u8>, Region)> {
     let mut root = Region { start: 0, end: size };
     let mut brands = Vec::new();
     let mut moov = None;
@@ -73,15 +73,22 @@ pub fn copy(file: &mut File, movie: &Movie) -> Option<()> {
         if &track.tag[..] == b"encv" || &track.tag[..] == b"enca" { return None; }
         relocate(file, track.table, area.start, &mut moov, &index, &positions)?;
     }
+    write_movie(file, &brands, &moov, &index, pos - mdat)
+}
+
+#[unconfined]
+pub fn write_movie(file: &mut File, brands: &[u8], moov: &[u8],
+                   index: &[packets::Packet], mdat_size: u64) -> Option<()> {
+    let len = moov.len();
     let mut out = io::BufWriter::new(io::stdout());
     out.write_all(&((brands.len() + 8) as u32).to_be_bytes()).ok()?;
     out.write_all(b"ftyp").ok()?;
-    out.write_all(&brands).ok()?;
+    out.write_all(brands).ok()?;
     out.write_all(&((len + 8) as u32).to_be_bytes()).ok()?;
     out.write_all(b"moov").ok()?;
-    out.write_all(&moov).ok()?;
+    out.write_all(moov).ok()?;
     out.write_all(b"\x00\x00\x00\x01mdat").ok()?;
-    out.write_all(&(pos - mdat).to_be_bytes()).ok()?;
+    out.write_all(&mdat_size.to_be_bytes()).ok()?;
     let mut input = io::BufReader::new(file);
     let mut next = None;
     let mut buf = [0u8; 16384];

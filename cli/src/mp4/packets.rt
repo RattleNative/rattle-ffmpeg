@@ -9,6 +9,7 @@ pub struct Packet {
     pub stream: usize,
     pub pts: i64,
     pub dts: i64,
+    pub duration: u32,
     pub key: bool,
     pub pos: u64,
     pub size: u64,
@@ -91,6 +92,7 @@ fn decode_times(table: &[u8], packets: &mut [Packet], mut dts: i64) -> Option<()
         let delta = word(&table[cursor+4..]) as i64;
         if n == 0 || n > packets.len() - i { return None; }
         for _ in 0..n {
+            packets[i].duration = delta as u32;
             packets[i].dts = dts;
             packets[i].pts = dts;
             dts = dts.checked_add(delta)?;
@@ -191,7 +193,7 @@ fn expand(file: &mut File, mut table: Region, stream: usize, start: i64, out: &m
             for _ in 0..n {
                 let size = if fixed == 0 { word(&sizes[12 + sample * 4..]) } else { fixed };
                 if size == 0 { return None; }
-                out.push(Packet { stream, dts: 0, pts: 0, key: sync.is_none(), pos, size: size as u64 });
+                out.push(Packet { stream, duration: 0, dts: 0, pts: 0, key: sync.is_none(), pos, size: size as u64 });
                 pos = pos.checked_add(size as u64)?;
                 sample += 1;
             }
