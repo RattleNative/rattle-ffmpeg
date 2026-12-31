@@ -12,12 +12,15 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import nullcontext
 from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 from RangeHTTPServer import RangeRequestHandler
+
+from event_process import event_process
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
 FF = ["ffmpeg", "-v", "error"]
@@ -146,11 +149,20 @@ def trial(browser, base, src, mode, folder):
         folder.mkdir()
     page = browser.new_page()
     page.goto(base + "/player.html")
-    os.chdir(folder.parent if native else folder)
+    previous = Path.cwd()
+    try:
+        os.chdir(folder.parent if native else folder)
+        return measure(page, src, mode, folder, native)
+    finally:
+        os.chdir(previous)
+        page.close()
+
+
+def measure(page, src, mode, folder, native):
     start_cpu = cpu()
     start = time.perf_counter()
     url = f"/{folder.name}/index.m3u8"
-    process = None
+    event = None
     if mode == "direct":
         url = "/source.mp4"
     elif mode == "batch":
@@ -166,42 +178,19 @@ def trial(browser, base, src, mode, folder):
     else:
         flags = ["-c", "copy"] if mode == "event-copy" else [*VIDEO, *AUDIO]
         if native:
-            process = sp.Popen(
-                [
-                    BUILD / "rffmpeg",
-                    "-i",
-                    src,
-                    "-c",
-                    "copy",
-                    "-f",
-                    "hls",
-                    "-hls_time",
-                    "2",
-                    "-hls_segment_type",
-                    "fmp4",
-                    folder / "index.m3u8",
-                ]
-            )
+            args = [BUILD / "rffmpeg", "-i", src, "-c", "copy", "-f", "hls",
+                    "-hls_time", "2", "-hls_segment_type", "fmp4", folder / "index.m3u8"]
         else:
-            process = sp.Popen([*FF, "-i", src, *flags, *HLS])
-        while not (
-            (folder / "index.m3u8").exists() and (folder / "s0.m4s").stat().st_size
-        ):
-            if process.poll() is not None and not (folder / "index.m3u8").exists():
-                raise RuntimeError("missing EVENT playlist")
-            time.sleep(0.0002 if "--hls" in sys.argv else 0.002)
-    ready = time.perf_counter() - start
-    try:
+            args = [*FF, "-i", src, *flags, *HLS]
+        event = event_process(args, folder, 0.0002 if "--hls" in sys.argv else 0.002)
+    with event if event is not None else nullcontext():
+        ready = time.perf_counter() - start
         position = page.evaluate(PLAY, url)
         first = time.perf_counter() - start
-    finally:
-        if process and process.wait() != 0:
-            raise RuntimeError("EVENT encode failed")
     if position > 0.5:
         raise RuntimeError(f"playback skipped the beginning: {position}")
-    if process and "#EXT-X-ENDLIST" not in (folder / "index.m3u8").read_text():
+    if event is not None and "#EXT-X-ENDLIST" not in (folder / "index.m3u8").read_text():
         raise RuntimeError("unfinished playlist")
-    page.close()
     size = sum(p.stat().st_size for p in folder.iterdir())
     os.chdir(src.parent)
     shutil.rmtree(folder)
