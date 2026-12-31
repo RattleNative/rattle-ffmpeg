@@ -260,6 +260,9 @@ pub fn cut(file: &mut File, movie: &Movie, start: i64, length: i64) -> Option<()
         buf[off..off+8].copy_from_slice(&pos.to_be_bytes());
         pos = pos.checked_add(p.size)?;
     }
-    eprintln!("Selected video ticks [{}, {}) at {} ticks per second", span.start, span.end, span.scale);
+    let from = rescale(span.start, span.scale, 1000000)?;
+    let to = rescale(span.end, span.scale, 1000000)?;
+    eprintln!("Selected [{}.{:06}, {}.{:06}) seconds", from / 1000000, from % 1000000,
+              to / 1000000, to % 1000000);
     remux::write_movie(file, &brands, &buf, &samples, pos - mdat)
 }

@@ -36,12 +36,14 @@ fn input() -> Option<(String, Output)> {
         let length = micros(args.next()?.as_str())?;
         if length == 0 || args.next()?.as_str() != "-c" { return None; }
         (Output::Clip(time, length), "", "mp4")
-    } else { match args.next()?.as_str() {
-        "-vn" => (Output::Adts, "-c:a", "adts"),
-        "-an" => (Output::AnnexB, "-c:v", "h264"),
-        "-c" => (Output::Mp4, "", "mp4"),
-        _ => return None,
-    }};
+    } else {
+        match args.next()?.as_str() {
+            "-vn" => (Output::Adts, "-c:a", "adts"),
+            "-an" => (Output::AnnexB, "-c:v", "h264"),
+            "-c" => (Output::Mp4, "", "mp4"),
+            _ => return None,
+        }
+    };
     if codec != "" && args.next()?.as_str() != codec { return None; }
     for arg in ["copy", "-f", format, "-"].iter() {
         if args.next()?.as_str() != *arg { return None; }
