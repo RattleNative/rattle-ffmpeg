@@ -1,24 +1,26 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `7ba1abf` with a fixed subset of 79 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `81e3ab2` with a fixed subset of 86 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 79 | 6,005 |
+| Complete byte match and upstream checksum match | 86 | 6,297 |
 | Rejected before successful completion | 0 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/8c8b891/docs/fate-h264.json) credited 60 streams and 5,091 frames. All 60 retained their decoded SHA-256 digests. The 19 additional streams contribute 914 frames.
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/a9af0c5/docs/fate-h264.json) credited 79 streams and 6,005 frames. All 79 retained their decoded SHA-256 digests. The seven previously rejected inputs now contribute 292 frames to the default comparison.
 
-| Additional inputs | Streams | Frames |
-| --- | ---: | ---: |
-| Sony and Toshiba MBAFF CABAC streams | 5 | 219 |
-| NL, NLMQ, SL, and SVA streams | 13 | 595 |
-| NRF_MW_E.264 with Baseline non-reference P pictures | 1 | 100 |
+| Newly passing inputs | Decoder coverage | Frames |
+| --- | --- | ---: |
+| CAMA3_Sand_E and CAMANL3_Sand_E | MBAFF temporal direct prediction with CABAC | 100 |
+| CAMANL2_TOSHIBA_B and CVMANL2_TOSHIBA_B | MBAFF temporal direct prediction with CABAC and CAVLC | 180 |
+| cama1_vtc_c, cama2_vtc_b, and cama3_vtc_b | Complementary fields followed by MBAFF frames | 12 |
+
+Two handcrafted streams move a luma ramp three pixels in opposite directions. The two intervening B pictures require one- and two-pixel displacements. The test computes expected samples independently, including edge extension on both predictors. Two more streams weave distinct Y, U, and V values in both field orders and reuse the resulting frame for P prediction. Negative cases cover missing or repeated fields, mismatched frame numbers, backward field order, and a frame arriving before the second field.
 
 A handcrafted Baseline stream selects an older reference and switches back to the default list across a picture order count wrap. The test checks every plane against known values and FFmpeg. It also rejects repeated and backward picture order counts, a frame number gap, an unavailable reference, and an anchor that precedes the latest displayed picture.
 
-Eighteen eight-frame x264 streams exercise Main profile CABAC and High profile CAVLC and CABAC. Each combination covers both field orders with intra-only, P, and spatial direct B pictures in separate runs. Four truncated High profile streams check that the decoder preserves the valid output prefix on stdout and leaves no partial output file. A handcrafted field pair checks that equal picture order counts preserve alternating rows. A bottom field with a lower count must fail.
+Twenty-six eight-frame x264 streams exercise both field orders. Main profile CABAC and High profile CAVLC and CABAC cover intra-only, P, spatial direct B, and temporal direct B pictures in separate runs. Two more temporal direct cases within this set use Main profile CAVLC. Four truncated High profile streams check that the decoder preserves the valid output prefix on stdout and leaves no partial output file. A handcrafted field pair checks that equal picture order counts preserve alternating rows. A bottom field with a lower count must fail.
 
 A handcrafted B stream checks different luma and chroma denominators, an inferred luma weight, signed offsets, clipping, and both single-list and bidirectional prediction. Another fixture places two weighted P pictures before their IDR in display order. Four x264 fixtures exercise default and custom picture matrices in both entropy modes. Header traces verify that x264 emitted the scaling lists.
 
@@ -34,7 +36,7 @@ The PAFF stream, `CVPA1_TOSHIBA_B.264`, contains 42 frames and 48 complementary 
 
 The two MBAFF streams `CVMA1_TOSHIBA_B` and `CVMANL1_TOSHIBA_B` start with two P pictures that follow the IDR in decode order and precede it in display order. Each ends with an end-of-stream NAL. A separate five-picture test checks the raw planes against known sample values for this ordering, a skipped top macroblock paired with a field-coded bottom macroblock, and a B picture averaging two references.
 
-Six generated MBAFF inter streams cover both field orders, one to three consecutive B pictures, and enabled and disabled deblocking. The suite also rejects invalid display order, unsupported temporal direct prediction, an oversized skip run, and a malformed end marker.
+Six generated MBAFF inter streams cover both field orders, one to three consecutive B pictures, and enabled and disabled deblocking. The suite also rejects invalid display order, an oversized skip run, and a malformed end marker.
 
 The MBAFF tests include a handcrafted checkerboard of frame and field pairs. The left macroblocks carry PCM row values. Horizontal prediction on the right must reproduce every row in all three planes. A second IDR checks that the decoder releases the previous frame before resetting its reference buffer. Generated x264 streams exercise both field orders, cropping, and filter settings. The tests check the encoded headers and verify that disabling FFmpeg's filter changes the cropped fixture.
 
@@ -48,7 +50,7 @@ The generated tests also exercise both entropy modes with row-aligned slices, mi
 
 ## Reproduce the comparison
 
-Build from the repository root using the README instructions. The first comparison downloads about 36 MiB of media and reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
+Build from the repository root using the README instructions. The first comparison downloads about 39 MiB of media and reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
 
 ```sh
 ./build.sh
@@ -57,17 +59,9 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and exits successfully only when all 79 streams pass. The legacy `--regression` flag runs the same strict comparison.
+The last command writes `build/fate-h264.json` and exits successfully only when all 86 streams pass. The legacy `--regression` flag runs the same strict comparison.
 
-### Extended comparison
-
-Run `python3 tests/fate_h264.py --extended` to include [seven additional inputs](../tests/fate-h264-extra.sha256) and write `build/fate-h264-extended.json`. The recorded run exits with status 1. It matches **79 of 86 streams** and rejects the following seven. Each emitted prefix matches FFmpeg exactly.
-
-| Inputs | Unsupported feature | Matched frames per stream |
-| --- | --- | ---: |
-| CAMA3_Sand_E and CAMANL3_Sand_E | MBAFF temporal direct prediction | 1 of 50 |
-| CAMANL2_TOSHIBA_B and CVMANL2_TOSHIBA_B | MBAFF temporal direct prediction | 3 of 90 |
-| cama1_vtc_c, cama2_vtc_b, and cama3_vtc_b | Separate fields mixed with MBAFF frames | 0 of 4 |
+The `--extended` option writes `build/fate-h264-extended.json`. Both modes cover the same 86 inputs and produced identical reports.
 
 ## What counts as a pass
 
