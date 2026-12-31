@@ -79,6 +79,7 @@ def check_decode(folder):
     print('I_PCM planes match source and FFmpeg')
     check_intra(folder)
     check_cabac(folder)
+    check_cabac_rejections(folder)
     check_tiles(folder)
     check_residuals(folder)
     check_texture(folder)
@@ -687,3 +688,29 @@ def check_cabac(folder):
         if len(actual) != 3*w*h*3//2 or actual != reference(path):
             raise AssertionError(('CABAC reconstruction mismatch', source, qp))
     print('Main profile CABAC IDR pictures match FFmpeg')
+
+
+def check_cabac_rejections(folder):
+    # Fixed x264 16x16 orange IDR at QP 12 with byte-aligned arithmetic data.
+    sets = bytes.fromhex('00000001674d400addec044000000300400000030183c489e0'
+                         '0000000168ee03b2c8')
+    header = bytes.fromhex('000000016588843a')
+    body = bytes.fromhex('fee3abf814cdea29d0fe58137e60c1')
+    compare_motion(folder / 'cabac-control.mp4', sets + header + body, 384)
+    dest = folder / 'bad-cabac.yuv'
+    for name, packet in [
+        ('offset-510', header + b'\xff\x00' + body[2:]),
+        ('offset-511', header + b'\xff\x80' + body[2:]),
+        ('truncated', header + body[:-2]),
+        ('trailing', header + body + b'\x01\x01'),
+        ('alignment', bytes.fromhex('000000016588820ebe') + body),
+    ]:
+        path = folder / f'bad-cabac-{name}.mp4'
+        subprocess.run(['ffmpeg', '-v', 'fatal', '-f', 'h264', '-i', '-', '-c', 'copy', path],
+                       input=sets+header+body+packet, check=True, timeout=5)
+        if packet[4:] not in path.read_bytes():
+            raise AssertionError(('missing malformed CABAC packet', name))
+        result = subprocess.run(command(path, dest), capture_output=True, timeout=5)
+        if result.returncode != 1 or dest.exists() or result.stdout:
+            raise AssertionError(('invalid CABAC accepted', name))
+    print('Rejected invalid CABAC alignment, offsets, truncation, and trailing data')

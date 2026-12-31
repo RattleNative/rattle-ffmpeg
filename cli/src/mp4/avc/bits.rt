@@ -70,6 +70,16 @@ impl Bits {
         Some(())
     }
 
+    // Ignore unused bits in the final arithmetic byte for x264 compatibility.
+    // Only complete cabac_zero_word pairs may follow it.
+    pub fn cabac_finish(&mut self) -> Option<()> {
+        self.take((8-self.at%8)%8)?;
+        while self.at < self.data.len()*8 {
+            if self.take(16)? != 0 { return None; }
+        }
+        Some(())
+    }
+
     pub fn finish(&mut self) -> Option<()> {
         if self.take(1)? != 1 { return None; }
         self.align()?;

@@ -157,5 +157,5 @@ pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
         chroma(&mut dec, bits, v, width/2, x/2, y/2, mode, cq, cbp == 2, &dv, &mut va)?;
         if dec.terminate(bits)? != (i+1 == count) { return None; }
     }
-    Some(())
+    bits.cabac_finish()
 }
