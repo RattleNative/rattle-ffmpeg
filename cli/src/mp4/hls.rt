@@ -233,20 +233,17 @@ pub fn package(file: &mut File, dir: &str, time: i64) -> Option<()> {
     }
     let (_, area) = remux::headers(file, movie.size)?;
     let header = init(file, &movie, area)?;
-    let mut video: Vec<Packet> = Vec::new();
-    let mut audio: Vec<Packet> = Vec::new();
-    for p in packets::index(file, &movie)? {
+    let (index, split) = packets::tracks(file, &movie)?;
+    let (video, audio) = if id == 0 { (&index[..split], &index[split..]) }
+                         else { (&index[split..], &index[..split]) };
+    // expand_tracks emits consecutive decode times directly from stts.
+    for p in index.iter() {
         if p.duration == 0 { return None; }
-        let track = if p.stream == id { &mut video } else { &mut audio };
-        if let Some(prev) = track.last() {
-            if prev.dts.checked_add(prev.duration as i64)? != p.dts { return None; }
-        }
-        track.push(p);
     }
-    let segments = plan(&video, &audio, vs, rate, time)?;
+    let segments = plan(video, audio, vs, rate, time)?;
     if fs::create_dir(dir).is_err() {
         eprintln!("HLS requires a new directory: {}", dir);
         return None;
     }
-    publish(file, dir, &header, &segments, &video, &audio, vs, rate)
+    publish(file, dir, &header, &segments, video, audio, vs, rate)
 }
