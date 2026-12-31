@@ -117,6 +117,11 @@ def check(folder, rounds):
     subprocess.run(ff + ['-f', 'lavfi', '-i', 'sine=d=1:r=48000', '-ac', '2',
                          '-c:a', 'aac', stereo], check=True)
     extract(stereo)
+    slices = folder / 'slices.mp4'
+    subprocess.run(ff + ['-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=24:d=1',
+                         '-c:v', 'libx264', '-x264-params', 'slices=4:aud=1',
+                         '-threads', '2', '-g', '8', slices], check=True)
+    extract(slices, video=True)
     delayed = folder / 'delayed.mp4'
     subprocess.run(ff + ['-i', av, '-itsoffset', '0.25', '-i', av, '-map', '0:v',
                          '-map', '1:a', '-movie_timescale', '1000', '-c', 'copy', delayed],
@@ -124,6 +129,19 @@ def check(folder, rounds):
     # mvhd duration and ffprobe's aggregate duration may differ for delayed tracks.
     compare_packets(delayed)
     data = av.read_bytes()
+    bad_video = folder / 'invalid-avc.mp4'
+    config = data.index(b'avcC', data.index(b'moov')) + 4
+    packets = json.loads(subprocess.check_output(packet_commands(av)[0]))['packets']
+    first = next(int(p['pos']) for p in packets if p['stream_index'] == 0)
+    for offset, replacement in [
+            (config, b'\x02'), (config + 4, b'\xfe'), (config + 5, b'\xe0'),
+            (config + 6, b'\xff\xff'), (first, bytes(4)), (first, b'\xff' * 4),
+            (first + 4, b'\x80')]:
+        changed = bytearray(data)
+        changed[offset:offset + len(replacement)] = replacement
+        bad_video.write_bytes(changed)
+        extract(bad_video, valid=False, video=True)
+    print('rejected 7 invalid AVC configurations and first samples')
     multi = folder / 'multi.mp4'
     subprocess.run(ff + ['-i', av, '-map', '0:a', '-map', '0:a', '-c', 'copy', multi],
                    check=True)
