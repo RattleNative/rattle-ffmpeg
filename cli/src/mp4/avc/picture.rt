@@ -8,6 +8,7 @@ pub struct Picture {
     height: usize, // Rows per coded frame or field.
     fields: bool,
     mbaff: bool,
+    mb_motion: Vec<u8>,
     bottom: bool,
     left: usize,
     top: usize,
@@ -86,7 +87,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let height = if mbaff { height*2 } else { height };
     let top = if mbaff { top*2 } else { top };
     let buffer = super::dpb::new(width * height * 3 / 2, if fields { refs*2 } else { refs });
-    Some(Picture { width, height, fields, mbaff, bottom: false, left, top, visible_width, visible_height,
+    Some(Picture { width, height, fields, mbaff, mb_motion: Vec::new(), bottom: false, left, top, visible_width, visible_height,
                    frame_bits, poc_bits, poc_delta, profile, sps: id, max_refs: refs,
                    direct8, pending: 0, older_motion: Vec::new(), current_poc: 0,
                    displayed: 0, distances: [0usize;16], colocated: Vec::new(),
@@ -383,11 +384,48 @@ impl Picture {
         Some(())
     }
 
+    // Leading non-reference P pictures can precede the IDR across a POC wrap.
+    // Spatial B pictures use one future anchor and default list ordering.
+    #[unconfined]
+    fn display_mbaff<W: Write + Drop>(&mut self, nal: &[u8], output: &mut W) -> Option<()> {
+        if self.pending != 1 || nal[0] != 1 || !self.params.allow_inter || !self.direct8 { return None; }
+        let mut bits = payload(nal)?;
+        if bits.ue()? != 0 { return None; }
+        let kind = bits.ue()?;
+        let is_b = matches!(kind,1 | 6);
+        if !is_b && !matches!(kind,0 | 5) { return None; }
+        if bits.ue()? != self.params.pps || Some(bits.take(self.frame_bits)?) != self.next_frame ||
+           bits.take(1)? != 0 { return None; }
+        let poc = bits.take(self.poc_bits)?;
+        if self.params.bottom_delta && bits.se()? != 1 { return None; }
+        let modulus = 1usize << self.poc_bits;
+        let behind = (self.current_poc+modulus-poc)%modulus;
+        if behind == 0 || behind > modulus/2 || behind >= self.displayed { return None; }
+        if is_b {
+            if self.params.bipred != 0 || self.buffer.count() < 2 || bits.take(1)? == 0 { return None; }
+        } else if self.params.weighted || self.buffer.count() != 1 { return None; }
+        let change = bits.take(1)? != 0;
+        let forward = if change { bits.ue()?+1 } else { self.params.default_refs };
+        let backward = if !is_b { 0usize } else if change { bits.ue()?+1 } else { self.params.backward_refs };
+        if forward > self.buffer.count() || backward > self.buffer.count() ||
+           bits.take(if is_b { 2 } else { 1 })? != 0 { return None; }
+        let qp = self.params.qp+bits.se()?;
+        if qp < 0 || qp > 51 { return None; }
+        let (idc,a,b) = filter_settings(&mut bits,self.params.filter_control)?;
+        if idc != 1 { return None; }
+        let mut pixels = super::intra::zeros(self.buffer.latest().len());
+        super::mbaff::decode(&mut bits,&mut pixels,self.width,qp,self.params.chroma_offset,false,a,b,
+                             Some(&self.buffer),[forward,backward],&mut self.mb_motion,false)?;
+        self.displayed = behind;
+        self.write_pixels(output,&pixels)
+    }
+
     // Non-reference B pictures may precede one or two pending anchors.
     // The picture order count is relative to the most recent reference, so
     // wraparound does not require an unbounded presentation queue.
     #[unconfined]
     pub fn display_b<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
+        if self.mbaff && nals.len() == 1 { return self.display_mbaff(nals[0],output); }
         if !self.reorder() || self.buffer.count() < 2 || self.params.bipred != 0 ||
            !self.params.allow_inter { return None; }
         let mut slices = Vec::new();
@@ -459,7 +497,7 @@ impl Picture {
             }
             bits.bottom_field = Some(self.bottom);
         }
-        if self.mbaff && (self.params.cabac || bits.take(1)? != 0 || !matches!(slice,2 | 7)) {
+        if self.mbaff && (bits.take(1)? != 0 || (matches!(slice,0 | 5) && self.params.weighted)) {
             return None;
         }
         let inter = matches!(slice, 0 | 5);
@@ -483,6 +521,9 @@ impl Picture {
                 if self.fields {
                     if bits.take(1)? != 0 { return None; }
                     self.buffer.field_list(&mut order[..active],self.bottom)?;
+                } else if self.mbaff {
+                    if active > self.buffer.count() || bits.take(1)? != 0 { return None; }
+                    for i in 0..active { order[i] = i; }
                 } else {
                     self.buffer.list(bits, &mut order[..active], 1usize << self.frame_bits)?;
                 }
@@ -520,6 +561,18 @@ impl Picture {
         let order = h.order;
         let mut quantizers = Vec::new();
         let size = self.width * self.height;
+        if self.mbaff {
+            self.mb_motion.clear();
+            if idr { self.displayed = (1usize << (self.poc_bits-1))+1; }
+            if inter {
+                if idc != 1 { return None; }
+                let mut next = super::intra::zeros(size*3/2);
+                super::mbaff::decode(&mut bits,&mut next,self.width,qp,self.params.chroma_offset,false,a,b,
+                                     Some(&self.buffer),[active,0],&mut self.mb_motion,true)?;
+                self.buffer.advance(Some(next),0);
+                return Some(());
+            }
+        }
         if inter {
             // All-skip pictures have zero edge strengths but can still apply weights.
             if self.params.cabac {
@@ -568,7 +621,8 @@ impl Picture {
             &mut next[..]
         };
         if self.mbaff {
-            super::mbaff::decode(&mut bits,pixels,self.width,qp,self.params.chroma_offset,idc != 1,a,b)?;
+            super::mbaff::decode(&mut bits,pixels,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
+                                 None,[0,0],&mut self.mb_motion,false)?;
             if !idr { self.buffer.advance(Some(next),0); }
             return Some(());
         }

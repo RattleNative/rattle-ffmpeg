@@ -1,6 +1,7 @@
-// MBAFF intra slices visit vertically adjacent macroblocks as a pair.
+// MBAFF slices visit vertically adjacent macroblocks as a pair.
 // Pixel rows use display order, while CAVLC counts and modes use coding order.
-use super::{deblock, intra, picture};
+use super::{bidirectional, deblock, intra, motion, picture};
+use super::dpb::Buffer;
 use super::bits::Bits;
 
 #[derive(Drop)]
@@ -93,8 +94,76 @@ fn grid_index(fields: &[u8], cols: usize, side: usize, x: usize, y: usize) -> us
     (pair*2*side/4+local/4)*(side/4)+x%side/4
 }
 
+// Neighbor vectors use the current pair's vertical units and list numbering.
+fn neighbor(fields: &[u8], grid: &[(i64,i64,u8)], cols: usize, x: usize, y: usize,
+            field: bool) -> (i64,i64,u8) {
+    let at = grid_index(fields,cols,16,x,y);
+    let (dx,dy,tag) = grid[at];
+    if tag < 2 || tag == 255 || (fields[at/32] != 0) == field { return (dx,dy,tag); }
+    if field { (dx,dy/2,2+2*(tag-2)) } else { (dx,dy*2,2+(tag-2)/2) }
+}
+
+impl Block {
+    fn load_vectors(&self, fields: &[u8], grid: &[(i64,i64,u8)], tile: &mut [(i64,i64,u8)]) {
+        let (x,y,step) = self.origin(16);
+        let (u,v,pitch) = self.local(4);
+        tile.fill((0,0,0));
+        if u > 0 {
+            for j in 0..4 {
+                tile[(v+j)*pitch+u-1] = neighbor(fields,grid,self.cols,x-1,y+j*4*step,self.field);
+            }
+        }
+        if v > 0 {
+            let corner = if u > 0 { 1usize } else { 0usize };
+            for j in u-corner..(u+5).min(pitch) {
+                tile[(v-1)*pitch+j] = neighbor(fields,grid,self.cols,x+4*j-4*u,y-step,self.field);
+            }
+        }
+    }
+
+    fn predict(&self, buffer: &Buffer, grids: &[Vec<(i64,i64,u8)>;2], lists: usize,
+               luma: &mut [u8], cb: &mut [u8], cr: &mut [u8]) -> Option<()> {
+        let (u,v,pitch) = self.local(4);
+        let (x,y,step) = self.origin(16);
+        let width = self.cols*16;
+        for j in 0..4 {
+            for i in 0..4 {
+                let mut average = false;
+                for list in 0..lists {
+                    let (mx,my,tag) = grids[list][(v+j)*pitch+u+i];
+                    if tag == 255 { continue; }
+                    if tag < 2 { return None; }
+                    let n = (tag-2) as usize;
+                    let index = n/step;
+                    if index >= buffer.count() { return None; }
+                    let slot = if lists == 2 && list == 0 { (index+1)%buffer.count() } else { index };
+                    let src = buffer.get(slot)?;
+                    let size = src.len()/3*2;
+                    let parity = if self.field { (self.member+n)%2 } else { 0usize };
+                    let shift = if self.field { 2*(self.member as i64-parity as i64) } else { 0i64 };
+                    let col = x/4+i;
+                    let row = y/step/4+j;
+                    let dst = (v+j)*pitch*4+u+i;
+                    motion::predict_into(&src[parity*width..size],width,width*step,luma,pitch*4,
+                                         dst*4,col,row,1,1,4,mx,my,average);
+                    let dst_c = ((v+j)*pitch*2+u+i)*2;
+                    let c = parity*width/2;
+                    motion::predict_into(&src[size+c..size+size/4],width/2,width/2*step,cb,pitch*2,
+                                         dst_c,col,row,1,1,2,mx,my+shift,average);
+                    motion::predict_into(&src[size+size/4+c..],width/2,width/2*step,cr,pitch*2,
+                                         dst_c,col,row,1,1,2,mx,my+shift,average);
+                    average = true;
+                }
+                if !average { return None; }
+            }
+        }
+        Some(())
+    }
+}
+
 pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
-              offset: i64, filter: bool, a: i64, b: i64) -> Option<()> {
+              offset: i64, filter: bool, a: i64, b: i64, buffer: Option<&Buffer>,
+              active: [usize;2], colocated: &mut Vec<u8>, retain: bool) -> Option<()> {
     let size = pixels.len()/3*2;
     let (y,chroma) = pixels.split_at_mut(size);
     let (u,v) = chroma.split_at_mut(size/4);
@@ -105,8 +174,28 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
     let mut cb = intra::zeros(24*16);
     let mut cr = intra::zeros(24*16);
     let mut quantizers = Vec::new();
+    let inter = buffer.is_some();
+    let lists = if active[1] > 0 { 2usize } else { 1usize };
+    let mut vectors = [Vec::new(),Vec::new()];
+    let mut tiles = [Vec::new(),Vec::new()];
+    let mut still = Vec::new();
+    let mut diffs = [Vec::new(),Vec::new()];
+    if inter {
+        for list in 0..lists {
+            vectors[list].resize(size/16,(0i64,0i64,0u8));
+        }
+        for list in 0..2 { tiles[list].resize(96,(0i64,0i64,0u8)); }
+        if lists == 2 { still.resize(96,(0i16,0i16,0u8)); }
+        if retain { colocated.resize(size/16,0u8); }
+    }
+    let cols = width/16;
+    let mut run = if inter { bits.ue()? } else { 0usize };
     for pair in 0..fields.len() {
-        fields[pair] = bits.take(1)? as u8;
+        // A skipped first member takes the second member's flag. Two skips
+        // inherit the left pair's mode, then the pair above, then frame mode.
+        fields[pair] = if run < 2 { bits.take(1)? as u8 }
+                       else if pair%cols > 0 { fields[pair-1] }
+                       else if pair >= cols { fields[pair-cols] } else { 0 };
         let field = fields[pair] != 0;
         for member in 0..2 {
             let block = Block { pair, member, cols: width/16, field };
@@ -119,9 +208,76 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
             block.load_grid(&fields,&history.u,&mut ctx.u,8,0);
             block.load_grid(&fields,&history.v,&mut ctx.v,8,0);
             let (x,top,stride) = block.local(16);
-            let kind = bits.ue()?;
-            quantizers.push(picture::intra_block(bits,kind,&mut luma,&mut cb,&mut cr,stride,
-                                                  x/16,top/16,&mut qp,offset,&mut ctx)?);
+            let index = pair*2+member;
+            if run > size/256-index { return None; }
+            let skip = run > 0;
+            let kind = if skip { run -= 1; 0usize } else { bits.ue()? };
+            let base = if !inter { 0usize } else if lists == 1 { 5usize } else { 23usize };
+            let (tx,ty,pitch) = block.local(4);
+            if kind >= base {
+                quantizers.push(picture::intra_block(bits,kind-base,&mut luma,&mut cb,&mut cr,stride,
+                                                      x/16,top/16,&mut qp,offset,&mut ctx)?);
+                if inter {
+                    for list in 0..lists { motion::fill(&mut tiles[list],pitch,tx,ty,4,4,(0,0,1)); }
+                }
+            } else if let Some(source) = buffer {
+                let mut corners = [(0i64,0i64,0u8);8];
+                for list in 0..lists {
+                    // The upper-left fallback can belong to a different field
+                    // than the left neighbor of the preceding 4x4 row.
+                    let (px,py,step) = block.origin(16);
+                    if px > 0 {
+                        for j in 1..4 {
+                            corners[list*4+j] = neighbor(&fields,&vectors[list],cols,px-1,py+(4*j-1)*step,field);
+                        }
+                    }
+                    block.load_vectors(&fields,&vectors[list],&mut tiles[list]);
+                }
+                if lists == 1 && skip {
+                    let (mx,my) = motion::predictor(&tiles[0],pitch,tx,ty,4,4,true,2,0);
+                    motion::fill(&mut tiles[0],pitch,tx,ty,4,4,(mx,my,2));
+                } else {
+                    let factor = if field { 2usize } else { 1usize };
+                    let counts = [active[0]*factor,active[1]*factor];
+                    let p = if lists == 1 { Some(kind) } else { None };
+                    let mode = if lists == 1 { [1usize,4,5,22,22][kind] } else { kind };
+                    if lists == 2 && !colocated.is_empty() {
+                        // Table 8-8 maps each direct quadrant to the colocated
+                        // partition in the nearest future reference frame.
+                        let other = colocated[pair*32] & 1 != 0;
+                        for j in 0..4 {
+                            let row = if field == other { member*4+j }
+                                      else if field { j*2 }
+                                      else { member*2+j/2 };
+                            for i in 0..4 {
+                                still[(ty+j)*pitch+tx+i].2 = colocated[pair*32+row*4+i] & 128;
+                            }
+                        }
+                    }
+                    let mut decoder = None;
+                    bidirectional::vectors(bits,mode,p,tx,ty,pitch,&mut tiles,&counts,&still,true,true,
+                                           &[0i64;16],source.count(),0,&corners,&mut decoder,&mut diffs)?;
+                }
+                block.predict(source,&tiles,lists,&mut luma,&mut cb,&mut cr)?;
+                if !skip { ctx.inter(bits,&mut luma,&mut cb,&mut cr,stride,x,top,&mut qp,offset)?; }
+                quantizers.push(qp as u8);
+            }
+            if inter {
+                for list in 0..lists {
+                    for j in 0..4 {
+                        for i in 0..4 {
+                            let at = index*16+j*4+i;
+                            let mv = tiles[list][(ty+j)*pitch+tx+i];
+                            vectors[list][at] = mv;
+                            if retain {
+                                let zero = mv.2 == 2 && mv.0 >= -1 && mv.0 <= 1 && mv.1 >= -1 && mv.1 <= 1;
+                                colocated[at] = fields[pair] | if zero { 128u8 } else { 0u8 };
+                            }
+                        }
+                    }
+                }
+                if !skip && index+1 < size/256 { run = bits.ue()?; }
+            }
             block.store(y,&luma,16);
             block.store(u,&cb,8);
             block.store(v,&cr,8);
