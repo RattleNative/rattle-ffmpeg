@@ -27,3 +27,52 @@ pub fn predict(bits: &mut Bits, source: &Buffer, pixels: &mut [u8], width: usize
     }
     Some(())
 }
+
+// Store the physical reference slot after inserting the complete anchor pair.
+// A zero tag identifies an intra block.
+pub fn capture(dst: &mut Vec<(i16,i16,u8)>, vectors: &[(i64,i64,u8)], top: bool) {
+    dst.clear();
+    for i in 0..vectors.len() {
+        let (x,y,tag) = vectors[i];
+        let slot = if tag < 2 { 0u8 } else if top { tag } else { tag-1 };
+        dst.push((x as i16,y as i16,slot));
+    }
+}
+
+// Convert the colocated grid to the current picture's coordinates and list 0.
+pub fn colocated(src: &[(i16,i16,u8)], paired: bool, field: Option<bool>, count: usize,
+                 pitch: usize, blocks: usize) -> Vec<(i16,i16,u8)> {
+    let mut grid = Vec::new();
+    if src.is_empty() { return grid; }
+    for i in 0..blocks {
+        let row = i/pitch;
+        let y = if paired == field.is_some() { row } else if paired { row/2 } else { row*2 };
+        let (dx,dy,tag) = src[y*pitch+i%pitch];
+        let s = tag as usize;
+        let index = if s == 0 { 0usize }
+                    else if let Some(bottom) = field {
+                        if !paired { 2*s-1 }
+                        else if s >= count { 127 }
+                        else { 1+((if bottom { s } else { s^1 })+count-2)%count }
+                    } else if paired { s/2 } else { s };
+        let vertical = if paired == field.is_some() { dy } else if paired { dy*2 } else { dy/2 };
+        grid.push((dx,vertical,index as u8));
+    }
+    grid
+}
+
+pub fn scales(ages: &[usize;16], behind: usize, count: usize, field: Option<bool>) -> [i64;17] {
+    let mut result = [0i64;17];
+    let future = ages[if field == Some(true) { 0 } else { 1 }] as i64;
+    for n in 0..count {
+        let slot = super::bidirectional::slot(0,n,count,1,field);
+        let age = ages[if field.is_some() { slot } else { slot*2+1 }] as i64;
+        let td = (age-future).clamp(-128,127);
+        let tb = (age-behind as i64).clamp(-128,127);
+        result[n+1] = if td == 0 { 256 } else {
+            let tx = (16384+td.max(-td)/2)/td;
+            ((tb*tx+32)>>6).clamp(-1024,1023)
+        };
+    }
+    result
+}

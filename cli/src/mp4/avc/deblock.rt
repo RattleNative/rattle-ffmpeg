@@ -130,7 +130,7 @@ pub fn slice(pixels: &mut [u8], stride: usize, side: usize, quantizers: &[u8],
 
 // Store four strengths per edge, vertical edges followed by horizontal edges.
 pub fn strengths(grid: &[(i64,i64,u8)], counts: &[u8], pitch: usize) -> Vec<u8> {
-    paired_strengths(grid, &[], counts, pitch)
+    edge_strengths(grid, &[], counts, pitch, false)
 }
 
 fn same(a: (i64,i64,u8), b: (i64,i64,u8), field: bool) -> bool {
@@ -139,8 +139,8 @@ fn same(a: (i64,i64,u8), b: (i64,i64,u8), field: bool) -> bool {
 
 // B partitions may use the same reference pair in opposite list order.
 pub fn paired_strengths(grid: &[(i64,i64,u8)], second: &[(i64,i64,u8)], counts: &[u8],
-                        pitch: usize) -> Vec<u8> {
-    edge_strengths(grid,second,counts,pitch,false)
+                        pitch: usize, field: bool) -> Vec<u8> {
+    edge_strengths(grid,second,counts,pitch,field)
 }
 
 pub fn field_strengths(grid: &[(i64,i64,u8)], counts: &[u8], pitch: usize) -> Vec<u8> {

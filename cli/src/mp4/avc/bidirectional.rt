@@ -44,7 +44,7 @@ pub fn mbaff_vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usi
 // H.264 Tables 7-14 and 7-18. Decode all reference indices before any MVD.
 fn vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y: usize, pitch: usize,
            grids: &mut [Vec<(i64,i64,u8)>;2], active: &[usize;2],
-           colocated: &[(i16,i16,u8)], direct8: bool, use_spatial: bool, scales: &[i64;16], refs: usize, first: usize,
+           colocated: &[(i16,i16,u8)], direct8: bool, use_spatial: bool, scales: &[i64], refs: usize, first: usize,
            corners: &[(i64,i64,u8)], decoder: &mut Option<Decoder>, diffs: &mut [Vec<(i64,i64,u8)>;2]) -> Option<()> {
     let groups = if kind == 22 { 4usize } else if kind < 4 { 1usize } else { 2usize };
     let w = if kind == 22 || (kind >= 4 && kind%2 == 1) { 2usize } else { 4usize };
@@ -155,7 +155,11 @@ fn vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y: usi
 
 // Default list 0 starts with past anchors, list 1 with future anchors.
 // Both groups run from nearest to farthest in display order.
-fn slot(list: usize, index: usize, count: usize, future: usize) -> usize {
+pub fn slot(list: usize, index: usize, count: usize, future: usize, field: Option<bool>) -> usize {
+    if let Some(bottom) = field {
+        let k = if list == 0 { (index+2)%count } else { index };
+        return if bottom { k } else { k^1 };
+    }
     if list == 1 {
         if index < future { future-1-index } else { index }
     } else if index < count-future { future+index } else { count-1-index }
@@ -176,7 +180,9 @@ pub struct Slice {
 
 pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usize,
               colocated: &[(i16,i16,u8)], future: usize, direct8: bool,
-              scales: &[i64;16], offset: i64, cabac: bool) -> Option<()> {
+              scales: &[i64], offset: i64, cabac: bool) -> Option<()> {
+    let field = slices[0].bits.bottom_field;
+    let refs = if field.is_some() { buffer.count()+1 } else { buffer.count()+1-future };
     let size = dst.len()/3*2;
     let count = size/256;
     let pitch = width/4;
@@ -225,7 +231,7 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                 for list in 0..2 { motion::fill(&mut grids[list],pitch,col,row,4,4,(0,0,1)); }
             } else {
                 vectors(bits,kind,None,col,row,pitch,&mut grids,active,colocated,direct8,use_spatial,
-                        scales,buffer.count()+1-future,first,&[],&mut decoder,&mut diffs)?;
+                        scales,refs,first,&[],&mut decoder,&mut diffs)?;
                 for by in row..row+4 {
                     for bx in col..col+4 {
                         let mut average = false;
@@ -234,9 +240,12 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                             if tag == 255 { continue; }
                             if tag < 2 || (tag-2) as usize >= buffer.count() { return None; }
                             let n = (tag-2) as usize;
-                            let slot = slot(list,n,buffer.count(),future);
+                            let slot = slot(list,n,buffer.count(),future,field);
                             let src = buffer.get(slot)?;
                             motion::predict(&src[..size],y,width,bx,by,1,1,4,mx,my,average);
+                            let my = if n%2 == 0 { my } else if let Some(bottom) = field {
+                                if bottom { my+2 } else { my-2 }
+                            } else { my };
                             motion::predict(&src[size..size+size/4],u,width/2,bx,by,1,1,2,mx,my,average);
                             motion::predict(&src[size+size/4..],v,width/2,bx,by,1,1,2,mx,my,average);
                             average = true;
@@ -261,12 +270,12 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
         for list in 0..2 {
             for item in grids[list].iter_mut() {
                 if item.2 >= 2 && item.2 != 255 {
-                    item.2 = 2+slot(list,(item.2-2) as usize,buffer.count(),future) as u8;
+                    item.2 = 2+slot(list,(item.2-2) as usize,buffer.count(),future,field) as u8;
                 }
             }
         }
         let counts = if cabac { history.luma_counts() } else { context.luma_counts() };
-        let strengths = deblock::paired_strengths(&grids[0],&grids[1],counts,pitch);
+        let strengths = deblock::paired_strengths(&grids[0],&grids[1],counts,pitch,field.is_some());
         for index in 0..slices.len() {
             let slice = &slices[index];
             if slice.idc == 1 { continue; }

@@ -11,6 +11,7 @@ pub struct Picture {
     mb_motion: Vec<u8>,
     bottom: bool,
     pending_field: Vec<u8>,
+    pending_b: bool,
     left: usize,
     top: usize,
     visible_width: usize,
@@ -88,7 +89,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let height = if mbaff { height*2 } else { height };
     let top = if mbaff { top*2 } else { top };
     let buffer = super::dpb::new(width * height * 3 / 2, if fields { refs*2 } else { refs });
-    Some(Picture { width, height, fields, mbaff, mb_motion: Vec::new(), bottom: false, pending_field: Vec::new(), left, top, visible_width, visible_height,
+    Some(Picture { width, height, fields, mbaff, mb_motion: Vec::new(), bottom: false, pending_field: Vec::new(), pending_b: false, left, top, visible_width, visible_height,
                    frame_bits, poc_bits, poc_delta, profile, sps: id, max_refs: refs,
                    direct8, pending: 0, older_motion: Vec::new(), current_poc: 0,
                    displayed: 0, distances: [0usize;16], colocated: Vec::new(),
@@ -304,6 +305,8 @@ impl Picture {
         if self.fields {
             // A non-reference picture can precede the first pair in display
             // order. Wait for a valid next anchor before releasing the pair.
+            let target = if self.bottom { &mut self.older_motion } else { &mut self.colocated };
+            super::paff::capture(target,&vectors,field && !self.bottom);
             if !self.bottom && self.buffer.count() >= 2 { self.write_pair(output)?; }
             // Track distance from the newest reference in field slots.
             // A frame contributes two fields with the same picture order.
@@ -416,32 +419,51 @@ impl Picture {
         let mut bits = payload(nal)?;
         if bits.ue()? != 0 { return None; }
         let kind = bits.ue()?;
-        if !matches!(kind,0 | 5) || self.params.weighted || self.buffer.count() != 2 { return None; }
+        let is_b = matches!(kind,1 | 6);
+        if is_b {
+            if self.params.bipred != 0 || self.buffer.count() < 4 { return None; }
+        } else if !matches!(kind,0 | 5) || self.params.weighted || self.buffer.count() != 2 { return None; }
         if bits.ue()? != self.params.pps || Some(bits.take(self.frame_bits)?) != self.next_frame { return None; }
         let field = bits.take(1)? != 0;
         let bottom = field && bits.take(1)? != 0;
-        if bottom != !self.pending_field.is_empty() { return None; }
+        if bottom != !self.pending_field.is_empty() || (bottom && self.pending_b != is_b) { return None; }
         if field { bits.bottom_field = Some(bottom); }
         let poc = bits.take(self.poc_bits)?;
         if !field && self.params.bottom_delta && bits.se()? != 0 { return None; }
         let modulus = 1usize << self.poc_bits;
         let behind = (self.current_poc+modulus-poc)%modulus;
         if behind <= self.distances[1] || behind > modulus/2 || behind >= self.displayed { return None; }
-        let active = if bits.take(1)? != 0 { bits.ue()?+1 } else { self.params.default_refs };
+        if is_b && (behind >= self.distances[2] || bits.take(1)? != 0) { return None; }
+        let change = bits.take(1)? != 0;
+        let active = if change { bits.ue()?+1 } else { self.params.default_refs };
+        let backward = if !is_b { 0usize } else if change { bits.ue()?+1 } else { self.params.backward_refs };
         let frames = if field { None } else { Some(self.buffer.woven(self.width)?) };
         let source = if let Some(view) = &frames { view } else { &self.buffer };
-        if active > source.count() || bits.take(1)? != 0 { return None; }
+        if active > source.count() || backward > source.count() || bits.take(if is_b { 2 } else { 1 })? != 0 { return None; }
         let qp = self.params.qp+bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let (idc,a,b) = filter_settings(&mut bits,self.params.filter_control)?;
         let mut pixels = super::intra::zeros(source.latest().len());
-        super::paff::predict(&mut bits,source,&mut pixels,self.width,active,qp,self.params.chroma_offset,idc,a,b)?;
+        if is_b {
+            let paired = self.distances[1] != 0;
+            let src = if paired && bottom { &self.older_motion } else { &self.colocated };
+            let mapped = super::paff::colocated(src,paired,bits.bottom_field,self.buffer.count(),
+                                                 self.width/4,pixels.len()/24);
+            let scales = super::paff::scales(&self.distances,behind,source.count(),bits.bottom_field);
+            let mut slices = Vec::new();
+            slices.push(super::bidirectional::Slice { first: 0, bits, spatial: false,
+                        active: [active,backward], init: 0, qp, idc, a, b });
+            super::bidirectional::decode(&mut slices,source,&mut pixels,self.width,&mapped,1,
+                                         self.direct8,&scales,self.params.chroma_offset,false)?;
+        } else {
+            super::paff::predict(&mut bits,source,&mut pixels,self.width,active,qp,self.params.chroma_offset,idc,a,b)?;
+        }
         self.displayed = behind;
         if !field { return self.write_pixels(output,&pixels); }
         if bottom {
             self.write_fields(output,&self.pending_field,&pixels)?;
             self.pending_field.clear();
-        } else { self.pending_field = pixels; }
+        } else { self.pending_field = pixels; self.pending_b = is_b; }
         Some(())
     }
 
