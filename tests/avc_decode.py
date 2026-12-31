@@ -87,6 +87,7 @@ def check_decode(folder):
     check_quantizers(folder)
     check_mixed_pcm(folder)
     check_rejections(folder)
+    check_skip(folder)
 
 
 def encode(path, color, qp, size='64x48'):
@@ -330,3 +331,15 @@ def check_filter_qps(folder):
     if len(actual) != 52*1536 or actual != expected:
         raise AssertionError('Deblocking mismatch across slice quantizers')
     print('Filtered slices match FFmpeg at all 52 luma quantizers')
+
+
+def check_skip(folder):
+    path = folder / 'skip.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                    'color=orange:s=50x54:r=24:d=2', '-c:v', 'libx264',
+                    '-profile:v', 'baseline', '-qp', '24', '-x264-params',
+                    'threads=1:ref=1:keyint=20:scenecut=0', path], check=True, timeout=10)
+    actual = subprocess.check_output(command(path), timeout=10)
+    if len(actual) != 48*50*54*3//2 or actual != reference(path):
+        raise AssertionError('P-skip mismatch')
+    print('Cropped P-skip pictures match FFmpeg across frame number wrap and IDR resets')

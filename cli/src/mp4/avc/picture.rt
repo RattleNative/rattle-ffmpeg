@@ -1,4 +1,4 @@
-// Progressive 8-bit Baseline pictures with one IDR slice per sample.
+// Progressive 8-bit Baseline pictures with one slice per sample.
 use std::io::Write;
 use super::bits::{Bits, payload};
 
@@ -16,6 +16,9 @@ pub struct Picture {
     qp: i64,
     chroma_offset: i64,
     filter_control: bool,
+    single_ref: bool,
+    default_refs: usize,
+    next_frame: Option<usize>,
     pixels: Vec<u8>,
 }
 
@@ -32,7 +35,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
         _ => return None,
     };
     if id > 31 || frame_bits > 16 || poc_bits > 16 { return None; }
-    s.ue()?; // Maximum reference frames.
+    let refs = s.ue()?;
     s.take(1)?;
     let width = (s.ue()? + 1) * 16;
     let height = (s.ue()? + 1) * 16;
@@ -51,22 +54,25 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let mut p = payload(&sets[1])?;
     let pps = p.ue()?;
     if pps > 255 || p.ue()? != id || p.take(2)? != 0 || p.ue()? != 0 { return None; }
+    let default_refs = p.ue()? + 1;
     p.ue()?;
-    p.ue()?;
-    p.take(3)?;
+    let weighted = p.take(1)?;
+    p.take(2)?;
     let qp = 26 + p.se()?;
     p.se()?;
     let chroma_offset = p.se()?;
     if chroma_offset < -12 || chroma_offset > 12 { return None; }
     if qp < 0 || qp > 51 { return None; }
     let filter_control = p.take(1)? != 0;
-    p.take(1)?;
+    let constrained = p.take(1)?;
     if p.take(1)? != 0 { return None; }
     p.finish()?;
     let mut pixels = Vec::new();
     pixels.resize(width * height * 3 / 2, 0u8);
+    let single_ref = refs == 1 && poc_bits == 0 && weighted == 0 && constrained == 0;
     Some(Picture { width, height, left, top, visible_width, visible_height,
-                   frame_bits, poc_bits, pps, qp, chroma_offset, filter_control, pixels })
+                   frame_bits, poc_bits, pps, qp, chroma_offset, filter_control,
+                   single_ref, default_refs, next_frame: None, pixels })
 }
 
 fn pcm_plane(bits: &mut Bits, plane: &mut [u8], stride: usize,
@@ -100,10 +106,23 @@ impl Picture {
     pub fn decode(&mut self, nal: &[u8]) -> Option<()> {
         if nal[0] & 0x60 == 0 { return None; }
         let mut bits = payload(nal)?;
-        if bits.ue()? != 0 || !matches!(bits.ue()?, 2 | 7) || bits.ue()? != self.pps { return None; }
-        if bits.take(self.frame_bits)? != 0 || bits.ue()? > 65535 { return None; }
-        bits.take(self.poc_bits)?;
-        bits.take(2)?; // IDR reference marking.
+        let inter = nal[0] & 31 == 1;
+        if bits.ue()? != 0 { return None; }
+        let slice = bits.ue()?;
+        if bits.ue()? != self.pps { return None; }
+        let frame = bits.take(self.frame_bits)?;
+        if inter {
+            if !self.single_ref || !matches!(slice, 0 | 5) || Some(frame) != self.next_frame { return None; }
+            let refs = if bits.take(1)? != 0 { bits.ue()? + 1 } else { self.default_refs };
+            // Require the preceding short-term picture and sliding-window marking.
+            if refs != 1 || bits.take(2)? != 0 { return None; }
+            self.next_frame = Some((frame+1) % (1usize << self.frame_bits));
+        } else {
+            if !matches!(slice, 2 | 7) || frame != 0 || bits.ue()? > 65535 { return None; }
+            bits.take(self.poc_bits)?;
+            bits.take(1)?;
+            self.next_frame = if bits.take(1)? == 0 { Some(1) } else { None };
+        }
         let mut qp = self.qp + bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let idc = if self.filter_control { bits.ue()? } else { 0 };
@@ -115,6 +134,11 @@ impl Picture {
         if a < -12 || a > 12 || b < -12 || b > 12 { return None; }
         let mut quantizers = Vec::new();
         let size = self.width * self.height;
+        if inter {
+            // An all-skip picture reuses every filtered sample. All edge strengths are zero.
+            if bits.ue()? != size/256 { return None; }
+            return bits.finish();
+        }
         let (luma, chroma) = self.pixels.split_at_mut(size);
         let (u, v) = chroma.split_at_mut(size/4);
         let mut context = super::intra::context(size);

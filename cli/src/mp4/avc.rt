@@ -127,7 +127,7 @@ pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Optio
         while cursor < sample.len() {
             let nal = next_nal(&sample, width, &mut cursor)?;
             match nal[0] & 31 {
-                5 if !decoded => {
+                1 | 5 if !decoded => {
                     picture.decode(nal)?;
                     decoded = true;
                 }
