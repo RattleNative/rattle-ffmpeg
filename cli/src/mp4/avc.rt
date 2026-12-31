@@ -125,7 +125,6 @@ pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Optio
     let mut output = io::BufWriter::new(sink);
     let index = packets::ordered(file, movie, stream, 64 * 1024 * 1024)?;
     let mut sample = Vec::new();
-    let mut pending = false;
     for p in index.iter() {
         if p.stream != stream { continue; }
         sample.resize(p.size as usize, 0u8);
@@ -147,15 +146,12 @@ pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Optio
         }
         if slices.is_empty() { return None; }
         if slices[0][0] & 0x60 == 0 {
-            if !pending || slices.len() != 1 { return None; }
+            if slices.len() != 1 { return None; }
             picture.display_b(slices[0], &mut output)?;
             continue;
         }
-        if pending { picture.write(&mut output)?; }
-        picture.assemble(&slices)?;
-        pending = picture.reorder() && slices[0][0] & 31 != 5;
-        if !pending { picture.write(&mut output)?; }
+        picture.present(&slices,&mut output)?;
     }
-    if pending { picture.write(&mut output)?; }
+    picture.drain(&mut output,0)?;
     output.flush().ok()
 }

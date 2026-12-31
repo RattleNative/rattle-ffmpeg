@@ -14,7 +14,8 @@ pub struct Picture {
     poc_bits: usize,
     poc_delta: bool,
     direct8: bool,
-    previous_poc: usize,
+    pending: usize,
+    older_motion: Vec<(i16,i16,u8)>,
     current_poc: usize,
     displayed: usize,
     distances: [usize;16],
@@ -73,7 +74,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let buffer = super::dpb::new(width * height * 3 / 2, refs);
     Some(Picture { width, height, left, top, visible_width, visible_height,
                    frame_bits, poc_bits, poc_delta, profile, sps: id, max_refs: refs,
-                   direct8, previous_poc: 0, current_poc: 0, displayed: 0, distances: [0usize;16], colocated: Vec::new(),
+                   direct8, pending: 0, older_motion: Vec::new(), current_poc: 0, displayed: 0, distances: [0usize;16], colocated: Vec::new(),
                    params, next_frame: None, buffer })
 }
 
@@ -183,13 +184,16 @@ impl Picture {
     }
 
     fn anchor(&mut self, h: &Header) {
-        self.previous_poc = self.current_poc;
+        let previous = self.current_poc;
         self.current_poc = h.identity.2;
-        self.displayed = self.previous_poc;
+        if self.max_refs >= 3 {
+            core::mem::swap(&mut self.colocated,&mut self.older_motion);
+        }
         self.colocated.clear();
         // Accumulate distances across POC wraps, keeping one entry per DPB slot.
         let modulus = 1usize << self.poc_bits;
-        let gap = (self.current_poc+modulus-self.previous_poc)%modulus;
+        let gap = (self.current_poc+modulus-previous)%modulus;
+        self.displayed = if h.idr { 0 } else { self.displayed+gap };
         for i in 1..16 {
             self.distances[16-i] = if h.idr { 0 } else { self.distances[15-i]+gap };
         }
@@ -279,8 +283,24 @@ impl Picture {
     }
 
     #[unconfined]
-    pub fn write<W: Write + Drop>(&self, output: &mut W) -> Option<()> {
-        self.write_pixels(output,self.buffer.latest())
+    pub fn drain<W: Write + Drop>(&mut self, output: &mut W, keep: usize) -> Option<()> {
+        while self.pending > keep {
+            self.pending -= 1;
+            self.write_pixels(output,self.buffer.get(self.pending)?)?;
+            self.displayed = self.distances[self.pending];
+        }
+        Some(())
+    }
+
+    #[unconfined]
+    pub fn present<W: Write + Drop>(&mut self, slices: &[&[u8]], output: &mut W) -> Option<()> {
+        let delay = self.reorder() && slices[0][0] & 31 != 5;
+        let keep = if delay && self.max_refs >= 3 { 1usize } else { 0usize };
+        self.drain(output,keep)?;
+        self.assemble(slices)?;
+        self.pending += 1;
+        if !delay { self.drain(output,0)?; }
+        Some(())
     }
 
     #[unconfined]
@@ -301,7 +321,7 @@ impl Picture {
         Some(())
     }
 
-    // Non-reference B pictures are displayed between the two latest anchors.
+    // Non-reference B pictures may precede one or two pending anchors.
     // The picture order count is relative to the most recent reference, so
     // wraparound does not require an unbounded presentation queue.
     #[unconfined]
@@ -313,10 +333,12 @@ impl Picture {
            Some(bits.take(self.frame_bits)?) != self.next_frame { return None; }
         let poc = bits.take(self.poc_bits)?;
         let modulus = 1usize << self.poc_bits;
-        let gap = (self.current_poc+modulus-self.previous_poc)%modulus;
-        let pos = (poc+modulus-self.previous_poc)%modulus;
-        let prior = (self.displayed+modulus-self.previous_poc)%modulus;
-        if gap > modulus/2 || pos <= prior || pos >= gap { return None; }
+        let behind = (self.current_poc+modulus-poc)%modulus;
+        if behind == 0 || behind > modulus/2 || behind >= self.displayed { return None; }
+        let future = if behind > self.distances[1] { 2usize } else { 1usize };
+        if future > self.pending || future >= self.buffer.count() ||
+           behind >= self.distances[future] { return None; }
+        self.drain(output,future)?;
         let spatial = bits.take(1)? != 0;
         let active = if bits.take(1)? != 0 { [bits.ue()?+1,bits.ue()?+1] }
                      else { [self.params.default_refs,self.params.backward_refs] };
@@ -329,22 +351,22 @@ impl Picture {
         let (idc, a, b) = filter_settings(&mut bits, self.params.filter_control)?;
         let mut scales = [0i64;16];
         if !spatial {
-            for slot in 1..self.buffer.count() {
+            for slot in future..self.buffer.count() {
                 let distance = self.distances[slot];
-                if distance < gap { return None; }
-                let td = distance.min(127) as i64;
-                let tb = (distance-gap+pos).min(127) as i64;
+                let td = (distance-self.distances[future-1]).min(127) as i64;
+                let tb = (distance-behind).min(127) as i64;
                 let tx = (16384+td/2)/td;
-                scales[slot] = ((tb*tx+32)>>6).clamp(-1024,1023);
+                scales[slot-future+1] = ((tb*tx+32)>>6).clamp(-1024,1023);
             }
         }
         let mut pixels = super::intra::zeros(self.buffer.latest().len());
         let decoder = if self.params.cabac { Some(super::cabac::start_inter(&mut bits,qp,init)?) }
                       else { None };
+        let motion = if future == 1 { &self.colocated } else { &self.older_motion };
         super::bidirectional::decode(&mut bits, &self.buffer, &mut pixels, self.width,
-                                     &active, &self.colocated, self.direct8, spatial, &scales, qp,
+                                     &active, motion, future, self.direct8, spatial, &scales, qp,
                                      self.params.chroma_offset, idc != 1, a, b, decoder)?;
-        self.displayed = poc;
+        self.displayed = behind;
         self.write_pixels(output,&pixels)
     }
 
