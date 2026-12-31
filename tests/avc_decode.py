@@ -1559,6 +1559,12 @@ def check_cabac_fields(folder):
     compare_ordered_planes(path, stream, expected)
     reject_packet(folder, anchors, 'invalid field initialization', field(2, 0, 2, init=3))
     reject_packet(folder, anchors+field(2, 0, 2), 'truncated bottom field', field(2, 1, 3)[:-1])
+    # Field parity stays distinct even when both members have the same POC.
+    high = bytes([100, 0, 30])+pack(ue(0)+ue(1)+ue(0)*2+'00'+ue(0)*3+ue(2)+'0'+ue(0)*2+'001001')
+    pair = nal(0x67, high)+nal(0x68, pps)+field(0, 0, 0, 40)+field(0, 1, 0, 60)
+    pair += field(1, 0, 4, 201)+field(1, 1, 4, 221)
+    compare_ordered_planes(folder / 'high-equal-poc.mp4', pair+field(2, 0, 2)+field(2, 1, 2), expected)
+    reject_packet(folder, pair+field(2, 0, 2), 'backward bottom POC', field(2, 1, 1))
     print('CABAC temporal B fields preserve parity and rounded averages')
 
 
