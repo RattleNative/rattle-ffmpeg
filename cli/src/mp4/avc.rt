@@ -126,8 +126,10 @@ pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Optio
     let mut output = io::BufWriter::new(sink);
     let index = packets::ordered(file, movie, stream, 64 * 1024 * 1024)?;
     let mut sample = Vec::new();
+    let mut ended = false;
     for p in index.iter() {
         if p.stream != stream { continue; }
+        if ended { return None; }
         sample.resize(p.size as usize, 0u8);
         file.seek(SeekFrom::Start(p.pos)).ok()?;
         file.read_exact(&mut sample).ok()?;
@@ -142,6 +144,7 @@ pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Optio
                 7 if slices.is_empty() && nal == &params[0][..] => (),
                 8 if slices.is_empty() => picture.replace_pps(nal)?,
                 6 | 9 | 12 => (),
+                11 if nal == &[11u8] && cursor == sample.len() => { ended = true; }
                 _ => return None,
             }
         }
