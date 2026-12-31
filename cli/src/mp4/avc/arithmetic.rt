@@ -138,7 +138,7 @@ pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
     let count = luma.len()/256;
     let mut grids = history(count, buffer.is_some());
     slice(bits, luma, u, v, width, qp, offset, quantizers, buffer, order, weights, dec,
-          colocated, Some(leading), &mut grids, 0, count)?;
+          colocated, Some(leading), &mut grids, 0, count,None)?;
     if filter && buffer.is_some() {
         let strengths = grids.strengths(width);
         super::deblock::plane(luma, width, 16, quantizers, 0, alpha, beta, &strengths);
@@ -151,15 +151,23 @@ pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
 pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
               width: usize, mut qp: i64, offset: i64, quantizers: &mut Vec<u8>,
               buffer: Option<&super::dpb::Buffer>, order: &[usize], weights: &super::weight::Table, mut dec: Decoder,
-              colocated: &mut [(i16,i16,u8)], leading: Option<usize>, history: &mut History, first: usize, end: usize) -> Option<()> {
+              colocated: &mut [(i16,i16,u8)], leading: Option<usize>, history: &mut History, first: usize, end: usize,
+              task: Option<&super::pipeline::Task>) -> Option<()> {
     let cols = width/16;
     let mut prev = 0usize;
+    let mut strengths = Vec::new();
+    let piped = if let Some(t) = task { !t.refs.is_empty() } else { false };
     for i in first..end {
+        if let Some(t) = task {
+            if i%cols == 0 && i >= 2*cols {
+                t.filter_row(i/cols-2,luma,u,v,&mut history.vectors,&history.ya,order,quantizers,&mut strengths);
+            }
+        }
         let x = (i%cols)*16;
         let y = (i/cols)*16;
         let mut inter = false;
         let mut allow8 = true;
-        if let Some(source) = buffer {
+        if buffer.is_some() || piped {
             let (left,top) = neighbors(&history.coded, i, cols, 0, 1, first);
             // The initial run has already been read to detect all-skip pictures.
             let skip = if let Some(n) = leading {
@@ -168,7 +176,7 @@ pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
             let kind = if skip { 0usize } else { predicted::kind(&mut dec, bits)? };
             inter = kind < 5;
             if inter {
-                allow8 = predicted::predict(&mut dec, bits, source, order, weights, luma, u, v, width,
+                allow8 = predicted::predict(&mut dec, bits, buffer, task, order, weights, luma, u, v, width,
                                    &mut history.vectors, &mut history.diffs, x/4, y/4, kind, skip, first)?;
             } else {
                 motion::fill(&mut history.vectors, width/4, x/4, y/4, 4, 4, (0,0,1));
@@ -183,7 +191,7 @@ pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
         } else if !history.vectors.is_empty() {
             motion::fill(&mut history.vectors,width/4,x/4,y/4,4,4,(0,0,1));
         }
-        let base = if buffer.is_some() { 17usize } else { 0usize };
+        let base = if buffer.is_some() || piped { 17usize } else { 0usize };
         let result = residual(&mut dec,bits,history,luma,u,v,width,i,first,inter,base,qp,prev,offset,allow8)?;
         qp = result.0;
         prev = result.1;
@@ -191,6 +199,12 @@ pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
         if dec.terminate(bits)? != (i+1 == end) { return None; }
     }
     bits.cabac_finish()?;
+    if let Some(t) = task {
+        let rows = end/cols;
+        for row in rows.saturating_sub(2)..rows {
+            t.filter_row(row,luma,u,v,&mut history.vectors,&history.ya,order,quantizers,&mut strengths);
+        }
+    }
     if buffer.is_some() && !colocated.is_empty() {
         motion::record_motion(&history.vectors, order, colocated, cols, first, end);
     }

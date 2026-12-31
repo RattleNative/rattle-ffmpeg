@@ -297,7 +297,7 @@ impl Picture {
                 super::arithmetic::slice(&mut bits, luma, u, v, self.width, h.qp,
                                          self.params.chroma_offset, &mut quantizers,
                                          buffer, &h.order[..h.active], &h.weights, dec, motion, None,
-                                         &mut grids, h.first, end)?;
+                                         &mut grids, h.first, end,None)?;
             } else if h.inter {
                 let run = bits.ue()?;
                 let order = &h.order[..h.active];
@@ -836,5 +836,74 @@ impl Picture {
         }
         if !idr { self.buffer.advance(Some(next), 0); }
         Some(())
+    }
+}
+
+// Validate the complete sequence before starting workers. A different
+// picture layout can still take the general decoder without partial output.
+#[derive(Drop)]
+pub struct Plan {
+    jobs: Vec<Option<(Bits,Header)>>,
+}
+
+impl Picture {
+    pub fn can_pipeline(&self) -> bool {
+        self.params.cabac && !self.fields && !self.mbaff && self.max_refs > 0 &&
+        self.height >= 128 && self.width*self.height <= 4096*2160
+    }
+
+    pub fn plan(&mut self, samples: &[Vec<u8>]) -> Option<Plan> {
+        let mut jobs = Vec::new();
+        for nal in samples.iter() {
+            let mut bits = payload(nal)?;
+            let h = self.header(nal,&mut bits)?;
+            if h.first != 0 || (!h.inter && !h.idr) { return None; }
+            self.next_frame = h.next_frame;
+            // Header parsing needs only the sliding window size and list order.
+            if h.idr { self.buffer.reset(); } else { self.buffer.advance(None,0); }
+            jobs.push(Some((bits,h)));
+        }
+        Some(Plan { jobs })
+    }
+
+    #[unconfined]
+    pub fn parallel<W: Write + Drop>(&self, mut plan: Plan, output: &mut W) -> Option<()> {
+        use super::pipeline::{rows,Task};
+        let w = self.width;
+        let height = self.height;
+        let limit = (32000000usize/(w*height)).clamp(2,16);
+        std::thread::scope(|scope| {
+            let mut frames: Vec<std::sync::Arc<super::pipeline::Rows>> = Vec::new();
+            let mut pending = Vec::new();
+            let count = plan.jobs.len();
+            for i in 0..count {
+                let (bits,h) = plan.jobs[i].take()?;
+
+                let target = rows(height);
+                let mut refs = Vec::new();
+                if h.inter {
+                    for j in 0..h.active {
+                        let pos = (i-1-h.order[j])%self.max_refs;
+                        refs.push(frames[pos].clone());
+                    }
+                }
+                if frames.len() < self.max_refs { frames.push(target.clone()); }
+                else { frames[i%self.max_refs] = target.clone(); }
+                let task = Task { target, refs, width: w, height, offset: self.params.chroma_offset,
+                                  filter: h.idc != 1, a: h.a, b: h.b };
+                pending.push(Some(scope.spawn(move || {
+                    task.run(bits,&h.order[..h.active],&h.weights,h.qp,h.init)
+                })));
+                if i+1 >= limit {
+                    let pixels = pending[i+1-limit].take()?.join()?;
+                    self.write_pixels(output,&pixels)?;
+                }
+            }
+            for i in count.saturating_sub(limit-1)..count {
+                let pixels = pending[i].take()?.join()?;
+                self.write_pixels(output,&pixels)?;
+            }
+            Some(())
+        })
     }
 }

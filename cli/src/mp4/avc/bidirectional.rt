@@ -264,7 +264,7 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
             for n in 0..active[0] { order[n] = n; }
             let source = if inter { Some(buffer) } else { None };
             arithmetic::slice(bits,y,u,v,width,qp,offset,&mut quantizers,source,&order[..active[0]],
-                              &super::weight::identity(),dec,&mut [],None,&mut history,first,end)?;
+                              &super::weight::identity(),dec,&mut [],None,&mut history,first,end,None)?;
             continue;
         }
         let mut decoder = if cabac { Some(super::cabac::start_inter(bits,qp,slice.init)?) }

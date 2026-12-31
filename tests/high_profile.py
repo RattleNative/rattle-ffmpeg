@@ -28,6 +28,7 @@ def promote(stream, extension):
 
 def check_high(folder):
     check_prediction(folder)
+    check_pipeline(folder)
     for mode in ('spatial', 'temporal'):
         for coder in (0, 1):
             check_inter8(folder, coder, 1, mode)
@@ -179,3 +180,35 @@ def check_truncated8(folder, cabac):
     dest = bad.with_suffix('.yuv')
     result = subprocess.run(command(bad, dest), capture_output=True, timeout=10)
     assert result.returncode == 1 and not dest.exists()
+
+
+def check_pipeline(folder):
+    # Cross the in-flight limit and IDR boundaries with a cropped picture.
+    for filtering in (0, 1):
+        src = folder / f'pipeline-{filtering}.mp4'
+        opts = ('threads=1:bframes=0:ref=3:weightp=2:8x8dct=1:cabac=1:'
+                f'keyint=23:scenecut=0:no-deblock={1-filtering}')
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                        'testsrc2=s=382x254:r=48:d=1', '-c:v', 'libx264', '-crf', '20',
+                        '-x264-params', opts, src], check=True, timeout=10)
+        expected = reference(src)
+        assert len(expected) == 382*254*48*3//2
+        assert subprocess.check_output(command(src), timeout=10) == expected
+
+    # Truncate an early reference inside the CABAC payload while preserving
+    # the sample table and the following packets' file positions.
+    report = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
+                                      'packet=pos,size', '-of', 'csv=p=0', src], text=True)
+    size, pos = map(int, report.splitlines()[2].split(','))
+    data = bytearray(src.read_bytes())
+    entry = data.index(b'stsz', data.index(b'moov')) + 16 + 2*4
+    assert int.from_bytes(data[entry:entry+4], 'big') == size
+    assert int.from_bytes(data[pos:pos+4], 'big') == size-4 and data[pos+4] & 31 == 1
+    data[entry:entry+4] = (size//2).to_bytes(4, 'big')
+    data[pos:pos+4] = (size//2-4).to_bytes(4, 'big')
+    bad = folder / 'pipeline-truncated.mp4'
+    bad.write_bytes(data)
+    dest = bad.with_suffix('.yuv')
+    result = subprocess.run(command(bad, dest), capture_output=True, timeout=10)
+    assert result.returncode == 1 and not dest.exists()
+    print('Concurrent CABAC frames match FFmpeg and release waiters on a truncated reference')
