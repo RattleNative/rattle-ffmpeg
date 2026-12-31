@@ -92,6 +92,7 @@ def check_decode(folder):
     check_motion(folder)
     check_reference_window(folder)
     check_multi(folder)
+    check_reference_limit(folder)
     check_reordering(folder)
     check_inter_residuals(folder)
     check_mixed_motion(folder)
@@ -626,3 +627,18 @@ def check_reordering(folder):
     if frames[13] == frames[15] or frames[16:] != [frames[13], frames[15], frames[15]]:
         raise AssertionError('Incorrect reference list after reordering')
     print('Short-term list changes and reordered skip pictures match FFmpeg across wrap')
+
+
+def check_reference_limit(folder):
+    stream = motion_stream(1, 1, refs=16) + motion_idr(1, 41)
+    for frame in range(1, 16):
+        stream += p_slice(frame, inter_block(3, -2))
+    oldest = ue(0)*2 + ue(15) + se(0)*2 + ue(0)
+    for frame in range(16, 33):
+        stream += p_slice(frame, oldest, active=16)
+    path = folder / 'sixteen-references.mp4'
+    compare_motion(path, stream, 33*384)
+    raw = reference(path)
+    if raw[:17*384] != raw[16*384:]:
+        raise AssertionError('The oldest picture did not cycle through all 16 slots')
+    print('All 16 reference slots survive sliding-window eviction and two frame number wraps')
