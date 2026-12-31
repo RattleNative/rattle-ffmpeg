@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import os
+import signal
 from pathlib import Path
 import shutil
 from statistics import median
@@ -11,19 +12,32 @@ import time
 from hls import command, TOOL
 
 
-def measure(binary, source, dest, interval):
+def measure(binary, source, dest, interval, ready_timeout=60, finish_timeout=300):
     args = [str(binary), *map(str, command(source, dest, interval)[1:])]
     playlist = dest / 'index.m3u8'
     start = time.perf_counter_ns()
-    pid = os.posix_spawn(args[0], args, os.environ)
     first = None
-    while True:
-        if first is None and playlist.exists():
-            first = time.perf_counter_ns()
-        done, status, usage = os.wait4(pid, os.WNOHANG if first is None else 0)
-        if done:
-            break
-        time.sleep(0.0002)
+    deadline = start + ready_timeout * 1e9
+    pid = os.posix_spawn(args[0], args, os.environ)
+    try:
+        while True:
+            if first is None and playlist.exists():
+                first = time.perf_counter_ns()
+                deadline = first + finish_timeout * 1e9
+            done, status, usage = os.wait4(pid, os.WNOHANG)
+            if done:
+                break
+            if time.perf_counter_ns() >= deadline:
+                phase = 'publication' if first is None else 'completion'
+                raise TimeoutError(f'{binary} timed out waiting for HLS {phase}')
+            time.sleep(0.0002)
+    except BaseException:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        os.wait4(pid, 0)
+        raise
     end = time.perf_counter_ns()
     if status or not playlist.read_bytes().endswith(b'#EXT-X-ENDLIST\n'):
         raise RuntimeError(f'{binary} did not complete HLS output')
