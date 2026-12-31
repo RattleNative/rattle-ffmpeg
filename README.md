@@ -127,6 +127,26 @@ The following medians include startup, warm input reads, and output to /dev/null
 
 Only the half-size filter uses explicit SIMD in the current implementation. Small timing differences between Rattle builds may reflect run-to-run variability. Process startup contributes substantially to short jobs.
 
+### 4K filter and thread comparison
+
+```sh
+python3 tests/raw_bench.py --width 3840 --height 2160 --frames 12 --rounds 10 --threads 1 2 4 8
+python3 tests/fusion_bench.py --frames 12 --rounds 10
+```
+
+Each cell shows median milliseconds for all 12 frames. The benchmark checks file output byte for byte before timing, rotates execution order, reads warm files, and writes to /dev/null. Timings include CLI startup and worker creation. FFmpeg n9.1 uses its default thread configuration.
+
+| Operation | 1 thread | 2 threads | 4 threads | 8 threads | FFmpeg |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4K YUV420p to 4K NV12 | 20.254 | 19.898 | 19.257 | 18.714 | 86.353 |
+| 4K YUV420p to 1080p YUV420p | 25.062 | 25.717 | 23.313 | 22.422 | 78.793 |
+| 4K YUV420p to 1080p NV12 | 19.334 | 20.074 | 19.742 | 19.379 | 74.229 |
+| 4K RGB24 to 4K BT.709 YUV444p | 130.088 | 116.104 | 108.137 | 102.409 | 150.271 |
+
+On this host, eight threads reduced RGB conversion time by 21% relative to one. Additional threads gave little benefit for the combined scale and NV12 operation. Use `--modes half-nv12` to isolate that operation. The earlier scalar build lacks this mode, so the benchmark skips that reference for this case.
+
+In a separate comparison, two single-threaded Rattle processes connected by a pipe took 27.367 ms. One single-threaded process combining the same filters took 19.761 ms and produced identical bytes. The difference includes the extra process launch and pipe transfers.
+
 ### Fast-start remux benchmark
 
 Generate a larger interleaved fixture in a fresh build directory, or pass your own H.264/AAC MP4 to the benchmark.
