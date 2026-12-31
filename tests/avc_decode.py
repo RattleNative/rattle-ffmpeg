@@ -214,3 +214,15 @@ def check_mixed_pcm(folder):
     actual = subprocess.check_output(command(path), timeout=10)
     if len(actual) != 1536 or actual != reference(path):
         raise AssertionError('Mixed PCM context mismatch')
+
+    # At nC=16, 000010 would signal two trailing ones with only one coefficient.
+    data = path.read_bytes()
+    offset = data.index(pcm[-16:] + pack(tail)) + 16
+    invalid = pack(mb + '000010' + tail[len(mb)+6:])
+    damaged = folder / 'invalid-coeff-token.mp4'
+    damaged.write_bytes(data[:offset] + invalid + data[offset+len(invalid):])
+    dest = folder / 'invalid-coeff-token.yuv'
+    result = subprocess.run(command(damaged, dest), capture_output=True, timeout=5)
+    if result.returncode != 1 or dest.exists() or result.stdout:
+        raise AssertionError('Invalid CAVLC coefficient token was not rejected cleanly')
+    print('Mixed PCM prediction matches FFmpeg and invalid CAVLC tokens are rejected')
