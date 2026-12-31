@@ -59,8 +59,9 @@ def pcm_fixture(folder, crop=False):
     return path, expected
 
 
-def reference(path):
-    return subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', '-i', path,
+def reference(path, skip_filter=False):
+    options = ['-skip_loop_filter', 'all'] if skip_filter else []
+    return subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', *options, '-i', path,
                                     '-an', '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-'], timeout=10)
 
 
@@ -82,6 +83,7 @@ def check_decode(folder):
     check_deblocking(folder)
     check_filter_control(folder)
     check_invalid_filters(folder)
+    check_filter_qps(folder)
     check_quantizers(folder)
     check_mixed_pcm(folder)
     check_rejections(folder)
@@ -245,9 +247,7 @@ def check_deblocking(folder):
                         '-x264-params', f'threads=1:keyint=1:deblock={offsets}', path],
                        check=True, timeout=10)
         expected = reference(path)
-        unfiltered = subprocess.check_output(
-            ['ffmpeg', '-v', 'error', '-skip_loop_filter', 'all', '-i', path,
-             '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-'], timeout=10)
+        unfiltered = reference(path, skip_filter=True)
         if expected == unfiltered or len(expected) != len(unfiltered):
             raise AssertionError(('fixture did not exercise filtering', size, offsets))
         actual = subprocess.check_output(command(path), timeout=10)
@@ -304,3 +304,29 @@ def check_invalid_filters(folder):
         if result.returncode != 1 or dest.exists() or result.stdout:
             raise AssertionError(('invalid filter control accepted', i))
     print('Rejected reserved filter mode and out-of-range alpha and beta offsets')
+
+
+def check_filter_qps(folder):
+    # Signal each slice QP directly, including QP 0 without transform bypass.
+    sps = bytes([66, 0xc0, 30]) + pack(ue(0)*2 + ue(2) + ue(1) + '0' + ue(1)*2 + '11001')
+    pps = pack(ue(0)*2 + '00' + ue(0)*3 + '000' + ue(0)*3 + '1001')
+    stream = nal(0x67, sps) + nal(0x68, pps)
+    mb = ue(3) + ue(0) + ue(0)
+    # Alternate +1 and -1 DC levels to create horizontal and vertical edges.
+    blocks = ''.join(mb + '01' + sign + '1' for sign in '0110')
+    for qp in range(52):
+        delta = qp - 26
+        code = ue(2*abs(delta) - int(delta > 0))
+        header = ue(0) + ue(7) + ue(0) + '0000' + ue(qp) + '00' + code + '111'
+        stream += nal(0x65, pack(header + blocks + '1'))
+    path = folder / 'filter-qps.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', path],
+                   input=stream, check=True, timeout=10)
+    actual = subprocess.check_output(command(path), timeout=5)
+    expected = reference(path)
+    unfiltered = reference(path, skip_filter=True)
+    if expected[:16*1536] != unfiltered[:16*1536] or expected == unfiltered:
+        raise AssertionError('Unexpected filtering below or above the QP threshold')
+    if len(actual) != 52*1536 or actual != expected:
+        raise AssertionError('Deblocking mismatch across slice quantizers')
+    print('Filtered slices match FFmpeg at all 52 luma quantizers')
