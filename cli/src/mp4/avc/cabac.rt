@@ -1,4 +1,4 @@
-// Binary arithmetic decoding for progressive slices (H.264 section 9.3).
+// Binary arithmetic decoding for frames and fields (H.264 section 9.3).
 use super::bits::Bits;
 use super::probability::{INTRA, INTER0, INTER1, INTER2, RANGE, LPS};
 
@@ -22,6 +22,15 @@ fn initialize(bits: &mut Bits) -> Option<Decoder> {
     Some(dec)
 }
 
+// Frame and field significance contexts are mutually exclusive within
+// a non-MBAFF slice, so reuse the frame slots for the two field tables.
+fn field_states(dec: &mut Decoder, qp: i64, table: usize) {
+    for i in 0..122 {
+        let (m,n) = super::probability::FIELD[table][i];
+        dec.states[105+i] = state(m,n,qp);
+    }
+}
+
 pub fn start(bits: &mut Bits, qp: i64) -> Option<Decoder> {
     let mut dec = initialize(bits)?;
     // H.264 Table 9-16, I slice context 399 stored in compact slot 276.
@@ -31,6 +40,7 @@ pub fn start(bits: &mut Bits, qp: i64) -> Option<Decoder> {
         let (m,n) = INTRA[i];
         dec.states[i] = state(m,n,qp);
     }
+    if bits.bottom_field.is_some() { field_states(&mut dec,qp,0); }
     Some(dec)
 }
 
@@ -45,6 +55,7 @@ pub fn start_inter(bits: &mut Bits, qp: i64, init: usize) -> Option<Decoder> {
         };
         dec.states[i] = state(m,n,qp);
     }
+    if bits.bottom_field.is_some() { field_states(&mut dec,qp,init+1); }
     Some(dec)
 }
 
@@ -126,7 +137,7 @@ impl Decoder {
         let max = [16usize,15,16,4,15][category];
         let sig = [0usize,15,29,44,47][category];
         let base = [227usize,237,247,257,266][category];
-        let scan = [0usize,1,4,8,5,2,3,6,9,12,13,10,7,11,14,15];
+        let scan = bits.scan();
         let mut positions = [0usize;16];
         let mut count = 0usize;
         for i in 0..max {

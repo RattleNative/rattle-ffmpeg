@@ -89,7 +89,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     if visible_width != expected_width || visible_height != expected_height { return None; }
     if s.take(1)? == 0 { s.finish()?; } // VUI does not affect raw sample values.
 
-    let params = parameters(&sets[1], profile, id, interlaced)?;
+    let params = parameters(&sets[1], profile, id, interlaced, mbaff)?;
     let height = if mbaff { height*2 } else { height };
     let top = if mbaff { top*2 } else { top };
     let buffer = super::dpb::new(width * height * 3 / 2, if fields { refs*2 } else { refs });
@@ -116,13 +116,14 @@ struct Parameters {
     weighted: bool,
 }
 
-fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool) -> Option<Parameters> {
+fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool, mbaff: bool) -> Option<Parameters> {
     let mut p = payload(nal)?;
     let pps = p.ue()?;
     if pps > 255 || p.ue()? != id { return None; }
     let cabac = p.take(1)? == 1;
     let bottom_delta = p.take(1)? != 0;
-    if (cabac && ((profile != 77 && profile != 100) || interlaced)) || (bottom_delta && !interlaced) || p.ue()? != 0 { return None; }
+    if cabac && ((profile != 77 && profile != 100) || mbaff) { return None; }
+    if (bottom_delta && !interlaced) || p.ue()? != 0 { return None; }
     let default_refs = p.ue()? + 1;
     let backward_refs = p.ue()?+1;
     if default_refs > 32 || backward_refs > 32 { return None; }
@@ -268,12 +269,12 @@ impl Picture {
         let mut vectors = Vec::new();
         let cabac = self.params.cabac;
         // A progressive CABAC picture can start with I slices and switch to P.
-        let mixed = cabac && !h.idr && !h.uniform;
+        let mixed = cabac && !self.fields && !h.idr && !h.uniform;
         let mut uniform = h.uniform;
         let mut changed = false;
-        let mut grids = super::arithmetic::history(if cabac { size/256 } else { 0 }, h.inter || mixed);
+        let mut grids = super::arithmetic::history(if cabac { size/256 } else { 0 }, h.inter || mixed || field);
         if (h.inter || mixed) && cabac && self.reorder() { self.colocated.resize(size/16,(0i16,0i16,0u8)); }
-        if field && !h.inter { vectors.resize(size/16, (0i64,0i64,1u8)); }
+        if field && !cabac && !h.inter { vectors.resize(size/16, (0i64,0i64,1u8)); }
         if h.inter && !cabac { vectors.resize(size/16, (0i64,0i64,0u8)); }
         for i in 1..nals.len()+1 {
             // Look ahead one NAL. The next start bounds this slice, and
@@ -293,9 +294,10 @@ impl Picture {
                 let dec = if h.inter { super::cabac::start_inter(&mut bits, h.qp, h.init)? }
                           else { super::cabac::start(&mut bits, h.qp)? };
                 let buffer = if h.inter { Some(&self.buffer) } else { None };
+                let motion = if field { &mut [][..] } else { &mut self.colocated[..] };
                 super::arithmetic::slice(&mut bits, luma, u, v, self.width, h.qp,
                                          self.params.chroma_offset, &mut quantizers,
-                                         buffer, &h.order[..h.active], &h.weights, dec, &mut self.colocated, None,
+                                         buffer, &h.order[..h.active], &h.weights, dec, motion, None,
                                          &mut grids, h.first, end)?;
             } else if h.inter {
                 let run = bits.ue()?;
@@ -316,7 +318,9 @@ impl Picture {
             filters.push((h.first,end,h.idc,h.a,h.b));
             if let Some((data, other)) = following { bits = data; h = other; }
         }
-        let strengths = if !filter { Vec::new() } else if field {
+        let strengths = if !filter { Vec::new() } else if field && cabac {
+            super::deblock::field_strengths(grids.motion(),grids.luma_counts(),self.width/4)
+        } else if field {
             super::deblock::field_strengths(&vectors,context.luma_counts(),self.width/4)
         } else if cabac { grids.strengths(self.width) }
                         else { super::deblock::strengths(&vectors, context.luma_counts(), self.width/4) };
@@ -332,7 +336,8 @@ impl Picture {
             // A non-reference picture can precede the first pair in display
             // order. Wait for a valid next anchor before releasing the pair.
             let target = if self.bottom { &mut self.older_motion } else { &mut self.colocated };
-            super::paff::capture(target,&vectors,field && !self.bottom);
+            let motion = if cabac { grids.motion() } else { &vectors[..] };
+            super::paff::capture(target,motion,field && !self.bottom);
             if !self.bottom && self.buffer.count() >= 2 { self.write_pair(output)?; }
             // Track distance from the newest reference in field slots.
             // A frame contributes two fields with the same picture order.
@@ -355,7 +360,7 @@ impl Picture {
     // A replacement PPS takes effect before the next slice. Its sequence and
     // picture parameter set IDs must still identify the configured stream.
     pub fn replace_pps(&mut self, nal: &[u8]) -> Option<()> {
-        let params = parameters(nal, self.profile, self.sps, self.fields || self.mbaff)?;
+        let params = parameters(nal, self.profile, self.sps, self.fields || self.mbaff, self.mbaff)?;
         if params.pps != self.params.pps { return None; }
         self.params = params;
         Some(())
@@ -463,6 +468,7 @@ impl Picture {
         } else if !matches!(kind,0 | 5) || self.params.weighted || self.buffer.count() != 2 { return None; }
         if bits.ue()? != self.params.pps || Some(bits.take(self.frame_bits)?) != self.next_frame { return None; }
         let field = bits.take(1)? != 0;
+        if self.params.cabac && (!field || !is_b) { return None; }
         let bottom = field && bits.take(1)? != 0;
         if bottom != !self.pending_field.is_empty() || (bottom && self.pending_b != is_b) { return None; }
         if field { bits.bottom_field = Some(bottom); }
@@ -478,6 +484,8 @@ impl Picture {
         let frames = if field { None } else { Some(self.buffer.woven(self.width)?) };
         let source = if let Some(view) = &frames { view } else { &self.buffer };
         if active > source.count() || backward > source.count() || bits.take(if is_b { 2 } else { 1 })? != 0 { return None; }
+        let init = if self.params.cabac { bits.ue()? } else { 0usize };
+        if init > 2 { return None; }
         let qp = self.params.qp+bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let (idc,a,b) = filter_settings(&mut bits,self.params.filter_control)?;
@@ -490,9 +498,9 @@ impl Picture {
             let scales = super::paff::scales(&self.distances,behind,source.count(),bits.bottom_field);
             let mut slices = Vec::new();
             slices.push(super::bidirectional::Slice { first: 0, kind: 1, bits, spatial: false,
-                        active: [active,backward], init: 0, qp, idc, a, b });
+                        active: [active,backward], init, qp, idc, a, b });
             super::bidirectional::decode(&mut slices,source,&mut pixels,self.width,&mapped,1,
-                                         self.direct8,&scales,self.params.chroma_offset,false,&[])?;
+                                         self.direct8,&scales,self.params.chroma_offset,self.params.cabac,&[])?;
         } else {
             super::paff::predict(&mut bits,source,&mut pixels,self.width,active,qp,self.params.chroma_offset,idc,a,b)?;
         }
@@ -671,7 +679,7 @@ impl Picture {
         if bits.ue()? != self.params.pps { return None; }
         let frame = bits.take(self.frame_bits)?;
         let whole = self.fields && bits.take(1)? == 0;
-        if whole && self.bottom { return None; }
+        if whole && (self.bottom || self.params.cabac) { return None; }
         if self.fields && !whole {
             if (bits.take(1)? != 0) != self.bottom || (idr && self.bottom) {
                 return None;

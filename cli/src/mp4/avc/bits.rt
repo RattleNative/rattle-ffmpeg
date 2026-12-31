@@ -28,6 +28,13 @@ pub fn payload(nal: &[u8]) -> Option<Bits> {
 }
 
 impl Bits {
+    // H.264 Table 8-13. Chroma DC uses raster order in either mode.
+    pub fn scan(&self) -> [usize;16] {
+        if self.bottom_field.is_some() {
+            [0usize,4,1,8,12,5,9,13,2,6,10,14,3,7,11,15]
+        } else { [0usize,1,4,8,5,2,3,6,9,12,13,10,7,11,14,15] }
+    }
+
     pub fn cabac_align(&mut self) -> Option<()> {
         while self.at%8 != 0 {
             if self.take(1)? != 1 { return None; }
