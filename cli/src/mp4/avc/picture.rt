@@ -172,7 +172,9 @@ impl Picture {
         let mut filters = Vec::new();
         let mut bits = payload(nals[0])?;
         let mut h = self.header(nals[0], &mut bits)?;
-        if h.first != 0 || h.inter { return None; }
+        if h.first != 0 { return None; }
+        let mut vectors = Vec::new();
+        if h.inter { vectors.resize(size/16, (0i64,0i64,0u8)); }
         for i in 1..nals.len()+1 {
             // Look ahead one NAL. The next start bounds this slice, and
             // rbsp_trailing_bits must follow exactly that many macroblocks.
@@ -184,18 +186,28 @@ impl Picture {
             } else { None };
             let end = if let Some(pair) = &following { pair.1.first } else { size/256 };
             if end <= h.first || end > size/256 { return None; }
-            intra_slice(&mut bits, luma, u, v, self.width, h.first, end, h.qp,
-                        self.params.chroma_offset, &mut context, &mut quantizers)?;
+            if h.inter {
+                let run = bits.ue()?;
+                let order = &h.order[..h.active];
+                super::motion::slice(&mut bits, &self.buffer, order, &h.weights, luma, u, v,
+                                     self.width, run, h.qp, self.params.chroma_offset, h.first, end,
+                                     &mut context, &mut vectors, &mut quantizers)?;
+                super::motion::map_references(&mut vectors, order, self.width/16, h.first, end);
+            } else {
+                intra_slice(&mut bits, luma, u, v, self.width, h.first, end, h.qp,
+                            self.params.chroma_offset, &mut context, &mut quantizers)?;
+            }
             filters.push((h.first,end,h.idc,h.a,h.b));
             if let Some((data, other)) = following { bits = data; h = other; }
         }
+        let strengths = super::deblock::strengths(&vectors, context.luma_counts(), self.width/4);
         for rule in filters.iter() {
             let (first,last,idc,a,b) = *rule;
             if idc == 1 { continue; }
             let offset = self.params.chroma_offset;
-            super::deblock::slice(luma,self.width,16,&quantizers,0,a,b,&[],first,last,idc == 2);
-            super::deblock::slice(u,self.width/2,8,&quantizers,offset,a,b,&[],first,last,idc == 2);
-            super::deblock::slice(v,self.width/2,8,&quantizers,offset,a,b,&[],first,last,idc == 2);
+            super::deblock::slice(luma,self.width,16,&quantizers,0,a,b,&strengths,first,last,idc == 2);
+            super::deblock::slice(u,self.width/2,8,&quantizers,offset,a,b,&strengths,first,last,idc == 2);
+            super::deblock::slice(v,self.width/2,8,&quantizers,offset,a,b,&strengths,first,last,idc == 2);
         }
         self.next_frame = h.next_frame;
         if h.idr { self.buffer.replace_idr(next); }

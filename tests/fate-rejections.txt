@@ -1,9 +1,7 @@
-BA1_FT_C.264
 BA3_SVA_C.264
 CABA3_SVA_B.264
 CABA3_Sony_C.jsv
 CABACI3_Sony_B.jsv
-CVFC1_Sony_C.jsv
 CVFI1_SVA_C.264
 CVFI1_Sony_D.jsv
 CVMA1_Sony_D.jsv

@@ -85,16 +85,18 @@ pub fn fill(grid: &mut [(i64,i64,u8)], pitch: usize, x: usize, y: usize,
 }
 
 fn predictor(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usize,
-             w: usize, h: usize, skip: bool, tag: u8) -> (i64,i64) {
+             w: usize, h: usize, skip: bool, tag: u8, first: usize) -> (i64,i64) {
     let i = y*pitch+x;
     let empty = (0i64,0i64,0u8);
-    let a = if x > 0 { grid[i-1] } else { empty };
-    if y == 0 { return if skip { (0,0) } else { (a.0,a.1) }; }
-    let b = grid[i-pitch];
-    if skip && (x == 0 || (a.2 == 2 && a.0 == 0 && a.1 == 0) ||
+    let (left,top,corner) = super::small::available(x,y,pitch,4,first);
+    let a = if left { grid[i-1] } else { empty };
+    let b = if top { grid[i-pitch] } else { empty };
+    if skip && (!left || !top || (a.2 == 2 && a.0 == 0 && a.1 == 0) ||
                 (b.2 == 2 && b.0 == 0 && b.1 == 0)) { return (0,0); }
-    let mut c = if x+w < pitch { grid[i-pitch+w] } else { empty };
-    if c.2 == 0 && x > 0 { c = grid[i-pitch-1]; }
+    let right = x+w < pitch && y > 0 && ((y-1)/4)*(pitch/4)+(x+w)/4 >= first;
+    let mut c = if right { grid[i-pitch+w] } else { empty };
+    if c.2 == 0 && corner { c = grid[i-pitch-1]; }
+    if b.2 == 0 && c.2 == 0 { return (a.0,a.1); }
     // Special predictors for 16x8 and 8x16 partitions (section 8.4.1.3).
     if w == 4 && h == 2 {
         let preferred = if y%4 == 0 { b } else { a };
@@ -112,8 +114,8 @@ fn predictor(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usize,
 
 pub fn partition(dx: i64, dy: i64, src: &[u8], weights: &super::weight::Table, y: &mut [u8], u: &mut [u8],
              v: &mut [u8], width: usize, vectors: &mut [(i64,i64,u8)], x: usize,
-             top: usize, bw: usize, bh: usize, skip: bool, tag: u8) -> Option<()> {
-    let (px,py) = predictor(vectors, width/4, x, top, bw, bh, skip, tag);
+             top: usize, bw: usize, bh: usize, skip: bool, tag: u8, first: usize) -> Option<()> {
+    let (px,py) = predictor(vectors, width/4, x, top, bw, bh, skip, tag, first);
     let (mx,my) = if skip { (px,py) } else {
         if dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767 { return None; }
         (((px+dx+32768) & 65535)-32768, ((py+dy+32768) & 65535)-32768)
@@ -132,28 +134,56 @@ pub fn partition(dx: i64, dy: i64, src: &[u8], weights: &super::weight::Table, y
 
 pub fn decode(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: &[usize], weights: &super::weight::Table,
               dst: &mut [u8], width: usize,
-              mut run: usize, mut qp: i64, offset: i64, filter: bool, a: i64, b: i64) -> Option<()> {
-    let active = order.len();
+              run: usize, qp: i64, offset: i64, filter: bool, a: i64, b: i64) -> Option<()> {
     let size = dst.len()/3*2;
     let count = size/256;
-    let cols = width/16;
     let mut context = super::intra::context(size);
     let mut quantizers = Vec::new();
     let mut vectors = Vec::new();
     vectors.resize(size/16, (0i64,0i64,0u8));
     let (y, chroma) = dst.split_at_mut(size);
     let (u,v) = chroma.split_at_mut(size/4);
-    for i in 0..count {
-        if run > count-i { return None; }
+    slice(bits, buffer, order, weights, y, u, v, width, run, qp, offset, 0, count,
+          &mut context, &mut vectors, &mut quantizers)?;
+    if filter {
+        filter_picture(y, u, v, width, &mut vectors, order, &quantizers,
+                       context.luma_counts(), offset, a, b);
+    }
+    Some(())
+}
+
+pub fn filter_picture(y: &mut [u8], u: &mut [u8], v: &mut [u8], width: usize,
+                      vectors: &mut [(i64,i64,u8)], order: &[usize], quantizers: &[u8],
+                      counts: &[u8], offset: i64, a: i64, b: i64) {
+    // Vector prediction compares list indices. Deblocking compares pictures.
+    for vector in vectors.iter_mut() {
+        if vector.2 >= 2 { vector.2 = 2+order[(vector.2-2) as usize] as u8; }
+    }
+    let strengths = super::deblock::strengths(vectors, counts, width/4);
+    super::deblock::plane(y, width, 16, quantizers, 0, a, b, &strengths);
+    super::deblock::plane(u, width/2, 8, quantizers, offset, a, b, &strengths);
+    super::deblock::plane(v, width/2, 8, quantizers, offset, a, b, &strengths);
+}
+
+pub fn slice(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: &[usize],
+             weights: &super::weight::Table, y: &mut [u8], u: &mut [u8], v: &mut [u8],
+             width: usize, mut run: usize, mut qp: i64, offset: i64, first: usize, end: usize,
+             context: &mut super::intra::Context, vectors: &mut [(i64,i64,u8)],
+             quantizers: &mut Vec<u8>) -> Option<()> {
+    let active = order.len();
+    let cols = width/16;
+    context.first = first;
+    for i in first..end {
+        if run > end-i { return None; }
         let col = i%cols;
         let row = i/cols;
         let skip = run != 0;
         let kind = if skip { run -= 1; 0usize } else { bits.ue()? };
         if kind >= 5 {
             context.reconstruct(bits, y, u, v, width, col*16, row*16, kind-5, &mut qp, offset)?;
-            if filter { quantizers.push(qp as u8); }
-            fill(&mut vectors, width/4, col*4, row*4, 4, 4, (0,0,1));
-            if i+1 < count { run = bits.ue()?; }
+            quantizers.push(qp as u8);
+            fill(vectors, width/4, col*4, row*4, 4, 4, (0,0,1));
+            if i+1 < end { run = bits.ue()?; }
             continue;
         }
         // P_8x8 and P_8x8ref0 signal all four split modes before any vectors.
@@ -185,33 +215,30 @@ pub fn decode(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: 
                 let top = row*4+(k/2)*2+(part*bw/span)*bh;
                 let index = if groups == 4 { refs[k] } else { refs[part] };
                 let (dx,dy) = if skip { (0i64,0i64) } else { (bits.se()?,bits.se()?) };
-                partition(dx, dy, buffer.get(order[index])?, weights, y, u, v, width, &mut vectors,
-                          x, top, bw, bh, skip, 2+index as u8)?;
+                partition(dx, dy, buffer.get(order[index])?, weights, y, u, v, width, vectors,
+                          x, top, bw, bh, skip, 2+index as u8, first)?;
             }
         }
         if !skip {
             context.inter(bits, y, u, v, width, col*16, row*16, &mut qp, offset)?;
-            if i+1 < count { run = bits.ue()?; }
+            if i+1 < end { run = bits.ue()?; }
         }
-        if filter { quantizers.push(qp as u8); }
+        quantizers.push(qp as u8);
     }
-    bits.finish()?;
-    if filter {
-        filter_picture(y, u, v, width, &mut vectors, order, &quantizers,
-                       context.luma_counts(), offset, a, b);
-    }
-    Some(())
+    bits.finish()
 }
 
-pub fn filter_picture(y: &mut [u8], u: &mut [u8], v: &mut [u8], width: usize,
-                      vectors: &mut [(i64,i64,u8)], order: &[usize], quantizers: &[u8],
-                      counts: &[u8], offset: i64, a: i64, b: i64) {
-    // Vector prediction compares list indices. Deblocking compares pictures.
-    for vector in vectors.iter_mut() {
-        if vector.2 >= 2 { vector.2 = 2+order[(vector.2-2) as usize] as u8; }
+// Convert list indices to picture identities once prediction for this slice ends.
+pub fn map_references(vectors: &mut [(i64,i64,u8)], order: &[usize], cols: usize,
+                      first: usize, end: usize) {
+    for index in first..end {
+        let base = (index/cols)*16*cols+(index%cols)*4;
+        for row in 0..4 {
+            for col in 0..4 {
+                let at = base+row*4*cols+col;
+                let tag = vectors[at].2;
+                if tag >= 2 { vectors[at].2 = 2+order[(tag-2) as usize] as u8; }
+            }
+        }
     }
-    let strengths = super::deblock::strengths(vectors, counts, width/4);
-    super::deblock::plane(y, width, 16, quantizers, 0, a, b, &strengths);
-    super::deblock::plane(u, width/2, 8, quantizers, offset, a, b, &strengths);
-    super::deblock::plane(v, width/2, 8, quantizers, offset, a, b, &strengths);
 }
