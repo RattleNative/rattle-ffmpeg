@@ -1,3 +1,43 @@
+use core::simd::prelude::{i16x8, u8x8, SimdOrd, SimdPartialOrd, SimdInt, Select};
+
+#[inline(always)]
+fn samples(pixels: &[u8], at: usize) -> i16x8 {
+    u8x8::from_slice(&pixels[at..]).cast::<i16>()
+}
+
+// Horizontal edges have eight independent adjacent columns. Negative tc0
+// disables a lane, since strength 1 can have a real clipping limit of zero.
+fn horizontal(pixels: &mut [u8], at: usize, step: usize, luma: bool,
+              tc0: i16x8, alpha: i16x8, beta: i16x8) {
+    let zero = i16x8::splat(0);
+    let one = i16x8::splat(1);
+    let p1 = samples(pixels,at-2*step);
+    let p0 = samples(pixels,at-step);
+    let q0 = samples(pixels,at);
+    let q1 = samples(pixels,at+step);
+    let active = tc0.simd_ge(zero) & (p0-q0).abs().simd_lt(alpha)
+                 & (p1-p0).abs().simd_lt(beta) & (q1-q0).abs().simd_lt(beta);
+    let mut tc = tc0+one;
+    if luma {
+        let mid = (p0+q0+one) >> one;
+        let p2 = samples(pixels,at-3*step);
+        let q2 = samples(pixels,at+2*step);
+        let ap = active & (p2-p0).abs().simd_lt(beta);
+        let aq = active & (q2-q0).abs().simd_lt(beta);
+        tc = tc0+ap.select(one,zero)+aq.select(one,zero);
+        let dp = (((p2+mid)>>one)-p1).simd_max(zero-tc0).simd_min(tc0);
+        let dq = (((q2+mid)>>one)-q1).simd_max(zero-tc0).simd_min(tc0);
+        (p1+ap.select(dp,zero)).cast::<u8>().copy_to_slice(&mut pixels[at-2*step..]);
+        (q1+aq.select(dq,zero)).cast::<u8>().copy_to_slice(&mut pixels[at+step..]);
+    }
+    let four = i16x8::splat(4);
+    let d = (four*(q0-p0)+p1-q1+four) >> i16x8::splat(3);
+    let delta = active.select(d.simd_max(zero-tc).simd_min(tc),zero);
+    let max = i16x8::splat(255);
+    (p0+delta).simd_max(zero).simd_min(max).cast::<u8>().copy_to_slice(&mut pixels[at-step..]);
+    (q0-delta).simd_max(zero).simd_min(max).cast::<u8>().copy_to_slice(&mut pixels[at..]);
+}
+
 // H.264 section 8.7. Read both sides before changing either side of the edge.
 fn distance(a: i64, b: i64) -> i64 {
     if a >= b { a-b } else { b-a }
@@ -67,6 +107,31 @@ pub fn edge(pixels: &mut [u8], start: usize, step: usize, along: usize, side: us
                   5,6,7,8,8,10,11,12,13,15,17][i];
     let strong = [0i64,1,1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,4,4,4,5,6,6,7,8,
                9,10,11,13,14,16,18,20,23,25][i];
+    if along == 1 && (lines == 8 || lines == 16) {
+        let bs = if strengths.is_empty() { if outer { &[4u8;4][..] } else { &[3u8;4][..] } }
+                 else { strengths };
+        if (bs[0]|bs[1]|bs[2]|bs[3]) < 4 {
+            if (bs[0]|bs[1]|bs[2]|bs[3]) == 0 { return; }
+            let levels = [-1i16,weak as i16,medium as i16,strong as i16];
+            let x = levels[bs[0] as usize];
+            let y = levels[bs[1] as usize];
+            let z = levels[bs[2] as usize];
+            let w = levels[bs[3] as usize];
+            let al = i16x8::splat(alpha as i16);
+            let be = i16x8::splat(beta as i16);
+            if lines == 8 {
+                horizontal(pixels,start,step,side == 16,i16x8::from_array([x,x,y,y,z,z,w,w]),al,be);
+            } else {
+                if x >= 0 || y >= 0 {
+                    horizontal(pixels,start,step,side == 16,i16x8::from_array([x,x,x,x,y,y,y,y]),al,be);
+                }
+                if z >= 0 || w >= 0 {
+                    horizontal(pixels,start+8,step,side == 16,i16x8::from_array([z,z,z,z,w,w,w,w]),al,be);
+                }
+            }
+            return;
+        }
+    }
     // The four strengths each cover a contiguous group of 1, 2 or 4
     // samples, including field boundaries. Skip an inactive group at once.
     let span = lines/4;
