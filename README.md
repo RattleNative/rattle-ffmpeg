@@ -98,7 +98,7 @@ The middle command runs entirely in Rattle. Use `-` instead of `decoded.yuv` to 
 - A CAVLC IDR slice can mix I_PCM, Intra16x16, and Intra4x4 macroblocks. The decoder supports vertical, horizontal, DC, and plane prediction for Intra16x16 and chroma, plus all nine Intra4x4 luma modes.
 - The decoder reads coded block patterns and uses neighboring coefficient counts to decode CAVLC residuals. It reconstructs luma and chroma DC and AC coefficients using inverse scaling and integer transforms. The CAVLC tables follow [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264/en) (August 2021), Tables 9-5 and 9-7 through 9-10.
 - The in-loop deblocking filter runs on the reconstructed Y, U, and V planes before cropping. It honors the slice alpha and beta offsets. Mode 1 disables filtering. Mode 2 filters edges within each slice and skips edges between slices. If the PPS omits filter controls, the decoder uses mode 0 with zero offsets.
-- Progressive CAVLC and CABAC I, P, and B pictures may contain multiple slices of the same type in raster order. Each slice can start mid-row. The decoder resets prediction and entropy state at each boundary, then filters the complete picture. Only reference pictures enter the reference buffer.
+- Progressive CAVLC and CABAC I, P, and B pictures may contain multiple slices of the same type in raster order. Progressive CABAC also supports mixed I/P anchors and mixed pictures containing B slices. Each slice can start mid-row. The decoder resets prediction and entropy state at each boundary, then filters the complete picture. Only reference pictures enter the reference buffer.
 - Arbitrary slice ordering and flexible macroblock ordering remain unsupported. An error after a valid picture can leave earlier frames on stdout. Named outputs follow the cleanup behavior above.
 
 ### Main profile CABAC
@@ -113,7 +113,7 @@ ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=3:d=1 \
 ffmpeg -v error -i main.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp main.yuv -
 ```
 
-The CABAC decoder handles Intra4x4 and Intra16x16 prediction in I and P pictures, including chroma residuals, cropping, and deblocking. Its probability tables follow ITU-T H.264 (August 2021), Tables 9-12 through 9-21, 9-44, and 9-45. P slices support all three CABAC initialization modes, including mixed skipped and coded macroblocks. CABAC I_PCM blocks preserve the raw planes and restart arithmetic decoding with the existing probability states.
+The CABAC decoder handles Intra4x4 and Intra16x16 prediction in I and P pictures, including chroma residuals, cropping, and deblocking. Its probability tables follow ITU-T H.264 (August 2021), Tables 9-12 through 9-23, 9-44, and 9-45. P slices support all three CABAC initialization modes, including mixed skipped and coded macroblocks. CABAC I_PCM blocks preserve the raw planes and restart arithmetic decoding with the existing probability states.
 
 ### P pictures and short-term references
 
@@ -138,7 +138,7 @@ P pictures require consecutive reference frames. The decoder accepts a replaceme
 
 ### Non-reference B pictures
 
-For progressive streams, the decoder supports spatial and temporal direct prediction with CAVLC in Main and Extended profiles and with CABAC in Main profile. Use picture order count type 0, at least two short-term reference slots, default reference list ordering for B slices, and unweighted biprediction. Reference B pictures, including hierarchical B references, remain unsupported.
+For progressive streams, the decoder supports spatial and temporal direct prediction with CAVLC in Main and Extended profiles and with CABAC in Main profile. Use picture order count type 0, at least two short-term reference slots, default reference list ordering for B slices, and unweighted biprediction. Mixed CABAC pictures containing B slices can become short-term references when they arrive in display order between pending anchors. Pictures made entirely of reference B slices and hierarchical B prediction remain unsupported.
 
 The decoder can hold up to two future reference pictures for display. B pictures must arrive in increasing display order. Each partition can use one reference list or the rounded average of both predictions. Temporal direct prediction scales the colocated motion vector using the distances between pictures. The decoder drains pending pictures at IDR boundaries and at the end of the stream.
 
@@ -156,7 +156,7 @@ ffmpeg -v error -i temporal.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f ra
 
 Picture-adaptive frame/field coding (PAFF) lets a stream switch between full frames and complementary fields. Use Main profile, CAVLC, picture order count type 0, default reference lists, and one to eight short-term reference frames. Each MP4 sample carries a frame or a single field. Fields must arrive top first, share a frame number, and advance in display order.
 
-The decoder supports I and P references, leading non-reference P pictures, and unweighted temporal direct B pictures between two anchors. Non-reference pictures require a single slice and unweighted prediction. CABAC fields and spatial direct B pictures in PAFF streams remain unsupported.
+The decoder supports I and P references, leading non-reference P pictures, and unweighted temporal direct B pictures between two anchors. Non-reference pictures require a single slice and unweighted prediction. Main profile CABAC supports separate I and P reference fields and single-slice temporal direct B fields. Switching between frames and fields requires CAVLC. Spatial direct B pictures in PAFF streams remain unsupported.
 
 The decoder adjusts chroma motion for opposite-parity references and filters each field separately. It interleaves the cropped top and bottom rows of each Y, U, and V plane without deinterlacing. It delays reference output so intervening pictures can appear in display order. A missing bottom field causes an error.
 
@@ -178,7 +178,7 @@ ffmpeg -v error -i mbaff.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvi
 
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **40 of 40 complete streams** in the pinned subset. All 4,010 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The extended run includes three additional CABAC streams that the decoder currently rejects. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **43 of 43 complete streams** in the pinned subset. All 4,110 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 

@@ -1,20 +1,22 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `ece093e` with a fixed subset of 40 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `bb7c4a5` with a fixed subset of 43 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 40 | 4,010 |
+| Complete byte match and upstream checksum match | 43 | 4,110 |
 | Rejected before successful completion | 0 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/d276950/docs/fate-h264.json) credited 28 streams and 2,816 frames. All 28 retained their decoded SHA-256 digests. The 12 new inputs add 1,194 frames.
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/c57822f/docs/fate-h264.json) credited 40 streams and 4,010 frames. All 40 retained their decoded SHA-256 digests. The three previously rejected inputs from the extended comparison now contribute 100 frames to the default run.
 
-| Added inputs | Streams | Frames |
-| --- | ---: | ---: |
-| CANL1 through CANL4 | 8 | 1,034 |
-| CACQP3 and CAQP1 | 2 | 100 |
-| CAPCM1 and CAPCMNL1 | 2 | 60 |
+| Newly passing input | Decoder coverage | Frames |
+| --- | --- | ---: |
+| CABAST3_Sony_E.jsv | Mixed I, P, and B slices in a non-reference picture | 25 |
+| CABASTBR3_Sony_B.jsv | Mixed reference pictures with different decoding and display orders | 25 |
+| CABREF3_Sand_D.264 | CABAC field pairs with temporal direct B prediction | 50 |
+
+Two handcrafted streams use the same mixed picture with different reference flags. A subsequent P picture must copy the most recent reference. A separate field test assigns different sample values to each parity and checks the rounded B predictions of 121 and 141. Both FFmpeg and the native decoder must reproduce the expected planes. Seven malformed cases cover inconsistent headers, invalid field initialization, and truncated data.
 
 The CAPCM streams exercise CABAC I_PCM blocks and end-of-sequence markers. A separate 16x16 fixture checks all 384 source bytes and rejects short planes, missing restart data, an invalid arithmetic offset, nonzero padding, and an end marker with extra payload.
 
@@ -28,7 +30,7 @@ Six generated MBAFF inter streams cover both field orders, one to three consecut
 
 The MBAFF tests include a handcrafted checkerboard of frame and field pairs. The left macroblocks carry PCM row values. Horizontal prediction on the right must reproduce every row in all three planes. A second IDR checks that the decoder releases the previous frame before resetting its reference buffer. Generated x264 streams exercise both field orders, cropping, and filter settings. The tests check the encoded headers and verify that disabling FFmpeg's filter changes the cropped fixture.
 
-The three field-coded inputs contain 82 fields. The harness compares 41 complete interlaced frames after weaving each field pair. An independent fixture uses chroma ramps to verify both directions of the quarter-row shift, vertical cropping, and plane order. Other tests exercise field pairing across frame number and picture order count wraps, IDR resets, and eight malformed or unsupported inputs.
+The three CAVLC field-coded inputs contain 82 fields. The harness compares 41 complete interlaced frames after weaving each field pair. An independent fixture uses chroma ramps to verify both directions of the quarter-row shift, vertical cropping, and plane order. Other tests exercise field pairing across frame number and picture order count wraps, IDR resets, and eight malformed or unsupported inputs.
 
 Generated x264 streams exercise spatial and temporal direct prediction in both entropy modes with one to three consecutive B pictures, cropping, and IDR transitions. Header traces verify the prediction mode, all three CABAC initialization settings, and mid-row slice starts. Tests corrupt the second B slice and check that the decoder removes named outputs and emits no incomplete pictures to stdout.
 
@@ -38,7 +40,7 @@ The generated tests also exercise both entropy modes with row-aligned slices, mi
 
 ## Reproduce the comparison
 
-Build from the repository root using the README instructions. The first comparison downloads about 18 MiB of media plus reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
+Build from the repository root using the README instructions. The first comparison downloads about 19 MiB of media plus reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
 
 ```sh
 ./build.sh
@@ -47,19 +49,9 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and exits successfully only when all 40 streams pass. The legacy `--regression` flag runs the same strict comparison.
+The last command writes `build/fate-h264.json` and exits successfully only when all 43 streams pass. The legacy `--regression` flag runs the same strict comparison.
 
-## Extended comparison
-
-Run `python3 tests/fate_h264.py --extended` to include the [three additional inputs](../tests/fate-h264-extra.sha256) evaluated during this expansion. The command writes `build/fate-h264-extended.json` separately. It applies the same checks and currently exits with status 1 because 40 of 43 streams pass.
-
-| Rejected input | Matching frames before rejection | Feature to investigate |
-| --- | ---: | --- |
-| CABAST3_Sony_E.jsv | 1 of 25 | Mixed I, P, and B slices in one picture |
-| CABASTBR3_Sony_B.jsv | 1 of 25 | Mixed slice types and reference B pictures |
-| CABREF3_Sand_D.264 | 0 of 50 | Field-coded CABAC pictures |
-
-These three inputs remain outside the default regression set. The extended comparison checks local FFmpeg against upstream checksums even when the native decoder emits no frames.
+The `--extended` option writes `build/fate-h264-extended.json`. Both modes currently cover the same 43 inputs. The harness checks local FFmpeg against upstream checksums even when the native decoder emits no frames.
 
 ## What counts as a pass
 
