@@ -2,6 +2,7 @@
 mod bits;
 mod deblock;
 mod intra;
+mod motion;
 mod picture;
 mod vlc;
 mod cavlc;

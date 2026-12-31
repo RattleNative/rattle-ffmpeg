@@ -1,0 +1,71 @@
+// H.264 section 8.4.2.2. Extend the coded picture before interpolation.
+fn sample(src: &[u8], w: i64, h: i64, x: i64, y: i64) -> i64 {
+    src[(y.max(0).min(h-1)*w + x.max(0).min(w-1)) as usize] as i64
+}
+
+fn taps(src: &[u8], w: i64, h: i64, x: i64, y: i64, dx: i64, dy: i64) -> i64 {
+    let weights = [1i64,-5,20,20,-5,1];
+    let mut sum = 0i64;
+    for k in 0..6 {
+        let d = k as i64 - 2;
+        sum += weights[k]*sample(src, w, h, x+d*dx, y+d*dy);
+    }
+    sum
+}
+
+fn half(src: &[u8], w: i64, h: i64, x: i64, y: i64, fx: i64, fy: i64) -> i64 {
+    if fx == 0 && fy == 0 { return sample(src,w,h,x,y); }
+    if fx == 0 || fy == 0 {
+        return ((taps(src,w,h,x,y,fx/2,fy/2)+16) >> 5).max(0).min(255);
+    }
+    // Keep the full horizontal precision for diagonal half samples.
+    let weights = [1i64,-5,20,20,-5,1];
+    let mut sum = 0i64;
+    for k in 0..6 {
+        sum += weights[k]*taps(src,w,h,x,y+k as i64-2,1,0);
+    }
+    ((sum+512) >> 10).max(0).min(255)
+}
+
+fn quarter(src: &[u8], w: i64, h: i64, x: i64, y: i64, fx: i64, fy: i64) -> i64 {
+    if fx%2 == 0 && fy%2 == 0 { return half(src,w,h,x,y,fx,fy); }
+    let (a,b) = if fx%2 == 1 && fy%2 == 1 {
+        (half(src,w,h,x,y+fy/2,2,0), half(src,w,h,x+fx/2,y,0,2))
+    } else if fx%2 == 1 {
+        (half(src,w,h,x,y,2,fy), half(src,w,h,x+fx/2,y,0,fy))
+    } else {
+        (half(src,w,h,x,y,fx,2), half(src,w,h,x,y+fy/2,fx,0))
+    };
+    (a+b+1) >> 1
+}
+
+pub fn predict(src: &[u8], dst: &mut [u8], stride: usize, col: usize, row: usize,
+               side: usize, mx: i64, my: i64) {
+    let w = stride as i64;
+    let h = (src.len()/stride) as i64;
+    let shift = if side == 16 { 2usize } else { 3usize };
+    let mask = (1i64 << shift)-1;
+    let fx = mx & mask;
+    let fy = my & mask;
+    let left = (col*side) as i64 + (mx >> shift);
+    for j in 0..side {
+        let at = (row*side+j)*stride + col*side;
+        let y = (row*side+j) as i64 + (my >> shift);
+        if fx == 0 && fy == 0 && left >= 0 && left+side as i64 <= w {
+            let start = (y.max(0).min(h-1)*w+left) as usize;
+            dst[at..at+side].copy_from_slice(&src[start..start+side]);
+            continue;
+        }
+        for i in 0..side {
+            let x = left+i as i64;
+            let value = if side == 16 {
+                quarter(src,w,h,x,y,fx,fy)
+            } else {
+                let a = (8-fx)*sample(src,w,h,x,y) + fx*sample(src,w,h,x+1,y);
+                let b = (8-fx)*sample(src,w,h,x,y+1) + fx*sample(src,w,h,x+1,y+1);
+                ((8-fy)*a+fy*b+32) >> 6
+            };
+            dst[at+i] = value as u8;
+        }
+    }
+}
