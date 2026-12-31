@@ -349,17 +349,20 @@ def check_scaling_lists(folder):
 
 
 def check_interlaced(folder):
-    for profile, cabac in [('main', 1), ('high', 0), ('high', 1)]:
+    for profile, cabac in [('main', 0), ('main', 1), ('high', 0), ('high', 1)]:
         for order in ('tff', 'bff'):
-            for mode in ('intra', 'forward', 'spatial'):
+            for mode in ('intra', 'forward', 'spatial', 'temporal'):
+                if profile == 'main' and not cabac and mode != 'temporal':
+                    continue
+                direct = mode in ('spatial', 'temporal')
                 path = folder / f'mbaff-{profile}-{cabac}-{order}-{mode}.mp4'
                 intra = mode == 'intra'
                 high = profile == 'high'
                 init = 2 if order == 'bff' else 1
                 params = (f'threads=1:ref=2:keyint={1 if intra else 24}:scenecut=0:'
                           f'8x8dct={int(high)}:cabac={cabac}:cabac-idc={init}:{order}=1:'
-                          f'weightp=0:weightb=0:bframes={2 if mode == "spatial" else 0}:'
-                          'b-pyramid=none:b-adapt=0:direct=spatial')
+                          f'weightp=0:weightb=0:bframes={2 if direct else 0}:'
+                          f'b-pyramid=none:b-adapt=0:direct={mode if direct else "spatial"}')
                 subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
                                 'testsrc2=s=192x108:r=16:d=1', '-vf',
                                 f'interlace=scan={order}:lowpass=off', '-c:v', 'libx264',
@@ -375,7 +378,7 @@ def check_interlaced(folder):
                         ('field_pic_flag', {0}),
                         ('delta_pic_order_cnt_bottom', {1 if order == 'tff' else -1}),
                         ('cabac_init_idc', {init} if cabac and not intra else set()),
-                        ('direct_spatial_mv_pred_flag', {1} if mode == 'spatial' else set())]:
+                        ('direct_spatial_mv_pred_flag', {int(mode == 'spatial')} if direct else set())]:
                     actual = {int(row.split()[-1]) for row in trace.splitlines() if f' {key} ' in row}
                     assert actual == values, (path.name, key, actual)
                 frame_size = 192*108*3//2
@@ -384,4 +387,4 @@ def check_interlaced(folder):
                 assert subprocess.check_output(command(path), timeout=10) == expected, path.name
                 if high and intra:
                     check_short_idr(path, folder / f'short-{path.name}', frame_size)
-    print('MBAFF intra, P, and spatial B pictures match FFmpeg in both field orders')
+    print('MBAFF intra, P, spatial B, and temporal B pictures match FFmpeg in both field orders')
