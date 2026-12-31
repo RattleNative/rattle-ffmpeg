@@ -23,9 +23,11 @@ def compare_raw(w, h, mode):
     frames = random.Random(w * h).randbytes(3 * (size if mode == 'yuv444p' else size // 2))
     args = arguments(w, h, mode=mode)
     expected = subprocess.check_output(['ffmpeg', '-v', 'error', *args], input=frames, timeout=10)
-    actual = subprocess.check_output([TOOL, *args], input=frames, timeout=10)
-    if not expected or actual != expected:
-        raise AssertionError((w, h, mode, len(actual), len(expected)))
+    for count in (None, 2, 3, 8):
+        flags = [] if count is None else ['-filter_threads', str(count)]
+        actual = subprocess.check_output([TOOL, *flags, *args], input=frames, timeout=10)
+        if not expected or actual != expected:
+            raise AssertionError((w, h, mode, count, len(actual), len(expected)))
 
 
 def check_raw(folder):
@@ -36,6 +38,11 @@ def check_raw(folder):
         compare_raw(w, h, 'half-nv12')
     for w, h in [(3, 3), (17, 11), (32, 16), (131, 65), (640, 360)]:
         compare_raw(w, h, 'yuv444p')
+    for count in ('0', '-1', '33', 'x'):
+        result = subprocess.run([TOOL, '-filter_threads', count, *arguments(4, 4)],
+                                input=bytes(24), capture_output=True, timeout=5)
+        if result.returncode != 2 or result.stdout:
+            raise AssertionError(count)
     path = folder / 'frames.yuv'
     dest = folder / 'out.nv12'
     path.write_bytes(bytes(range(24)))

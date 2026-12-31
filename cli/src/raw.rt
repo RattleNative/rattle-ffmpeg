@@ -11,11 +11,20 @@ pub struct Spec {
     width: usize,
     height: usize,
     mode: Mode,
+    threads: usize,
 }
 
 pub fn parse() -> Option<(String, Spec, String)> {
     let mut args = std::env::args().skip(1);
-    for arg in ["-f", "rawvideo", "-pix_fmt"].iter() {
+    let mut threads = 1usize;
+    let mut first = args.next()?;
+    if first.as_str() == "-filter_threads" {
+        threads = args.next()?.parse().ok()?;
+        if threads == 0 || threads > 32 { return None; }
+        first = args.next()?;
+    }
+    if first.as_str() != "-f" { return None; }
+    for arg in ["rawvideo", "-pix_fmt"].iter() {
         if args.next()?.as_str() != *arg { return None; }
     }
     let rgb = match args.next()?.as_str() {
@@ -55,7 +64,7 @@ pub fn parse() -> Option<(String, Spec, String)> {
     }
     let dest = args.next()?;
     if args.next().is_some() { return None; }
-    Some((path, Spec { width, height, mode }, dest))
+    Some((path, Spec { width, height, mode, threads }, dest))
 }
 
 fn interleave(u: &[u8], v: &[u8], uv: &mut [u8]) {
@@ -178,6 +187,7 @@ fn band(spec: Spec, frame: &[u8], row: usize, a: &mut [u8], b: &mut [u8], c: &mu
     }
 }
 
+#[unconfined]
 fn transform(spec: Spec, frame: &[u8], result: &mut [u8]) {
     let pixels = spec.width * spec.height;
     let (first, second) = match spec.mode {
@@ -188,7 +198,36 @@ fn transform(spec: Spec, frame: &[u8], result: &mut [u8]) {
     };
     let (a, rest) = result.split_at_mut(first);
     let (b, c) = rest.split_at_mut(second);
-    band(spec, frame, 0, a, b, c);
+    let rows = match spec.mode {
+        Mode::Bt709 => 1usize,
+        Mode::Nv12 => 2usize,
+        _ => 4usize,
+    };
+    let groups = spec.height / rows;
+    let count = spec.threads.min(groups);
+    if count == 1 {
+        band(spec, frame, 0, a, b, c);
+        return;
+    }
+    let sizes = (a.len()/groups, b.len()/groups, c.len()/groups);
+    std::thread::scope(|scope| {
+        let (mut aa, mut bb, mut cc) = (a, b, c);
+        let mut start = 0usize;
+        for i in 1..count {
+            let stop = groups * i / count;
+            let n = stop - start;
+            let (x, next_a) = aa.split_at_mut(n * sizes.0);
+            let (y, next_b) = bb.split_at_mut(n * sizes.1);
+            let (z, next_c) = cc.split_at_mut(n * sizes.2);
+            let row = start * rows;
+            scope.spawn(move || band(spec, frame, row, x, y, z));
+            aa = next_a;
+            bb = next_b;
+            cc = next_c;
+            start = stop;
+        }
+        band(spec, frame, start * rows, aa, bb, cc);
+    });
 }
 
 #[unconfined]

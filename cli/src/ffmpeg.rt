@@ -26,7 +26,7 @@ fn micros(text: &str) -> Option<i64> {
 fn input() -> Option<(String, Output, String)> {
     let mut args = std::env::args().skip(1);
     let first = args.next()?;
-    if first.as_str() == "-f" {
+    if first.as_str() == "-f" || first.as_str() == "-filter_threads" {
         let (path, spec, dest) = raw::parse()?;
         return Some((path, Output::Raw(spec), dest));
     }
@@ -149,6 +149,7 @@ fn help() {
     println!("       rffmpeg -f rawvideo -pix_fmt yuv420p -s WxH -i INPUT -pix_fmt nv12 -f rawvideo OUTPUT");
     println!("For half-size output, use -vf scale=iw/2:ih/2:flags=area before -pix_fmt yuv420p or -pix_fmt nv12.");
     println!("       rffmpeg -f rawvideo -pix_fmt rgb24 -s WxH -i INPUT -vf scale=out_color_matrix=bt709:out_range=tv -pix_fmt yuv444p -f rawvideo OUTPUT");
+    println!("Raw video accepts -filter_threads N before -f (1 to 32, default 1).");
     println!("Use a new file or specify -f FORMAT - for stdout.");
     println!("START and LENGTH are seconds. Clips expand to complete groups of pictures.");
 }
