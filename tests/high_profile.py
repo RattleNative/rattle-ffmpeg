@@ -32,6 +32,7 @@ def check_high(folder):
     check_pipeline(folder)
     check_post_idr_slots(folder)
     check_preflight_limit(folder)
+    check_preflight_byte_limit(folder)
     for mode in ('spatial', 'temporal'):
         for coder in (0, 1):
             check_inter8(folder, coder, 1, mode)
@@ -269,6 +270,8 @@ def check_preflight_limit(folder):
     assert b'AVC preflight: reading samples' not in result.stderr
     assert result.returncode == 0 and len(result.stdout) == 2049*16*128*3//2
 
+
+def check_preflight_byte_limit(folder):
     # Keep four otherwise eligible video samples. Pad only the final sample
     # with a length-prefixed filler NAL so the selected payload straddles 32 MiB.
     small = folder / 'byte-limit-source.mp4'
@@ -296,6 +299,11 @@ def check_preflight_limit(folder):
             out.write(b'\xff' * (filler-6))
             out.write(b'\x80')
             out.write(data[moov:])
+        sizes = subprocess.check_output([
+            'ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+            'packet=size', '-of', 'csv=p=0', padded], text=True, timeout=10)
+        packets = [int(size) for size in sizes.splitlines()]
+        assert len(packets) == 4 and sum(packets) == payload, packets
         result = traced_decode(padded, parallel=extra == 0)
         if extra:
             assert b'AVC preflight: reading samples' not in result.stderr
