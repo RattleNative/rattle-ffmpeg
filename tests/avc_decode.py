@@ -91,6 +91,7 @@ def check_decode(folder):
     check_skip(folder)
     check_motion(folder)
     check_inter_residuals(folder)
+    check_mixed_motion(folder)
     check_motion_rejections(folder)
 
 
@@ -460,3 +461,17 @@ def check_motion_rejections(folder):
         if result.returncode != 1 or dest.exists() or result.stdout:
             raise AssertionError(('unexpected P-slice rejection behavior', name))
     print('Rejected invalid P-slice references, skip runs, partitions, vectors, and residuals')
+
+
+def check_mixed_motion(folder):
+    for w, h in [(320, 180), (1920, 1080)]:
+        path = folder / f'mixed-motion-{w}.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                        f'testsrc2=s={w}x{h}:r=8:d=1', '-c:v', 'libx264',
+                        '-profile:v', 'baseline', '-qp', '18', '-x264-params',
+                        'threads=1:ref=1:scenecut=0:partitions=none:no-deblock=1', path],
+                       check=True, timeout=10)
+        actual = subprocess.check_output(command(path), timeout=10)
+        if len(actual) != 8*w*h*3//2 or actual != reference(path):
+            raise AssertionError(('mixed intra and motion prediction mismatch', w, h))
+    print('Mixed intra and inter prediction matches FFmpeg at 320x180 and 1920x1080')

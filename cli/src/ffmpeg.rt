@@ -146,7 +146,7 @@ fn process<W: std::io::Write + Drop>(sink: W, input: &mut Option<std::fs::File>,
         Output::Raw(_) => None,
         Output::Decode => {
             let result = mp4::avc::decode(sink, file, movie);
-            if result.is_none() { eprintln!("Expected supported Baseline IDR pictures. Check the bitstream and output."); }
+            if result.is_none() { eprintln!("Expected supported Baseline I or P slices. Check the bitstream and output."); }
             result
         }
         Output::Adts => mp4::aac::extract(sink, file, movie),
