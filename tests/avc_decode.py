@@ -471,17 +471,20 @@ def check_motion_rejections(folder):
 
 
 def check_mixed_motion(folder):
-    for w, h in [(320, 180), (1920, 1080)]:
+    base = 'threads=1:ref=1:scenecut=0'
+    cases = [(320, 180, ['-qp', '18'], base),
+             (1920, 1080, ['-qp', '18'], base),
+             (352, 198, ['-crf', '24'], base + ':partitions=all')]
+    for w, h, rate, settings in cases:
         path = folder / f'mixed-motion-{w}.mp4'
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
                         f'testsrc2=s={w}x{h}:r=8:d=1', '-c:v', 'libx264',
-                        '-profile:v', 'baseline', '-qp', '18', '-x264-params',
-                        'threads=1:ref=1:scenecut=0:partitions=none:no-deblock=1', path],
+                        '-profile:v', 'baseline', *rate, '-x264-params', settings, path],
                        check=True, timeout=10)
         actual = subprocess.check_output(command(path), timeout=10)
         if len(actual) != 8*w*h*3//2 or actual != reference(path):
             raise AssertionError(('mixed intra and motion prediction mismatch', w, h))
-    print('Mixed intra and inter prediction matches FFmpeg at 320x180 and 1920x1080')
+    print('Filtered mixed intra and inter prediction matches FFmpeg with fixed QP and CRF')
 
 
 def check_p_filter(folder):
