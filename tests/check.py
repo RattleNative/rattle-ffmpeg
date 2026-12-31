@@ -34,8 +34,8 @@ def compare(path):
     print('match', path.name, len(packets), 'packets')
 
 
-def reject(path):
-    result = subprocess.run(commands(path)[0], capture_output=True, timeout=3)
+def reject(path, *options):
+    result = subprocess.run([ROOT / 'build/rffprobe', *options, path], capture_output=True, timeout=3)
     if result.returncode != 1 or result.stdout:
         raise AssertionError((path, result))
 
@@ -100,6 +100,20 @@ def check(folder, rounds):
                 data[:tail+16] + bytes(4) + data[tail+20:]):
         broken.write_bytes(buf)
         reject(broken)
+    for tag, offset, value in [
+            (b'stsz', 12, 0xffffffff),  # excessive sample count
+            (b'stsz', 16, 0),           # zero-length sample
+            (b'stsc', 12, 2),           # missing first chunk
+            (b'stsc', 16, 0),           # no samples per chunk
+            (b'stsc', 20, 2),           # unknown sample description
+            (b'stco', 12, 1),           # points into ftyp
+            (b'stco', 12, len(data)),   # beyond media
+            (b'stco', 16, 48)]:         # overlaps first chunk
+        modified = bytearray(data)
+        struct.pack_into('>I', modified, data.index(tag, moov) + offset, value)
+        broken.write_bytes(modified)
+        reject(broken, '-show_packets')
+    print('rejected 8 invalid sample tables')
     reject(folder / 'missing.mp4')
     print('rejected fragmented, missing and 7 malformed inputs')
     if rounds:
