@@ -12,6 +12,7 @@ pub struct Picture {
     visible_height: usize,
     frame_bits: usize,
     poc_bits: usize,
+    poc_delta: bool,
     pps: usize,
     qp: i64,
     chroma_offset: i64,
@@ -31,9 +32,20 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     s.take(16)?; // Constraint flags and level.
     let id = s.ue()?;
     let frame_bits = s.ue()? + 4;
-    let poc_bits = match s.ue()? {
-        0 => s.ue()? + 4,
-        2 => 0,
+    let (poc_bits, poc_delta) = match s.ue()? {
+        0 => (s.ue()? + 4, false),
+        1 => {
+            // Progressive I/P output stays in decode order. Consume the cycle
+            // offsets without building a display-order queue.
+            let delta = s.take(1)? == 0;
+            s.se()?;
+            s.se()?;
+            let cycle = s.ue()?;
+            if cycle > 255 { return None; }
+            for _ in 0..cycle { s.se()?; }
+            (0, delta)
+        }
+        2 => (0, false),
         _ => return None,
     };
     if id > 31 || frame_bits > 16 || poc_bits > 16 { return None; }
@@ -75,7 +87,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let buffer = super::dpb::new(width * height * 3 / 2, refs);
     let max_refs = if weighted == 0 && constrained == 0 { refs } else { 0 };
     Some(Picture { width, height, left, top, visible_width, visible_height,
-                   frame_bits, poc_bits, pps, qp, chroma_offset, filter_control, cabac,
+                   frame_bits, poc_bits, poc_delta, pps, qp, chroma_offset, filter_control, cabac,
                    max_refs, default_refs, next_frame: None, buffer })
 }
 
@@ -122,6 +134,7 @@ impl Picture {
             if self.max_refs == 0 || Some(frame) != self.next_frame { return None; }
             // Output stays in decode order. POC does not select short-term P references.
             bits.take(self.poc_bits)?;
+            if self.poc_delta { bits.se()?; }
             if inter {
                 active = if bits.take(1)? != 0 { bits.ue()? + 1 } else { self.default_refs };
                 if active > 16 { return None; }
@@ -132,6 +145,7 @@ impl Picture {
         } else {
             if !matches!(slice, 2 | 7) || frame != 0 || bits.ue()? > 65535 { return None; }
             bits.take(self.poc_bits)?;
+            if self.poc_delta { bits.se()?; }
             bits.take(1)?;
             self.next_frame = if bits.take(1)? == 0 { Some(1) } else { None };
         }
