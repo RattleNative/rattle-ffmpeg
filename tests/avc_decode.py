@@ -84,6 +84,7 @@ def check_decode(folder):
     check_cabac_texture(folder)
     check_cabac_inter(folder)
     check_slices(folder)
+    check_slice_filter(folder)
     check_tiles(folder)
     check_residuals(folder)
     check_texture(folder)
@@ -871,3 +872,23 @@ def check_slices(folder):
             if len(actual) != 8*192*108*3//2 or actual != reference(path):
                 raise AssertionError(('slice mismatch', settings, cabac))
     print('CAVLC and CABAC multi-slice I/P pictures match FFmpeg down to one block per slice')
+
+
+def intra_fragment(first, sign, control, qp=36, picture=0):
+    # One Intra16x16 block with a single signed DC level in each IDR slice.
+    header = ue(first) + ue(7) + ue(0) + '0000' + ue(picture) + '00' + se(qp-26)
+    header += ue(control) + ('' if control == 1 else se(0)*2)
+    return nal(0x65, pack(header + ue(3) + ue(0) + se(0) + '01' + sign + '11'))
+
+
+def check_slice_filter(folder):
+    results = []
+    for control in (0, 1, 2):
+        stream = motion_stream(2, 1) + intra_fragment(0, '0', control)
+        stream += intra_fragment(1, '1', control, qp=34)
+        path = folder / f'slice-filter-{control}.mp4'
+        compare_motion(path, stream, 768)
+        results.append(reference(path))
+    if results[0] == results[1] or results[1] != results[2]:
+        raise AssertionError('Expected only mode 0 to smooth the inter-slice edge')
+    print('Slice QP changes and all three filter boundary modes match FFmpeg')
