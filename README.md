@@ -1,6 +1,6 @@
 # rattle-ffmpeg
 
-Two native Rattle tools for local MP4 and M4A files. `rffprobe` reports metadata and packet indexes as JSON. `rffmpeg` repacks MP4 files and extracts H.264 video or AAC-LC audio. Both run without FFmpeg libraries or subprocesses. Stream copy preserves compressed samples without decoding or re-encoding them.
+Two native Rattle tools for local MP4 and M4A files. `rffprobe` reports metadata and packet indexes as JSON. `rffmpeg` cuts and repacks MP4 files and extracts H.264 video or AAC-LC audio. Both run without FFmpeg libraries or subprocesses. Stream copy preserves compressed samples without decoding or re-encoding them.
 
 ## Build and run
 
@@ -11,6 +11,7 @@ On Linux x86-64, the build looks for the [Rattle compiler and standard library](
 ./build/rffprobe video.mp4
 ./build/rffprobe -show_packets video.mp4
 ./build/rffmpeg -i video.mp4 -c copy -f mp4 - > faststart.mp4
+./build/rffmpeg -ss 0.95 -i video.mp4 -t 0.5 -c copy -f mp4 - > clip.mp4
 ./build/rffmpeg -i video.mp4 -an -c:v copy -f h264 - > video.h264
 ./build/rffmpeg -i video.mp4 -vn -c:a copy -f adts - > audio.aac
 ```
@@ -31,6 +32,16 @@ Inputs must be nonfragmented, with known positive durations, up to 256 audio or 
 - Without stss, every sample is a sync sample. Without ctts, PTS equals DTS.
 - The reader supports an optional unit-rate media edit with an optional leading empty edit. It adjusts the origin without trimming to the edit length. Delayed tracks can cause ffprobe to report a different duration from mvhd.
 - The index accepts up to two million nonempty samples. Each must lie within an mdat box and cannot overlap another sample. Metadata queries skip index expansion.
+
+## Keyframe-aligned MP4 clips
+
+Use `-ss` before the input to specify the start time and `-t` after the input to specify the duration. Both accept decimal seconds with up to six fractional digits. The duration must be positive.
+
+The writer includes whole groups of pictures (GOPs). It starts at the last sync sample at or before the requested start and stops just before the first sync sample at or after the requested end, or at the video end. For example, with sync samples every 0.8 seconds, the command above requests 0.95 to 1.45 seconds and produces 0.8 to 1.6 seconds. The tool prints the selected interval to stderr. **The clip can include footage before and after the requested interval.**
+
+Use a single avc1 video track with closed GOPs and optionally one mp4a audio track. The writer relies on the input sync table. It checks for reordered pictures crossing the cut and rejects unsupported ranges, including intervals with no overlapping samples on a required track. It rebuilds the timing, size, sync, and chunk tables, writes one sample per chunk using co64, and places moov before mdat. The clip omits unrelated movie metadata and sample groups.
+
+Audio samples that overlap the selected interval remain intact. The edit list accounts for partial leading samples and delayed audio. A player that ignores edits may present extra audio at the edges. Packet data stays byte-identical, but the audio decoder may lack preceding samples at a cut. The clip writer limits each track's accumulated sample duration and the movie duration to fewer than 4,294,967,295 ticks in their respective time bases.
 
 ## Fast-start MP4 remuxing
 
@@ -55,7 +66,7 @@ python3 tests/check.py
 python3 tests/check.py --bench 30
 ```
 
-Tests compare metadata and packet fields against ffprobe, sort packets by file position, and derive keyframe status from the K flag. Remux tests compare packet SHA-256 hashes, sizes, timestamps, durations, and flags. Extraction tests compare raw bytes with FFmpeg, including multiple GOPs, signed composition offsets, fast-start files, and four slices per picture.
+Tests compare metadata and packet fields against ffprobe, sort packets by file position, and derive keyframe status from the K flag. Clip tests compare source packet hashes, rebased timestamps, and decoded video frame checksums, then decode the complete clip with FFmpeg. Remux tests compare packet SHA-256 hashes, sizes, timestamps, durations, and flags. Extraction tests compare raw bytes with FFmpeg, including multiple GOPs, signed composition offsets, fast-start files, and four slices per picture.
 
 Historical measurements on an AMD Ryzen AI Max+ 395 running Linux x86-64 and FFmpeg n9.1 used two warmups and alternating timed runs. The table reports median wall time including process startup with stdout redirected to /dev/null.
 
