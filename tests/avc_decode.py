@@ -95,6 +95,7 @@ def check_decode(folder):
     check_rejections(folder)
     check_skip(folder)
     check_motion(folder)
+    check_weights(folder)
     check_reference_window(folder)
     check_multi(folder)
     check_reference_limit(folder)
@@ -386,11 +387,11 @@ def motion_idr(count, seed):
     return nal(0x65, data + b'\x80')
 
 
-def p_slice(frame, blocks, filtered=False, active=None, changes=None):
+def p_slice(frame, blocks, filtered=False, active=None, changes=None, weights=''):
     header = ue(0) + ue(5) + ue(0) + f'{frame%16:04b}'
     header += '0' if active is None else '1' + ue(active-1)
     header += '0' if changes is None else '1' + changes + ue(3)
-    header += '0' + se(0)
+    header += weights + '0' + se(0)
     header += '111' if filtered else ue(1)
     return nal(0x41, pack(header + blocks + '1'))
 
@@ -775,3 +776,23 @@ def check_cabac_inter(folder):
             if subprocess.check_output(command(path), timeout=10) != frames:
                 raise AssertionError(('CABAC P mismatch', init, refs))
     print('Coded CABAC P pictures match FFmpeg across initialization modes and reference counts')
+
+
+def check_weights(folder):
+    # Main profile CAVLC with explicit weights and a single short-term reference.
+    sps = bytes([77, 0x40, 30]) + pack(ue(0)*2 + ue(2) + ue(1) + '0' + ue(0)*2 + '11001')
+    pps = pack(ue(0)*2 + '00' + ue(0)*3 + '100' + ue(0)*3 + '1001')
+    first = nal(0x67, sps) + nal(0x68, pps) + motion_idr(1, 105)
+    weights = ue(0) + ue(1) + '1' + se(-1) + se(127) + '1' + se(3) + se(11) + se(1) + se(-5)
+    stream = first + p_slice(1, ue(1), weights=weights)
+    stream += p_slice(2, ue(1), weights=ue(7)*2 + '00')
+    stream += p_slice(3, inter_block(-3, 7), weights=weights)
+    path = folder / 'weighted-skip.mp4'
+    compare_motion(path, stream, 4*384)
+    data = subprocess.check_output(command(path), timeout=5)
+    expected = bytes(max(0, 127-v) for v in data[:256])
+    expected += bytes(min(255, (3*v+1)//2+11) for v in data[256:320])
+    expected += bytes(max(0, (v+1)//2-5) for v in data[320:384])
+    if data[384:1152] != expected*2:
+        raise AssertionError('Unexpected weighted skip or default weights')
+    print('Weighted skip, clipping, rounding, and fractional motion match FFmpeg')
