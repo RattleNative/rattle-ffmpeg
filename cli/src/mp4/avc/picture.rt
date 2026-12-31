@@ -214,6 +214,7 @@ impl Picture {
         let mut vectors = Vec::new();
         let cabac = self.params.cabac;
         let mut grids = super::arithmetic::history(if cabac { size/256 } else { 0 }, h.inter);
+        if h.inter && cabac && self.reorder() { self.colocated.resize(size/16,(0i16,0i16,0u8)); }
         if h.inter && !cabac { vectors.resize(size/16, (0i64,0i64,0u8)); }
         for i in 1..nals.len()+1 {
             // Look ahead one NAL. The next start bounds this slice, and
@@ -232,7 +233,7 @@ impl Picture {
                 let buffer = if h.inter { Some(&self.buffer) } else { None };
                 super::arithmetic::slice(&mut bits, luma, u, v, self.width, h.qp,
                                          self.params.chroma_offset, &mut quantizers,
-                                         buffer, &h.order[..h.active], &h.weights, dec, None,
+                                         buffer, &h.order[..h.active], &h.weights, dec, &mut self.colocated, None,
                                          &mut grids, h.first, end)?;
             } else if h.inter {
                 let run = bits.ue()?;
@@ -407,6 +408,7 @@ impl Picture {
                     if dec.terminate(&mut bits)? != (leading == size/256) { return None; }
                     if leading == size/256 {
                         bits.cabac_finish()?;
+                        if self.reorder() { self.colocated.resize(size/16,(0i16,0i16,129+order[0] as u8)); }
                         weights.skip(&mut self.buffer, order[0])?;
                         return Some(());
                     }
@@ -414,9 +416,10 @@ impl Picture {
                 let mut next = super::intra::zeros(size*3/2);
                 let (luma, chroma) = next.split_at_mut(size);
                 let (u,v) = chroma.split_at_mut(size/4);
+                if self.reorder() { self.colocated.resize(size/16,(0i16,0i16,0u8)); }
                 super::arithmetic::decode(&mut bits, luma, u, v, self.width, qp, self.params.chroma_offset,
                                          &mut quantizers, Some(&self.buffer), &order[..active], &weights,
-                                         dec, leading, idc != 1, a, b)?;
+                                         dec, &mut self.colocated, leading, idc != 1, a, b)?;
                 self.buffer.advance(Some(next), 0);
                 return Some(());
             }
@@ -447,7 +450,7 @@ impl Picture {
         if self.params.cabac {
             let dec = super::cabac::start(&mut bits, qp)?;
             super::arithmetic::decode(&mut bits, luma, u, v, self.width, qp, self.params.chroma_offset,
-                                      &mut quantizers, None, &[], &weights, dec, 0, false, a, b)?;
+                                      &mut quantizers, None, &[], &weights, dec, &mut self.colocated, 0, false, a, b)?;
         } else {
             let mut context = super::intra::context(size);
             intra_slice(&mut bits, luma, u, v, self.width, 0, size/256, qp, self.params.chroma_offset,
