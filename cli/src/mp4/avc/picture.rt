@@ -22,6 +22,7 @@ pub struct Picture {
     visible_width: usize,
     visible_height: usize,
     frame_bits: usize,
+    gaps: bool,
     poc_bits: usize,
     poc_delta: bool,
     cycle: Option<(i64,i64,i64)>,
@@ -83,7 +84,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     if id > 31 || frame_bits > 16 || poc_bits > 16 { return None; }
     let refs = s.ue()?;
     if refs > 16 { return None; }
-    s.take(1)?;
+    let gaps = s.take(1)? != 0;
     let width = (s.ue()? + 1) * 16;
     let height = (s.ue()? + 1) * 16;
     let interlaced = s.take(1)? == 0;
@@ -112,7 +113,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let buffer = super::dpb::new(width * height * 3 / 2, if fields { refs*2 } else { refs });
     let mut picture = Picture { width, height, fields, mbaff, mb_delta: [0i64;16], mb_first_bottom: None, mb_motion: Vec::new(), bottom: false, pending_field: Vec::new(), pending_b: false,
                    paired: [false;2], previous_top: Vec::new(), previous_bottom: Vec::new(), left, top, visible_width, visible_height,
-                   frame_bits, poc_bits, poc_delta, cycle, profile, sps: id, max_refs: refs,
+                   frame_bits, gaps, poc_bits, poc_delta, cycle, profile, sps: id, max_refs: refs,
                    direct8, pending: 0, older_motion: Vec::new(), current_poc: 0, baseline_gap: 0,
                    displayed: 0, distances: [0usize;16], colocated: Vec::new(),
                    sequence, has_sequence, params, other_pps: Vec::new(), next_frame: None, buffer };
@@ -301,6 +302,17 @@ impl Picture {
     fn assemble<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
         if nals.is_empty() || (self.mbaff && nals.len() != 1) { return None; }
         let mut bits = payload(nals[0])?;
+        if self.profile == 66 && self.gaps && nals[0][0]&31 == 1 {
+            // Infer missing references once per picture, before any slice
+            // resolves its list. The regular header still checks the PPS.
+            let frame = bits.peek_frame(self.frame_bits)?;
+            let modulus = 1usize << self.frame_bits;
+            let distance = (frame+modulus-self.next_frame?)%modulus;
+            if distance != 0 {
+                self.buffer.gap(distance,modulus)?;
+                self.next_frame = Some(frame);
+            }
+        }
         let mut h = self.header(nals[0], &mut bits)?;
         if h.first != 0 { return None; }
         let parity = bits.bottom_field;

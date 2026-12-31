@@ -397,8 +397,8 @@ def se(value):
     return ue(2*abs(value) - int(value > 0))
 
 
-def motion_stream(cols, rows, refs=1, constrained=0):
-    sps = bytes([66, 0xc0, 30]) + pack(ue(0)*2 + ue(2) + ue(refs) + '0' +
+def motion_stream(cols, rows, refs=1, constrained=0, gaps=0):
+    sps = bytes([66, 0xc0, 30]) + pack(ue(0)*2 + ue(2) + ue(refs) + str(gaps) +
                                        ue(cols-1) + ue(rows-1) + '11001')
     pps = pack(ue(0)*2 + '00' + ue(0)*3 + '000' + ue(0)*3 + f'1{constrained}01')
     return nal(0x67, sps) + nal(0x68, pps)
@@ -706,6 +706,13 @@ def check_adaptive_marking(folder):
         reject_packet(folder, first, name, skip(1, marking))
     reject_packet(folder, full, 'overfull reference buffer', skip(3, ops()))
     reject_packet(folder, pair, 'unassigned long index', skip(2, long_index=0))
+    # A gap changes PicNum distances but supplies no reference pixels.
+    gap = motion_stream(1, 1, refs=3, gaps=1)+pcm(0, 42, '00')
+    data = gap+p_slice(3, ue(1), changes=ue(0)+ue(2))+skip(4)
+    compare_ordered_planes(folder / 'reference-gap.mp4', data, bytes([42])*384*3)
+    reject_packet(folder, gap, 'prediction from a missing picture', skip(3))
+    reject_packet(folder, gap, 'repeated reference frame number', skip(0))
+    reject_packet(folder, gap, 'evicted by gap', p_slice(4, ue(1), changes=ue(0)+ue(3)))
     print('Adaptive marking, long-term list selection, sliding eviction, and resets match FFmpeg')
 
 
