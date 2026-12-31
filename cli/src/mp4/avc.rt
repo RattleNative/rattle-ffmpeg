@@ -1,5 +1,6 @@
 // Read length-prefixed avc1 samples for stream copy or native decoding.
 mod bits;
+mod deblock;
 mod intra;
 mod picture;
 mod vlc;
