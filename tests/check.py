@@ -17,16 +17,19 @@ def commands(path):
             ['ffprobe', '-v', 'error', '-show_entries', FIELDS, '-of', 'json', path]]
 
 
+def packet_commands(path):
+    return [[ROOT / 'build/rffprobe', '-show_packets', path],
+            ['ffprobe', '-v', 'error', '-show_entries', 'packet=stream_index,pos,size',
+             '-of', 'json', path]]
+
+
 def compare(path):
     ours, ref = [json.loads(subprocess.check_output(cmd, timeout=10)) for cmd in commands(path)]
     if ours != ref:
         raise AssertionError((path, ours, ref))
-    packets = json.loads(subprocess.check_output(
-        [ROOT / 'build/rffprobe', '-show_packets', path], timeout=10))['packets']
+    packets, reference = [json.loads(subprocess.check_output(cmd, timeout=10))['packets']
+                          for cmd in packet_commands(path)]
     fields = ['stream_index', 'pos', 'size']
-    reference = json.loads(subprocess.check_output(
-        ['ffprobe', '-v', 'error', '-show_entries', 'packet=' + ','.join(fields),
-         '-of', 'json', path], timeout=10))['packets']
     expected = [{k: p[k] for k in fields} for p in reference]
     expected.sort(key=lambda p: int(p['pos']))
     if packets != expected:
@@ -144,6 +147,12 @@ def check(folder, rounds):
         bench([[commands(av)[0][0], '-version'], ['ffprobe', '-version']], rounds)
         print('MP4 metadata')
         bench(commands(av), rounds)
+        audio = folder / 'long.m4a'
+        subprocess.run(ff + ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono',
+                             '-t', '600', '-c:a', 'aac', audio], check=True)
+        compare(audio)
+        print('10-minute AAC packet listing')
+        bench(packet_commands(audio), rounds)
 
 
 if __name__ == '__main__':
