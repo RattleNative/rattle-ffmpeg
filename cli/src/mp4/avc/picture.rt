@@ -136,8 +136,14 @@ impl Picture {
         let size = self.width * self.height;
         if inter {
             // An all-skip picture reuses every filtered sample. All edge strengths are zero.
-            if bits.ue()? != size/256 { return None; }
-            return bits.finish();
+            let run = bits.ue()?;
+            if run == size/256 { return bits.finish(); }
+            if run > size/256 || idc != 1 { return None; }
+            let mut next = Vec::new();
+            next.resize(self.pixels.len(), 0u8);
+            super::motion::decode(&mut bits, &self.pixels, &mut next, self.width, run)?;
+            self.pixels = next;
+            return Some(());
         }
         let (luma, chroma) = self.pixels.split_at_mut(size);
         let (u, v) = chroma.split_at_mut(size/4);

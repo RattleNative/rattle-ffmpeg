@@ -39,7 +39,7 @@ fn quarter(src: &[u8], w: i64, h: i64, x: i64, y: i64, fx: i64, fy: i64) -> i64 
     (a+b+1) >> 1
 }
 
-pub fn predict(src: &[u8], dst: &mut [u8], stride: usize, col: usize, row: usize,
+fn predict(src: &[u8], dst: &mut [u8], stride: usize, col: usize, row: usize,
                side: usize, mx: i64, my: i64) {
     let w = stride as i64;
     let h = (src.len()/stride) as i64;
@@ -68,4 +68,53 @@ pub fn predict(src: &[u8], dst: &mut [u8], stride: usize, col: usize, row: usize
             dst[at+i] = value as u8;
         }
     }
+}
+
+fn median(a: i64, b: i64, c: i64) -> i64 {
+    a.min(b).max(a.max(b).min(c))
+}
+
+fn predictor(vectors: &[(i64,i64)], cols: usize, skip: bool) -> (i64,i64) {
+    let i = vectors.len();
+    let left = i%cols != 0;
+    let a = if left { vectors[i-1] } else { (0i64,0i64) };
+    if i < cols { return if skip { (0,0) } else { a }; }
+    let b = vectors[i-cols];
+    if skip && ((a.0 == 0 && a.1 == 0) || (b.0 == 0 && b.1 == 0)) { return (0,0); }
+    let c = if i%cols+1 < cols { vectors[i-cols+1] }
+            else if left { vectors[i-cols-1] } else { return b; };
+    (median(a.0,b.0,c.0), median(a.1,b.1,c.1))
+}
+
+pub fn decode(bits: &mut super::bits::Bits, src: &[u8], dst: &mut [u8], width: usize,
+              mut run: usize) -> Option<()> {
+    let size = src.len()/3*2;
+    let count = size/256;
+    let cols = width/16;
+    let mut vectors = Vec::new();
+    let (y, chroma) = dst.split_at_mut(size);
+    let (u,v) = chroma.split_at_mut(size/4);
+    for i in 0..count {
+        if run > count-i { return None; }
+        let (px,py) = predictor(&vectors, cols, run != 0);
+        let (mx,my) = if run != 0 {
+            run -= 1;
+            (px,py)
+        } else {
+            if bits.ue()? != 0 { return None; } // P_L0_16x16
+            let dx = bits.se()?;
+            let dy = bits.se()?;
+            if dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767 { return None; }
+            if bits.ue()? != 0 { return None; }
+            if i+1 < count { run = bits.ue()?; }
+            (((px+dx+32768) & 65535)-32768, ((py+dy+32768) & 65535)-32768)
+        };
+        vectors.push((mx,my));
+        let col = i%cols;
+        let row = i/cols;
+        predict(&src[..size], y, width, col, row, 16, mx, my);
+        predict(&src[size..size+size/4], u, width/2, col, row, 8, mx, my);
+        predict(&src[size+size/4..], v, width/2, col, row, 8, mx, my);
+    }
+    bits.finish()
 }

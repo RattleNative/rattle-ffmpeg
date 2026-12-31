@@ -62,7 +62,8 @@ def pcm_fixture(folder, crop=False):
 def reference(path, skip_filter=False):
     options = ['-skip_loop_filter', 'all'] if skip_filter else []
     return subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', *options, '-i', path,
-                                    '-an', '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-'], timeout=10)
+                                    '-an', '-fps_mode', 'passthrough', '-enc_time_base', 'demux',
+                                    '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-'], timeout=10)
 
 
 def command(path, output='-'):
@@ -88,6 +89,7 @@ def check_decode(folder):
     check_mixed_pcm(folder)
     check_rejections(folder)
     check_skip(folder)
+    check_motion(folder)
 
 
 def encode(path, color, qp, size='64x48'):
@@ -343,3 +345,62 @@ def check_skip(folder):
     if len(actual) != 48*50*54*3//2 or actual != reference(path):
         raise AssertionError('P-skip mismatch')
     print('Cropped P-skip pictures match FFmpeg across frame number wrap and IDR resets')
+
+
+def se(value):
+    return ue(2*abs(value) - int(value > 0))
+
+
+def motion_stream(cols, rows):
+    sps = bytes([66, 0xc0, 30]) + pack(ue(0)*2 + ue(2) + ue(1) + '0' +
+                                       ue(cols-1) + ue(rows-1) + '11001')
+    pps = pack(ue(0)*2 + '00' + ue(0)*3 + '000' + ue(0)*3 + '1001')
+    return nal(0x67, sps) + nal(0x68, pps)
+
+
+def motion_idr(count, seed):
+    rng = random.Random(seed)
+    header = ue(0) + ue(7) + ue(0) + '0000' + ue(0) + '00' + se(0) + ue(1)
+    data = bytearray()
+    for _ in range(count):
+        data.extend(pack(header + ue(25)))
+        data.extend(rng.randbytes(384))
+        header = ''
+    return nal(0x65, data + b'\x80')
+
+
+def p_slice(frame, blocks):
+    header = ue(0) + ue(5) + ue(0) + f'{frame%16:04b}' + '000' + se(0) + ue(1)
+    return nal(0x41, pack(header + blocks + '1'))
+
+
+def inter_block(dx, dy, skip=0):
+    return ue(skip) + ue(0) + se(dx) + se(dy) + ue(0)
+
+
+def compare_motion(path, stream, size):
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', path],
+                   input=stream, check=True, timeout=10)
+    expected = reference(path)
+    actual = subprocess.check_output(command(path), timeout=10)
+    if len(actual) != size or actual != expected:
+        mismatch = next((i for i, pair in enumerate(zip(actual, expected))
+                         if pair[0] != pair[1]), None)
+        raise AssertionError(('motion mismatch', path.name, len(actual), mismatch))
+
+
+def check_motion(folder):
+    stream = motion_stream(1, 1)
+    for dy in range(-4, 4):
+        for dx in range(-4, 4):
+            stream += motion_idr(1, 42)
+            stream += p_slice(1, inter_block(dx, dy))
+    compare_motion(folder / 'phases.mp4', stream, 128*384)
+    stream = motion_stream(3, 2) + motion_idr(6, 31)
+    blocks = ''.join(inter_block(x, y) for x, y in
+                     [(8, -4), (2, 1), (-12, 6), (5, 2), (1, -3), (7, 9)])
+    stream += p_slice(1, blocks)
+    stream += p_slice(2, inter_block(-9, 12, 1) + inter_block(10, -5, 1) + ue(2))
+    stream += p_slice(3, ue(6))
+    compare_motion(folder / 'vectors.mp4', stream, 4*6*384)
+    print('All 64 chroma phases, luma interpolation, vector prediction, and skip runs match FFmpeg')
