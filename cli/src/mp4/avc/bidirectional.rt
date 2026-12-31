@@ -262,7 +262,15 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                 allow8 = vectors(bits,kind,None,col,row,pitch,&mut grids,active,colocated,direct8,use_spatial,
                         scales,refs,first,&[],&mut decoder,&mut diffs)?;
                 for by in row..row+4 {
-                    for bx in col..col+4 {
+                    // Coalesce only identical reference tags and vectors in both
+                    // lists. Direct mode can vary within an 8x8 partition.
+                    let mut bx = col;
+                    while bx < col+4 {
+                        let pos = by*pitch+bx;
+                        let mut span = 1usize;
+                        while bx+span < col+4 && grids[0][pos+span] == grids[0][pos]
+                              && grids[1][pos+span] == grids[1][pos] { span += 1; }
+                        if span == 3 { span = 2; }
                         let mut average = false;
                         for list in 0..2 {
                             let (mx,my,tag) = grids[list][by*pitch+bx];
@@ -271,14 +279,15 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                             let n = (tag-2) as usize;
                             let slot = lists[list][n];
                             let src = buffer.get(slot)?;
-                            motion::predict(&src[..size],y,width,bx,by,1,1,4,mx,my,average);
+                            motion::predict(&src[..size],y,width,bx,by,span,1,4,mx,my,average);
                             let my = if n%2 == 0 { my } else if let Some(bottom) = field {
                                 if bottom { my+2 } else { my-2 }
                             } else { my };
-                            motion::predict(&src[size..size+size/4],u,width/2,bx,by,1,1,2,mx,my,average);
-                            motion::predict(&src[size+size/4..],v,width/2,bx,by,1,1,2,mx,my,average);
+                            motion::predict(&src[size..size+size/4],u,width/2,bx,by,span,1,2,mx,my,average);
+                            motion::predict(&src[size+size/4..],v,width/2,bx,by,span,1,2,mx,my,average);
                             average = true;
                         }
+                        bx += span;
                     }
                 }
                 if !cabac && !skip { eight = context.inter(bits,y,u,v,width,col*4,row*4,&mut qp,offset,allow8)?; }
