@@ -3,7 +3,7 @@ use super::{Movie, Track, Region, child, packets, remux, aac, avc};
 use super::boxes::{put, begin, finish, inherit, duration};
 use super::packets::Packet;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Write};
 
 fn fields(buf: &mut Vec<u8>, name: &[u8], values: &[u32]) {
     let start = begin(buf, name);
@@ -137,27 +137,7 @@ fn traf(buf: &mut Vec<u8>, samples: &[Packet], shift: i64, size: &mut u64) -> Op
     Some(patch)
 }
 
-#[unconfined]
-fn payload(file: &mut File, buf: &mut Vec<u8>, samples: &[Packet]) -> Option<()> {
-    let mut i = 0usize;
-    while i < samples.len() {
-        let pos = samples[i].pos;
-        let mut end = pos + samples[i].size;
-        i += 1;
-        while i < samples.len() && samples[i].pos == end {
-            end += samples[i].size;
-            i += 1;
-        }
-        let at = buf.len();
-        buf.resize(at + (end - pos) as usize, 0u8);
-        file.seek(SeekFrom::Start(pos)).ok()?;
-        file.read_exact(&mut buf[at..]).ok()?;
-    }
-    Some(())
-}
-
-#[unconfined]
-fn fragment(file: &mut File, buf: &mut Vec<u8>, number: u32, video: &[Packet],
+fn fragment_header(buf: &mut Vec<u8>, number: u32, video: &[Packet],
             audio: &[Packet], vshift: i64, ashift: i64) -> Option<()> {
     buf.clear();
     let moof = begin(buf, b"moof");
@@ -174,8 +154,7 @@ fn fragment(file: &mut File, buf: &mut Vec<u8>, number: u32, video: &[Packet],
     }
     put(buf, size as u32 + 8);
     buf.extend_from_slice(b"mdat");
-    payload(file, buf, video)?;
-    payload(file, buf, audio)
+    Some(())
 }
 
 #[unconfined]
@@ -200,13 +179,22 @@ fn publish(file: &mut File, dir: &str, header: &[u8], segments: &[Segment],
     let tmp = format!("{}/index.tmp", dir);
     let dest = format!("{}/index.m3u8", dir);
     let mut buf = Vec::new();
+    let mut scratch = Vec::new();
+    scratch.resize(256 * 1024, 0u8);
     let mut v = 0usize;
     let mut a = 0usize;
     for (i, s) in segments.iter().enumerate() {
-        fragment(file, &mut buf, (i + 1) as u32, &video[v..s.video_end],
-                 &audio[a..s.audio_end], vshift, ashift)?;
+        let pictures = &video[v..s.video_end];
+        let sound = &audio[a..s.audio_end];
+        fragment_header(&mut buf, (i + 1) as u32, pictures, sound, vshift, ashift)?;
         let path = format!("{}/s{}.m4s", dir, i);
-        File::create_new(&path).ok()?.write_all(&buf).ok()?;
+        {
+            let mut out = BufWriter::new(File::create_new(&path).ok()?);
+            out.write_all(&buf).ok()?;
+            remux::copy_samples(&mut out, file, pictures, &mut scratch)?;
+            remux::copy_samples(&mut out, file, sound, &mut scratch)?;
+            out.flush().ok()?;
+        }
         let line = format!("#EXTINF:{}.{:06},\ns{}.m4s\n", s.length / 1000000, s.length % 1000000, i);
         list.push_str(line.as_str());
         if i + 1 == segments.len() { list.push_str("#EXT-X-ENDLIST\n"); }

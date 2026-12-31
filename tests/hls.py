@@ -69,6 +69,13 @@ def check_layouts(src):
                     '-c', 'copy', reverse], check=True, timeout=10)
     check_hls(reverse, '0.8', [24, 24, 24, 18])
 
+    # A video-only run spanning several scratch reads and a short tail.
+    large = src.with_name('long-run.mp4')
+    subprocess.run(['ffmpeg', '-v', 'error', '-i', src, '-an', '-c:v', 'libx264',
+                    '-qp', '0', '-g', '90', '-threads', '2', large], check=True, timeout=15)
+    assert large.stat().st_size > 512 * 1024
+    check_hls(large, '4', [90])
+
     data = src.read_bytes()
     first = data.index(b'stco', data.index(b'moov')) + 12
     second = data.index(b'stco', first) + 12

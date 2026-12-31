@@ -89,10 +89,18 @@ pub fn write_movie<W: Write + Drop>(output: W, file: &mut File, brands: &[u8], m
     out.write_all(moov).ok()?;
     out.write_all(b"\x00\x00\x00\x01mdat").ok()?;
     out.write_all(&mdat_size.to_be_bytes()).ok()?;
-    // Copy adjacent samples as a single range, even across track boundaries.
-    // A cut or unused padding can leave gaps that must never reach the output.
     let mut buf = Vec::new();
     buf.resize(256 * 1024, 0u8);
+    copy_samples(&mut out, file, index, &mut buf)?;
+    out.flush().ok()
+}
+
+#[unconfined]
+pub(super) fn copy_samples<W: Write>(out: &mut W, file: &mut File, index: &[packets::Packet],
+                                    buf: &mut [u8]) -> Option<()> {
+    // Copy adjacent samples as a single range, even across track boundaries.
+    // A cut or unused padding can leave gaps that must never reach the output.
+    if buf.is_empty() { return None; }
     let mut i = 0usize;
     while i < index.len() {
         let start = index[i].pos;
@@ -111,5 +119,5 @@ pub fn write_movie<W: Write + Drop>(output: W, file: &mut File, brands: &[u8], m
             remaining -= n;
         }
     }
-    out.flush().ok()
+    Some(())
 }
