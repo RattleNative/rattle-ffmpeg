@@ -59,6 +59,12 @@ pub fn start_inter(bits: &mut Bits, qp: i64, init: usize) -> Option<Decoder> {
         };
         dec.states[i] = state(m,n,qp);
     }
+    if bits.transform_mode {
+        for i in 0..37 {
+            let (m,n) = super::probability::INTER8[init][i];
+            dec.states[276+i] = state(m,n,qp);
+        }
+    }
     if bits.bottom_field.is_some() { field_states(&mut dec,qp,init+1); }
     Some(dec)
 }

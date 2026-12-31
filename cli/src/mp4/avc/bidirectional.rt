@@ -280,7 +280,7 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
             let mut filter_qp = qp as u8;
             if let Some(dec) = &mut decoder {
                 if skip { prev = 0; } else {
-                    let result = arithmetic::residual(dec,bits,&mut history,y,u,v,width,i,first,kind<23,32,qp,prev,offset)?;
+                    let result = arithmetic::residual(dec,bits,&mut history,y,u,v,width,i,first,kind<23,32,qp,prev,offset,false)?;
                     qp = result.0;
                     prev = result.1;
                     filter_qp = result.2;

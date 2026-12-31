@@ -32,6 +32,8 @@ def check_high(folder):
     check_residuals(folder, 1)
     for init in (0, 1):
         check_inter8(folder, 0, init)
+    for init in (0, 1, 2):
+        check_inter8(folder, 1, init)
     for cabac in (0, 1):
         stream = subprocess.check_output([
             'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=128x80:r=6:d=1',

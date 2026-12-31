@@ -46,7 +46,7 @@ pub fn difference(dec: &mut Decoder, bits: &mut Bits, base: usize, sum: usize) -
 pub fn predict(dec: &mut Decoder, bits: &mut Bits, buffer: &super::dpb::Buffer,
                order: &[usize], weights: &super::weight::Table, y: &mut [u8], u: &mut [u8], v: &mut [u8], width: usize,
                vectors: &mut [(i64,i64,u8)], diffs: &mut [(i64,i64,u8)],
-               x: usize, top: usize, kind: usize, skip: bool, first: usize) -> Option<()> {
+               x: usize, top: usize, kind: usize, skip: bool, first: usize) -> Option<bool> {
     let pitch = width/4;
     let groups = [1usize,2,2,4][kind];
     let w = if kind >= 2 { 2usize } else { 4usize };
@@ -93,5 +93,6 @@ pub fn predict(dec: &mut Decoder, bits: &mut Bits, buffer: &super::dpb::Buffer,
                               bx, by, bw, bh, skip, 2+index as u8, first, shift)?;
         }
     }
-    Some(())
+    // An 8x8 luma transform cannot span smaller prediction partitions.
+    Some(modes == [0usize;4])
 }

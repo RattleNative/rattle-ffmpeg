@@ -156,6 +156,7 @@ pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
         let x = (i%cols)*16;
         let y = (i/cols)*16;
         let mut inter = false;
+        let mut allow8 = true;
         if let Some(source) = buffer {
             let (left,top) = neighbors(&history.coded, i, cols, 0, 1, first);
             // The initial run has already been read to detect all-skip pictures.
@@ -165,7 +166,7 @@ pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
             let kind = if skip { 0usize } else { predicted::kind(&mut dec, bits)? };
             inter = kind < 5;
             if inter {
-                predicted::predict(&mut dec, bits, source, order, weights, luma, u, v, width,
+                allow8 = predicted::predict(&mut dec, bits, source, order, weights, luma, u, v, width,
                                    &mut history.vectors, &mut history.diffs, x/4, y/4, kind, skip, first)?;
             } else {
                 motion::fill(&mut history.vectors, width/4, x/4, y/4, 4, 4, (0,0,1));
@@ -181,7 +182,7 @@ pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
             motion::fill(&mut history.vectors,width/4,x/4,y/4,4,4,(0,0,1));
         }
         let base = if buffer.is_some() { 17usize } else { 0usize };
-        let result = residual(&mut dec,bits,history,luma,u,v,width,i,first,inter,base,qp,prev,offset)?;
+        let result = residual(&mut dec,bits,history,luma,u,v,width,i,first,inter,base,qp,prev,offset,allow8)?;
         qp = result.0;
         prev = result.1;
         quantizers.push(result.2);
@@ -199,7 +200,7 @@ pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
 pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
                 luma: &mut [u8], u: &mut [u8], v: &mut [u8], width: usize,
                 i: usize, first: usize, inter: bool, base: usize, mut qp: i64,
-                mut prev: usize, offset: i64) -> Option<(i64,usize,u8)> {
+                mut prev: usize, offset: i64, allow8: bool) -> Option<(i64,usize,u8)> {
     let cols = width/16;
     let x = i%cols*16;
     let y = i/cols*16;
@@ -254,6 +255,11 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
         intra::predict8(v, width/2, x/2, y/2, mode, first)?;
     }
     let (mask,cbp) = if large { (mask,cbp) } else { pattern(dec, bits, &history.patterns, i, cols, first)? };
+    if inter && bits.transform_mode && mask != 0 && allow8 {
+        let (a,b) = neighbors(&history.transforms, i, cols, 0, 1, first);
+        eight = dec.bin(bits, 276+a+b)? != 0;
+        history.transforms[i] = eight as u8;
+    }
     history.patterns[i] = (mask+16*cbp) as u8;
     let change = if large || history.patterns[i] != 0 { delta(dec, bits, prev)? } else { 0i64 };
     if change > 25 { return None; }
@@ -272,7 +278,7 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
         let at = py/4*(width/4)+px/4;
         if eight {
             if k%4 != 0 { continue; }
-            small::predict(luma, width, px, py, k/4, history.grid[at], first, 8)?;
+            if !inter { small::predict(luma, width, px, py, k/4, history.grid[at], first, 8)?; }
             if mask & (1usize << (k/4)) != 0 {
                 let mut block8 = [0i64;64];
                 dec.block8(bits, &mut block8)?;
