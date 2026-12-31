@@ -1,43 +1,55 @@
 // Raw frames have no headers. Reuse one input buffer across all frames.
 use std::io::{Read, Write};
 
+#[derive(Clone, Copy, Drop)]
+enum Mode { Nv12, Half, Bt709 }
+
 #[derive(Drop)]
 pub struct Spec {
     width: usize,
     height: usize,
-    half: bool,
+    mode: Mode,
 }
 
 pub fn parse() -> Option<(String, Spec, String)> {
     let mut args = std::env::args().skip(1);
-    for arg in ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s"].iter() {
+    for arg in ["-f", "rawvideo", "-pix_fmt"].iter() {
         if args.next()?.as_str() != *arg { return None; }
     }
+    let rgb = match args.next()?.as_str() {
+        "rgb24" => true,
+        "yuv420p" => false,
+        _ => return None,
+    };
+    if args.next()?.as_str() != "-s" { return None; }
     let size = args.next()?;
     let (w, h) = size.as_str().split_once('x')?;
     let width: usize = w.parse().ok()?;
     let height: usize = h.parse().ok()?;
     if width == 0 || height == 0 || width > 16384 || height > 16384 ||
-       width % 2 != 0 || height % 2 != 0 || width * height > 67108864 { return None; }
+       (!rgb && (width % 2 != 0 || height % 2 != 0)) || width * height > 67108864 { return None; }
     if args.next()?.as_str() != "-i" { return None; }
     let path = args.next()?;
-    let half = match args.next()?.as_str() {
-        "-pix_fmt" => false,
+    let (mode, format) = match args.next()?.as_str() {
+        "-pix_fmt" if !rgb => (Mode::Nv12, "nv12"),
         "-vf" => {
-            if width % 4 != 0 || height % 4 != 0 ||
-               args.next()?.as_str() != "scale=iw/2:ih/2:flags=area" ||
-               args.next()?.as_str() != "-pix_fmt" { return None; }
-            true
+            let filter = args.next()?;
+            if args.next()?.as_str() != "-pix_fmt" { return None; }
+            if rgb && filter.as_str() == "scale=out_color_matrix=bt709:out_range=tv" {
+                (Mode::Bt709, "yuv444p")
+            } else if !rgb && width % 4 == 0 && height % 4 == 0 &&
+                      filter.as_str() == "scale=iw/2:ih/2:flags=area" {
+                (Mode::Half, "yuv420p")
+            } else { return None; }
         }
         _ => return None,
     };
-    let format = if half { "yuv420p" } else { "nv12" };
     for arg in [format, "-f", "rawvideo"].iter() {
         if args.next()?.as_str() != *arg { return None; }
     }
     let dest = args.next()?;
     if args.next().is_some() { return None; }
-    Some((path, Spec { width, height, half }, dest))
+    Some((path, Spec { width, height, mode }, dest))
 }
 
 fn interleave(u: &[u8], v: &[u8], uv: &mut [u8]) {
@@ -61,30 +73,54 @@ fn downsample(src: &[u8], width: usize, dst: &mut [u8]) {
     }
 }
 
+// Limited-range BT.709 with Q15 coefficients. The bias matches rounding
+// to a six-bit fractional intermediate and then to eight-bit output.
+fn bt709(rgb: &[u8], y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
+    for i in 0..y.len() {
+        let r = rgb[3*i] as i32;
+        let g = rgb[3*i+1] as i32;
+        let b = rgb[3*i+2] as i32;
+        y[i] = (16 + ((5983*r + 20127*g + 2032*b + 16640) >> 15)) as u8;
+        u[i] = (128 + ((14392*b - 3298*r - 11094*g + 16640) >> 15)) as u8;
+        v[i] = (128 + ((14392*r - 13073*g - 1320*b + 16640) >> 15)) as u8;
+    }
+}
+
 #[unconfined]
 pub fn convert<R: Read + Drop, W: Write + Drop>(mut input: R, mut output: W, spec: Spec) -> Option<()> {
     let pixels = spec.width * spec.height;
     let mut frame = Vec::new();
-    frame.resize(pixels + pixels / 2, 0u8);
+    let rgb = matches!(spec.mode, Mode::Bt709);
+    frame.resize(if rgb { 3 * pixels } else { pixels + pixels / 2 }, 0u8);
     let mut result = Vec::new();
-    let size = if spec.half { frame.len() / 4 } else { pixels / 2 };
+    let size = match spec.mode {
+        Mode::Nv12 => pixels / 2,
+        Mode::Half => frame.len() / 4,
+        Mode::Bt709 => frame.len(),
+    };
     result.resize(size, 0u8);
     let mut any = false;
     loop {
         let n = input.read(&mut frame).ok()?;
         if n == 0 { break; }
         if n < frame.len() { input.read_exact(&mut frame[n..]).ok()?; }
-        let (y, chroma) = frame.split_at(pixels);
-        let (u, v) = chroma.split_at(pixels / 4);
-        if spec.half {
-            let (luma, chroma) = result.split_at_mut(pixels / 4);
-            let (cu, cv) = chroma.split_at_mut(pixels / 16);
-            downsample(y, spec.width, luma);
-            downsample(u, spec.width / 2, cu);
-            downsample(v, spec.width / 2, cv);
+        if rgb {
+            let (y, uv) = result.split_at_mut(pixels);
+            let (u, v) = uv.split_at_mut(pixels);
+            bt709(&frame, y, u, v);
         } else {
-            interleave(u, v, &mut result);
-            output.write_all(y).ok()?;
+            let (y, chroma) = frame.split_at(pixels);
+            let (u, v) = chroma.split_at(pixels / 4);
+            if matches!(spec.mode, Mode::Half) {
+                let (luma, chroma) = result.split_at_mut(pixels / 4);
+                let (cu, cv) = chroma.split_at_mut(pixels / 16);
+                downsample(y, spec.width, luma);
+                downsample(u, spec.width / 2, cu);
+                downsample(v, spec.width / 2, cv);
+            } else {
+                interleave(u, v, &mut result);
+                output.write_all(y).ok()?;
+            }
         }
         output.write_all(&result).ok()?;
         any = true;

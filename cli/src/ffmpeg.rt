@@ -134,6 +134,7 @@ fn help() {
     println!("       rffmpeg -ss START -i FILE.mp4 -t LENGTH -c copy [ -f mp4 ] OUTPUT.mp4");
     println!("       rffmpeg -f rawvideo -pix_fmt yuv420p -s WxH -i INPUT -pix_fmt nv12 -f rawvideo OUTPUT");
     println!("For half-size YUV420p, replace -pix_fmt nv12 with -vf scale=iw/2:ih/2:flags=area -pix_fmt yuv420p.");
+    println!("       rffmpeg -f rawvideo -pix_fmt rgb24 -s WxH -i INPUT -vf scale=out_color_matrix=bt709:out_range=tv -pix_fmt yuv444p -f rawvideo OUTPUT");
     println!("Use a new file or specify -f FORMAT - for stdout.");
     println!("START and LENGTH are seconds. Clips expand to complete groups of pictures.");
 }

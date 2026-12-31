@@ -7,13 +7,18 @@ TOOL = Path(__file__).resolve().parents[1] / 'build/rffmpeg'
 
 
 def arguments(width, height, path='-', dest='-', mode='nv12'):
+    if mode == 'yuv444p':
+        return ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{width}x{height}',
+                '-i', path, '-vf', 'scale=out_color_matrix=bt709:out_range=tv',
+                '-pix_fmt', mode, '-f', 'rawvideo', dest]
     filters = ['-vf', 'scale=iw/2:ih/2:flags=area'] if mode == 'yuv420p' else []
     return ['-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', f'{width}x{height}',
             '-i', path, *filters, '-pix_fmt', mode, '-f', 'rawvideo', dest]
 
 
 def compare_raw(w, h, mode):
-    frames = random.Random(w * h).randbytes(w * h * 3 // 2 * 3)
+    size = w * h * 3
+    frames = random.Random(w * h).randbytes(3 * (size if mode == 'yuv444p' else size // 2))
     args = arguments(w, h, mode=mode)
     expected = subprocess.check_output(['ffmpeg', '-v', 'error', *args], input=frames, timeout=10)
     actual = subprocess.check_output([TOOL, *args], input=frames, timeout=10)
@@ -26,6 +31,8 @@ def check_raw(folder):
         compare_raw(w, h, 'nv12')
     for w, h in [(16, 16), (20, 12), (64, 36), (132, 68), (640, 360)]:
         compare_raw(w, h, 'yuv420p')
+    for w, h in [(3, 3), (17, 11), (32, 16), (131, 65), (640, 360)]:
+        compare_raw(w, h, 'yuv444p')
     path = folder / 'frames.yuv'
     dest = folder / 'out.nv12'
     path.write_bytes(bytes(range(24)))
@@ -43,4 +50,4 @@ def check_raw(folder):
         result = subprocess.run([TOOL, *arguments(w, h)], input=b'', capture_output=True)
         if result.returncode != 2:
             raise AssertionError((w, h))
-    print('raw NV12 and half-size YUV420p match FFmpeg for 5 frame sizes each')
+    print('NV12, half-size YUV420p, and BT.709 YUV444p match FFmpeg for 5 frame sizes each')
