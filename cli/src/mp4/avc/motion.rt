@@ -101,11 +101,12 @@ fn predictor(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usize,
 }
 
 pub fn decode(bits: &mut super::bits::Bits, src: &[u8], dst: &mut [u8], width: usize,
-              mut run: usize, mut qp: i64, offset: i64) -> Option<()> {
+              mut run: usize, mut qp: i64, offset: i64, filter: bool, a: i64, b: i64) -> Option<()> {
     let size = src.len()/3*2;
     let count = size/256;
     let cols = width/16;
     let mut context = super::intra::context(size);
+    let mut quantizers = Vec::new();
     let mut vectors = Vec::new();
     vectors.resize(size/16, (0i64,0i64,0u8));
     let (y, chroma) = dst.split_at_mut(size);
@@ -119,6 +120,7 @@ pub fn decode(bits: &mut super::bits::Bits, src: &[u8], dst: &mut [u8], width: u
             let kind = bits.ue()?;
             if kind >= 5 {
                 context.reconstruct(bits, y, u, v, width, col*16, row*16, kind-5, &mut qp, offset)?;
+                if filter { quantizers.push(qp as u8); }
                 fill(&mut vectors, width/4, col*4, row*4, 4, 4, (0,0,1));
                 if i+1 < count { run = bits.ue()?; }
                 continue;
@@ -143,6 +145,14 @@ pub fn decode(bits: &mut super::bits::Bits, src: &[u8], dst: &mut [u8], width: u
             context.inter(bits, y, u, v, width, col*16, row*16, &mut qp, offset)?;
             if i+1 < count { run = bits.ue()?; }
         }
+        if filter { quantizers.push(qp as u8); }
     }
-    bits.finish()
+    bits.finish()?;
+    if filter {
+        let strengths = super::deblock::strengths(&vectors, context.luma_counts(), width/4);
+        super::deblock::plane(y, width, 16, &quantizers, 0, a, b, &strengths);
+        super::deblock::plane(u, width/2, 8, &quantizers, offset, a, b, &strengths);
+        super::deblock::plane(v, width/2, 8, &quantizers, offset, a, b, &strengths);
+    }
+    Some(())
 }

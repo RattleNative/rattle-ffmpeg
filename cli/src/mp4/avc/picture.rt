@@ -138,10 +138,11 @@ impl Picture {
             // An all-skip picture reuses every filtered sample. All edge strengths are zero.
             let run = bits.ue()?;
             if run == size/256 { return bits.finish(); }
-            if run > size/256 || idc != 1 { return None; }
+            if run > size/256 { return None; }
             let mut next = Vec::new();
             next.resize(self.pixels.len(), 0u8);
-            super::motion::decode(&mut bits, &self.pixels, &mut next, self.width, run, qp, self.chroma_offset)?;
+            super::motion::decode(&mut bits, &self.pixels, &mut next, self.width, run, qp,
+                                  self.chroma_offset, idc != 1, a, b)?;
             self.pixels = next;
             return Some(());
         }
@@ -169,9 +170,9 @@ impl Picture {
         bits.finish()?;
         // Intra prediction needs unfiltered neighbors throughout reconstruction.
         if idc != 1 {
-            super::deblock::plane(luma, self.width, 16, &quantizers, 0, a, b);
-            super::deblock::plane(u, self.width/2, 8, &quantizers, self.chroma_offset, a, b);
-            super::deblock::plane(v, self.width/2, 8, &quantizers, self.chroma_offset, a, b);
+            super::deblock::plane(luma, self.width, 16, &quantizers, 0, a, b, &[]);
+            super::deblock::plane(u, self.width/2, 8, &quantizers, self.chroma_offset, a, b, &[]);
+            super::deblock::plane(v, self.width/2, 8, &quantizers, self.chroma_offset, a, b, &[]);
         }
         Some(())
     }

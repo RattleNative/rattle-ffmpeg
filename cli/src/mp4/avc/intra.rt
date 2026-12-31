@@ -144,6 +144,8 @@ fn chroma(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
 }
 
 impl Context {
+    pub fn luma_counts(&self) -> &[u8] { &self.y }
+
     // CAVLC treats an adjacent I_PCM block as having 16 nonzero coefficients.
     // Prediction modes for all non-Intra4x4 neighbors default to DC.
     pub fn pcm(&mut self, stride: usize, col: usize, row: usize) {

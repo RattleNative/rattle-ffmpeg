@@ -59,8 +59,8 @@ def pcm_fixture(folder, crop=False):
     return path, expected
 
 
-def reference(path, skip_filter=False):
-    options = ['-skip_loop_filter', 'all'] if skip_filter else []
+def reference(path, skip_filter=None):
+    options = ['-skip_loop_filter', skip_filter] if skip_filter else []
     return subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', *options, '-i', path,
                                     '-an', '-fps_mode', 'passthrough', '-enc_time_base', 'demux',
                                     '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-'], timeout=10)
@@ -92,6 +92,7 @@ def check_decode(folder):
     check_motion(folder)
     check_inter_residuals(folder)
     check_mixed_motion(folder)
+    check_p_filter(folder)
     check_motion_rejections(folder)
 
 
@@ -253,7 +254,7 @@ def check_deblocking(folder):
                         '-x264-params', f'threads=1:keyint=1:deblock={offsets}', path],
                        check=True, timeout=10)
         expected = reference(path)
-        unfiltered = reference(path, skip_filter=True)
+        unfiltered = reference(path, skip_filter='all')
         if expected == unfiltered or len(expected) != len(unfiltered):
             raise AssertionError(('fixture did not exercise filtering', size, offsets))
         actual = subprocess.check_output(command(path), timeout=10)
@@ -330,7 +331,7 @@ def check_filter_qps(folder):
                    input=stream, check=True, timeout=10)
     actual = subprocess.check_output(command(path), timeout=5)
     expected = reference(path)
-    unfiltered = reference(path, skip_filter=True)
+    unfiltered = reference(path, skip_filter='all')
     if expected[:16*1536] != unfiltered[:16*1536] or expected == unfiltered:
         raise AssertionError('Unexpected filtering below or above the QP threshold')
     if len(actual) != 52*1536 or actual != expected:
@@ -475,3 +476,23 @@ def check_mixed_motion(folder):
         if len(actual) != 8*w*h*3//2 or actual != reference(path):
             raise AssertionError(('mixed intra and motion prediction mismatch', w, h))
     print('Mixed intra and inter prediction matches FFmpeg at 320x180 and 1920x1080')
+
+
+def check_p_filter(folder):
+    for qp, offsets in [(24, '0,0'), (32, '4,-2'), (44, '0,0'), (51, '0,0')]:
+        path = folder / f'p-filter-{qp}.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                        'testsrc2=s=320x180:r=8:d=1', '-c:v', 'libx264',
+                        '-profile:v', 'baseline', '-qp', str(qp), '-x264-params',
+                        f'threads=1:ref=1:scenecut=0:partitions=none:deblock={offsets}', path],
+                       check=True, timeout=10)
+        expected = reference(path)
+        # Keep the IDR filtered in both runs to isolate filtering of P pictures.
+        skipped = reference(path, skip_filter='nokey')
+        size = 320*180*3//2
+        if expected[:size] != skipped[:size] or expected == skipped:
+            raise AssertionError(('ineffective P filter fixture', qp))
+        actual = subprocess.check_output(command(path), timeout=10)
+        if len(actual) != 8*size or actual != expected:
+            raise AssertionError(('P filter mismatch', qp))
+    print('Filtered P pictures match FFmpeg across quantizers and slice offsets')
