@@ -118,7 +118,7 @@ impl Picture {
         let mut active = 1usize;
         let mut order = [0usize;16];
         if inter {
-            if self.cabac || self.max_refs == 0 || !matches!(slice, 0 | 5) || Some(frame) != self.next_frame { return None; }
+            if self.max_refs == 0 || !matches!(slice, 0 | 5) || Some(frame) != self.next_frame { return None; }
             active = if bits.take(1)? != 0 { bits.ue()? + 1 } else { self.default_refs };
             if active > 16 { return None; }
             self.buffer.list(&mut bits, &mut order[..active], 1usize << self.frame_bits)?;
@@ -130,6 +130,8 @@ impl Picture {
             bits.take(1)?;
             self.next_frame = if bits.take(1)? == 0 { Some(1) } else { None };
         }
+        let init = if inter && self.cabac { bits.ue()? } else { 0usize };
+        if init > 2 { return None; }
         let mut qp = self.qp + bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let idc = if self.filter_control { bits.ue()? } else { 0 };
@@ -143,6 +145,11 @@ impl Picture {
         let size = self.width * self.height;
         if inter {
             // An all-skip picture reuses every filtered sample. All edge strengths are zero.
+            if self.cabac {
+                super::cabac::all_skip(&mut bits, qp, init, size/256)?;
+                self.buffer.advance(None, order[0]);
+                return Some(());
+            }
             let run = bits.ue()?;
             if run == size/256 {
                 bits.finish()?;

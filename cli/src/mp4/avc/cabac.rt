@@ -1,4 +1,4 @@
-// Binary arithmetic decoding for progressive I slices (H.264 section 9.3).
+// Binary arithmetic decoding for progressive slices (H.264 section 9.3).
 use super::bits::Bits;
 use super::probability::{INTRA, RANGE, LPS};
 
@@ -9,18 +9,38 @@ pub struct Decoder {
     states: [usize;276],
 }
 
-pub fn start(bits: &mut Bits, qp: i64) -> Option<Decoder> {
+fn state(m: i64, n: i64, qp: i64) -> usize {
+    let pre = (((m*qp) >> 4)+n).clamp(1,126) as usize;
+    // The low bit holds the most probable symbol.
+    if pre < 64 { 2*(63-pre) } else { 2*(pre-64)+1 }
+}
+
+fn initialize(bits: &mut Bits) -> Option<Decoder> {
     bits.cabac_align()?;
     let offset = bits.take(9)?;
     if offset >= 510 { return None; }
-    let mut states = [0usize;276];
+    Some(Decoder { range: 510, offset, states: [0usize;276] })
+}
+
+pub fn start(bits: &mut Bits, qp: i64) -> Option<Decoder> {
+    let mut dec = initialize(bits)?;
     for i in 0..276 {
         let (m,n) = INTRA[i];
-        let pre = (((m*qp) >> 4)+n).clamp(1,126) as usize;
-        // The low bit holds the most probable symbol.
-        states[i] = if pre < 64 { 2*(63-pre) } else { 2*(pre-64)+1 };
+        dec.states[i] = state(m,n,qp);
     }
-    Some(Decoder { range: 510, offset, states })
+    Some(dec)
+}
+
+// All prior neighbors are skipped or unavailable, so mb_skip_flag always
+// uses context 11. Table 9-13 supplies one pair per cabac_init_idc.
+pub fn all_skip(bits: &mut Bits, qp: i64, init: usize, count: usize) -> Option<()> {
+    let mut dec = initialize(bits)?;
+    let (m,n) = [(23i64,33i64),(22,25),(29,16)][init];
+    dec.states[11] = state(m,n,qp);
+    for i in 0..count {
+        if dec.bin(bits, 11)? == 0 || dec.terminate(bits)? != (i+1 == count) { return None; }
+    }
+    bits.cabac_finish()
 }
 
 impl Decoder {

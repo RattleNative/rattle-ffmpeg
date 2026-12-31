@@ -80,6 +80,7 @@ def check_decode(folder):
     check_intra(folder)
     check_cabac(folder)
     check_cabac_rejections(folder)
+    check_cabac_skip(folder)
     check_tiles(folder)
     check_residuals(folder)
     check_texture(folder)
@@ -714,3 +715,24 @@ def check_cabac_rejections(folder):
         if result.returncode != 1 or dest.exists() or result.stdout:
             raise AssertionError(('invalid CABAC accepted', name))
     print('Rejected invalid CABAC alignment, offsets, truncation, and trailing data')
+
+
+def check_cabac_skip(folder):
+    for init in range(3):
+        path = folder / f'cabac-skip-{init}.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                        'color=orange:s=50x54:r=24:d=1', '-c:v', 'libx264',
+                        '-profile:v', 'main', '-qp', '24', '-x264-params',
+                        'threads=1:ref=1:keyint=20:scenecut=0:bframes=0:weightp=0:'
+                        f'cabac=1:cabac-idc={init}', path], check=True, timeout=10)
+        trace = subprocess.run(['ffmpeg', '-v', 'info', '-i', path, '-c', 'copy',
+                                '-bsf:v', 'trace_headers', '-f', 'null', '-'],
+                               check=True, capture_output=True, text=True, timeout=10)
+        values = [int(line.split()[-1]) for line in trace.stderr.splitlines()
+                  if 'cabac_init_idc' in line]
+        if values != [init]*22:
+            raise AssertionError(('unexpected CABAC P-slice initialization', init, values))
+        actual = subprocess.check_output(command(path), timeout=10)
+        if len(actual) != 24*50*54*3//2 or actual != reference(path):
+            raise AssertionError(('CABAC skip mismatch', init))
+    print('CABAC P-skip matches FFmpeg for all three initialization modes')
