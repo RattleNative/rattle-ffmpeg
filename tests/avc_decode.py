@@ -1401,9 +1401,9 @@ def check_mbaff_order(folder):
     first = nal(0x65, pack(idr+'0'+ue(25))+bytes([40])*384+
                 pack(ue(25))+bytes([40])*384+b'\x80')
 
-    def p_header(poc, reference=False):
+    def p_header(poc, reference=False, frame=1):
         marking = '0' if reference else ''
-        return ue(0)+ue(5)+ue(0)+f'00010{poc:04b}'+se(1)+'00'+marking+se(0)+ue(1)
+        return ue(0)+ue(5)+ue(0)+f'{frame:04b}0{poc:04b}'+se(1)+'00'+marking+se(0)+ue(1)
 
     def leading(poc, value):
         return nal(1, pack(p_header(poc)+ue(0)+'0'+ue(30))+bytes([value])*384+
@@ -1412,8 +1412,8 @@ def check_mbaff_order(folder):
     # The skipped top member inherits field coding from the coded bottom member.
     anchor = nal(0x41, pack(p_header(4, True)+ue(1)+'1'+ue(30))+bytes([200])*384+b'\x80')
 
-    def b_skip(poc=2, spatial=1, run=2):
-        header = ue(0)+ue(6)+ue(0)+f'00100{poc:04b}'+se(1)+f'{spatial}000'+se(0)+ue(1)
+    def b_skip(poc=2, spatial=1, run=2, frame=2):
+        header = ue(0)+ue(6)+ue(0)+f'{frame:04b}0{poc:04b}'+se(1)+f'{spatial}000'+se(0)+ue(1)
         return nal(1, pack(header+ue(run)+'1'))
 
     # A three-pixel anchor displacement gives one- and two-pixel B motion.
@@ -1436,6 +1436,17 @@ def check_mbaff_order(folder):
                 predicted.append(past if step == 0 else (past+future+1)//2)
             planes += predicted*32+bytes([128])*256
         compare_ordered_planes(folder / f'mbaff-motion-{sign}.mp4', data, planes)
+
+        # A later PCM anchor is decoded before both B pictures. Their motion
+        # must still come from the displaced anchor in the previous slot.
+        header = p_header(8, True, frame=2)
+        later = nal(0x41, pack(header+ue(0)+'0'+ue(30))+bytes([200])*384+
+                    pack(ue(0)+ue(30))+bytes([200])*384+b'\x80')
+        pending = prefix+ramp+moved+later
+        delayed = pending+b_skip(2, 0, frame=3)+b_skip(4, 0, frame=3)
+        compare_ordered_planes(folder / f'mbaff-delayed-{sign}.mp4', delayed,
+                               planes+bytes([200])*768)
+        reject_packet(folder, pending, 'B at pending anchor POC', b_skip(6, 0, frame=3))
 
     middle = b_skip()
     stream = prefix+first+leading(12, 12)+leading(14, 24)+anchor+middle+nal(11, b'')

@@ -6,19 +6,19 @@ use super::bits::Bits;
 
 // One row for frames and one per field parity. Field list indices alternate
 // between the same and opposite parity for each past reference frame.
-pub fn scales(ages: &[usize;16], deltas: &[i64;16], count: usize, behind: usize, delta: i64) -> Vec<[i64;33]> {
+pub fn scales(ages: &[usize;16], deltas: &[i64;16], count: usize, behind: usize, delta: i64, anchors: usize) -> Vec<[i64;33]> {
     let mut result = Vec::new();
     for mode in 0..3 {
         let mut row = [0i64;33];
         let step = if mode == 0 { 1usize } else { 2usize };
-        let future = if mode == 0 { deltas[0].min(0) } else if mode == 1 { 0i64 } else { deltas[0] };
+        let future = if mode == 0 { deltas[anchors-1].min(0) } else if mode == 1 { 0i64 } else { deltas[anchors-1] };
         let current = if mode == 0 { delta.min(0) } else if mode == 1 { 0i64 } else { delta };
-        for n in 0..(count-1)*step {
-            let slot = n/step+1;
+        for n in 0..(count-anchors)*step {
+            let slot = n/step+anchors;
             let past = if mode == 0 { deltas[slot].min(0) }
                        else if (mode+n)%2 == 0 { deltas[slot] } else { 0i64 };
             let age = ages[slot] as i64-past;
-            let td = (age+future).clamp(-128,127);
+            let td = (age+future-ages[anchors-1] as i64).clamp(-128,127);
             let tb = (age+current-behind as i64).clamp(-128,127);
             row[n+1] = if td == 0 { 256 } else {
                 let tx = (16384+td.max(-td)/2)/td;
@@ -269,7 +269,7 @@ impl Block {
         Some(false)
     }
 
-    fn predict(&self, buffer: &Buffer, grids: &[Vec<(i64,i64,u8)>;2], lists: usize,
+    fn predict(&self, buffer: &Buffer, grids: &[Vec<(i64,i64,u8)>;2], lists: usize, future: usize,
                luma: &mut [u8], cb: &mut [u8], cr: &mut [u8]) -> Option<()> {
         let (u,v,pitch) = self.local(4);
         let (x,y,step) = self.origin(16);
@@ -284,7 +284,7 @@ impl Block {
                     let n = (tag-2) as usize;
                     let index = n/step;
                     if index >= buffer.count() { return None; }
-                    let slot = if lists == 2 && list == 0 { (index+1)%buffer.count() } else { index };
+                    let slot = if lists == 2 { bidirectional::slot(list,index,buffer.count(),future,None) } else { index };
                     let src = buffer.get(slot)?;
                     let size = src.len()/3*2;
                     let parity = if self.field { (self.member+n)%2 } else { 0usize };
@@ -311,7 +311,7 @@ impl Block {
 
 pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
               offset: i64, filter: bool, a: i64, b: i64, buffer: Option<&Buffer>,
-              active: [usize;2], colocated: &mut Vec<(i16,i16,u8)>, anchor_delta: Option<i64>, scales: &[[i64;33]], init: Option<usize>) -> Option<()> {
+              active: [usize;2], colocated: &mut Vec<(i16,i16,u8)>, anchor_delta: Option<i64>, future: usize, scales: &[[i64;33]], init: Option<usize>) -> Option<()> {
     let size = pixels.len()/3*2;
     let (y,chroma) = pixels.split_at_mut(size);
     let (u,v) = chroma.split_at_mut(size/4);
@@ -423,12 +423,12 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
                 }
                 let row = if scales.is_empty() { &[][..] } else {
                     let mode = if field { member+1 } else { 0usize };
-                    let length = 1+(source.count()-1)*(if field { 2usize } else { 1usize });
+                    let length = 1+(source.count()-future)*(if field { 2usize } else { 1usize });
                     &scales[mode][..length]
                 };
                 allow8 = block.read_motion(bits,kind,skip,&active,&fields,&vectors,&mut tiles,colocated,
                                            &mut mapped,row,&mut decoder,&mut diffs)?;
-                block.predict(source,&tiles,lists,&mut luma,&mut cb,&mut cr)?;
+                block.predict(source,&tiles,lists,future,&mut luma,&mut cb,&mut cr)?;
                 if init.is_some() {
                     for list in 0..lists {
                         for j in 0..4 {
@@ -506,7 +506,7 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
                     if tag < 2 || tag == 255 { continue; }
                     let step = 1+fields[at/32] as usize;
                     let n = (tag-2) as usize;
-                    let slot = (n/step + (lists == 2 && list == 0) as usize)%source.count();
+                    let slot = if lists == 2 { bidirectional::slot(list,n/step,source.count(),future,None) } else { n/step };
                     let parity = (at/16+n)%step;
                     vectors[list][at].2 = 2+(slot*step+parity) as u8;
                 }
