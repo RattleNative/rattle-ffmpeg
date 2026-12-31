@@ -1,0 +1,59 @@
+// Raw frames have no headers. Reuse one input buffer across all frames.
+use std::io::{Read, Write};
+
+#[derive(Drop)]
+pub struct Spec {
+    pub width: usize,
+    pub height: usize,
+}
+
+pub fn parse() -> Option<(String, Spec, String)> {
+    let mut args = std::env::args().skip(1);
+    for arg in ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s"].iter() {
+        if args.next()?.as_str() != *arg { return None; }
+    }
+    let size = args.next()?;
+    let (w, h) = size.as_str().split_once('x')?;
+    let width: usize = w.parse().ok()?;
+    let height: usize = h.parse().ok()?;
+    if width == 0 || height == 0 || width > 16384 || height > 16384 ||
+       width % 2 != 0 || height % 2 != 0 || width * height > 67108864 { return None; }
+    if args.next()?.as_str() != "-i" { return None; }
+    let path = args.next()?;
+    for arg in ["-pix_fmt", "nv12", "-f", "rawvideo"].iter() {
+        if args.next()?.as_str() != *arg { return None; }
+    }
+    let dest = args.next()?;
+    if args.next().is_some() { return None; }
+    Some((path, Spec { width, height }, dest))
+}
+
+fn interleave(u: &[u8], v: &[u8], uv: &mut [u8]) {
+    for i in 0..u.len() {
+        uv[2*i] = u[i];
+        uv[2*i+1] = v[i];
+    }
+}
+
+#[unconfined]
+pub fn convert<R: Read + Drop, W: Write + Drop>(mut input: R, mut output: W, spec: Spec) -> Option<()> {
+    let pixels = spec.width * spec.height;
+    let mut frame = Vec::new();
+    frame.resize(pixels + pixels / 2, 0u8);
+    let mut uv = Vec::new();
+    uv.resize(pixels / 2, 0u8);
+    let mut any = false;
+    loop {
+        let n = input.read(&mut frame).ok()?;
+        if n == 0 { break; }
+        if n < frame.len() { input.read_exact(&mut frame[n..]).ok()?; }
+        let (y, chroma) = frame.split_at(pixels);
+        let (u, v) = chroma.split_at(pixels / 4);
+        interleave(u, v, &mut uv);
+        output.write_all(y).ok()?;
+        output.write_all(&uv).ok()?;
+        any = true;
+    }
+    if !any { return None; }
+    output.flush().ok()
+}

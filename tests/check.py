@@ -9,6 +9,7 @@ import tempfile
 from time import perf_counter_ns
 from clip import check_clip, reject_clip
 from outputs import check_outputs
+from raw import check_raw
 
 ROOT = Path(__file__).resolve().parents[1]
 FIELDS = 'stream=index,time_base,codec_type,codec_tag_string,width,height:format=size,duration'
@@ -149,6 +150,7 @@ def bench(pair, rounds):
 
 
 def check(folder, rounds):
+    check_raw(folder)
     av = folder / 'movie.mp4'
     ff = ['ffmpeg', '-nostdin', '-v', 'error']
     subprocess.run(ff + ['-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=3',

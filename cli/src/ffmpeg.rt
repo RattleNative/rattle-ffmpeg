@@ -1,8 +1,9 @@
 #![targets("x86_64-linux")]
 mod mp4;
+mod raw;
 
 #[derive(Drop)]
-enum Output { Adts, AnnexB, Mp4, Clip(i64, i64) }
+enum Output { Adts, AnnexB, Mp4, Clip(i64, i64), Raw(raw::Spec) }
 
 fn micros(text: &str) -> Option<i64> {
     let mut value = 0i64;
@@ -25,6 +26,10 @@ fn micros(text: &str) -> Option<i64> {
 fn input() -> Option<(String, Output, String)> {
     let mut args = std::env::args().skip(1);
     let first = args.next()?;
+    if first.as_str() == "-f" {
+        let (path, spec, dest) = raw::parse()?;
+        return Some((path, Output::Raw(spec), dest));
+    }
     let start = if first.as_str() == "-ss" {
         let time = micros(args.next()?.as_str())?;
         if args.next()?.as_str() != "-i" { return None; }
@@ -82,38 +87,38 @@ fn main() -> u8 {
         eprintln!("Invalid arguments. Run rffmpeg --help for usage.");
         return 2;
     };
-    let Ok(mut file) = std::fs::File::open(&path) else {
-        eprintln!("Cannot open {}", path);
-        return 1;
-    };
-    let Some(movie) = mp4::probe(&mut file) else {
-        eprintln!("Invalid or unsupported MP4: {}", path);
-        return 1;
-    };
     let result = if dest.as_str() == "-" {
-        process(std::io::stdout(), &mut file, &movie, output)
+        process(std::io::stdout(), &path, output)
     } else {
         let Ok(target) = std::fs::File::create_new(&dest) else {
             eprintln!("Cannot create {}. Choose a new, writable output path.", dest);
             return 1;
         };
-        let copied = process(target, &mut file, &movie, output);
+        let copied = process(target, &path, output);
         if copied.is_none() && std::fs::remove_file(&dest).is_err() {
             eprintln!("Could not remove incomplete output: {}", dest);
         }
         copied
     };
     if result.is_none() {
-        eprintln!("Stream copy failed. Check the track format and output.");
+        eprintln!("Processing failed. Check the input format and output.");
         return 1;
     }
     0
 }
 
 #[unconfined]
-fn process<W: std::io::Write + Drop>(sink: W, file: &mut std::fs::File,
-                                     movie: &mp4::Movie, output: Output) -> Option<()> {
+fn process<W: std::io::Write + Drop>(sink: W, path: &str, output: Output) -> Option<()> {
+    if let Output::Raw(spec) = output {
+        if path == "-" { return raw::convert(std::io::stdin(), sink, spec); }
+        return raw::convert(std::fs::File::open(path).ok()?, sink, spec);
+    }
+    let mut input = std::fs::File::open(path).ok()?;
+    let file = &mut input;
+    let metadata = mp4::probe(file)?;
+    let movie = &metadata;
     match output {
+        Output::Raw(_) => None,
         Output::Adts => mp4::aac::extract(sink, file, movie),
         Output::AnnexB => mp4::avc::extract(sink, file, movie),
         Output::Clip(start, length) => mp4::clip::cut(sink, file, movie, start, length),
@@ -127,6 +132,7 @@ fn help() {
     println!("       rffmpeg -i FILE.mp4 -an -c:v copy [ -f h264 ] OUTPUT.h264");
     println!("       rffmpeg -i FILE.mp4 -c copy [ -f mp4 ] OUTPUT.mp4");
     println!("       rffmpeg -ss START -i FILE.mp4 -t LENGTH -c copy [ -f mp4 ] OUTPUT.mp4");
+    println!("       rffmpeg -f rawvideo -pix_fmt yuv420p -s WxH -i INPUT -pix_fmt nv12 -f rawvideo OUTPUT");
     println!("Use a new file or specify -f FORMAT - for stdout.");
     println!("START and LENGTH are seconds. Clips expand to complete groups of pictures.");
 }

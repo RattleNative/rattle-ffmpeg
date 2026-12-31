@@ -1,0 +1,43 @@
+"""Compare deterministic raw frames against FFmpeg and check incomplete input."""
+from pathlib import Path
+import random
+import subprocess
+
+TOOL = Path(__file__).resolve().parents[1] / 'build/rffmpeg'
+
+
+def arguments(width, height, path='-', dest='-', mode='nv12'):
+    return ['-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', f'{width}x{height}',
+            '-i', path, '-pix_fmt', mode, '-f', 'rawvideo', dest]
+
+
+def compare_raw(w, h, mode):
+    frames = random.Random(w * h).randbytes(w * h * 3 // 2 * 3)
+    args = arguments(w, h, mode=mode)
+    expected = subprocess.check_output(['ffmpeg', '-v', 'error', *args], input=frames, timeout=10)
+    actual = subprocess.check_output([TOOL, *args], input=frames, timeout=10)
+    if not expected or actual != expected:
+        raise AssertionError((w, h, mode, len(actual), len(expected)))
+
+
+def check_raw(folder):
+    for w, h in [(2, 2), (14, 10), (32, 16), (66, 18), (640, 360)]:
+        compare_raw(w, h, 'nv12')
+    path = folder / 'frames.yuv'
+    dest = folder / 'out.nv12'
+    path.write_bytes(bytes(range(24)))
+    args = arguments(4, 4, path, dest)
+    subprocess.run([TOOL, *args], check=True)
+    if dest.read_bytes() != bytes([*range(16), 16, 20, 17, 21, 18, 22, 19, 23]):
+        raise AssertionError('unexpected UV order')
+    dest.unlink()
+    for raw in (b'', bytes(23), bytes(25)):
+        path.write_bytes(raw)
+        result = subprocess.run([TOOL, *args], capture_output=True, timeout=5)
+        if result.returncode != 1 or dest.exists():
+            raise AssertionError('expected cleanup on incomplete frame')
+    for w, h in [(0, 0), (1, 2), (8, 7), (16384, 16384), (2**64, 2)]:
+        result = subprocess.run([TOOL, *arguments(w, h)], input=b'', capture_output=True)
+        if result.returncode != 2:
+            raise AssertionError((w, h))
+    print('raw NV12 matches FFmpeg for 5 frame sizes')
