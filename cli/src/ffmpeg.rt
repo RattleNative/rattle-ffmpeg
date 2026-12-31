@@ -121,7 +121,7 @@ fn main() -> u8 {
     let result = if let Output::Hls(time) = output {
         mp4::hls::package(source.as_mut().unwrap(), dest.as_str(), time)
     } else if dest.as_str() == "-" {
-        process(std::io::stdout(), &mut source, output)
+        process(BinaryOutput, &mut source, output)
     } else {
         let Ok(target) = std::fs::File::create_new(&dest) else {
             eprintln!("Cannot create {}. Choose a new, writable output path.", dest);
@@ -184,4 +184,19 @@ fn help() {
     println!("Raw video accepts -filter_threads N before -f (1 to 32, default 1).");
     println!("Use a new file or specify -f FORMAT - for stdout.");
     println!("START and LENGTH are seconds. Clips expand to complete groups of pictures.");
+}
+
+// The binary CLI output never shares stdout with text. Avoid the line
+// buffer scanning every YUV chunk for a trailing newline.
+#[derive(Drop)]
+struct BinaryOutput;
+
+impl std::io::Write for BinaryOutput {
+    #[unconfined]
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        std::io::write_all(1,bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }

@@ -445,9 +445,14 @@ impl Picture {
         for divisor in [1usize, 2, 2].iter() {
             let stride = self.width / *divisor;
             let start = plane + (top / *divisor)*stride + self.left / *divisor;
-            for row in 0..self.visible_height / *divisor {
-                let at = start + row * stride;
-                output.write_all(&pixels[at..at + self.visible_width / *divisor]).ok()?;
+            let rows = self.visible_height / *divisor;
+            if self.width == self.visible_width {
+                output.write_all(&pixels[start..start+rows*stride]).ok()?;
+            } else {
+                for row in 0..rows {
+                    let at = start + row * stride;
+                    output.write_all(&pixels[at..at + self.visible_width / *divisor]).ok()?;
+                }
             }
             plane += stride * (height / *divisor);
         }
