@@ -27,6 +27,12 @@ def check_outputs(path):
         expected = run(args, '-')
         run(args, dest)
         run(args, dest, 1)
+        inferred = path.parent / ('inferred ' + name)
+        run(args[:-2], inferred)
+        if inferred.read_bytes() != expected:
+            raise AssertionError(('inferred', name))
+        run(args[:-2], inferred.with_suffix('.unknown'), 2)
+        run(args[:-2], '-', 2)
         if not expected or dest.read_bytes() != expected:
             raise AssertionError(name)
     run([*base, *mp4], path, 1)

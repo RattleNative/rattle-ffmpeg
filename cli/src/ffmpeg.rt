@@ -45,10 +45,20 @@ fn input() -> Option<(String, Output, String)> {
         }
     };
     if codec != "" && args.next()?.as_str() != codec { return None; }
-    for arg in ["copy", "-f", format].iter() {
-        if args.next()?.as_str() != *arg { return None; }
-    }
-    let dest = args.next()?;
+    if args.next()?.as_str() != "copy" { return None; }
+    let name = args.next()?;
+    let dest = if name.as_str() == "-f" {
+        if args.next()?.as_str() != format { return None; }
+        args.next()?
+    } else {
+        let suffix = match format {
+            "adts" => ".aac",
+            "h264" => ".h264",
+            _ => ".mp4",
+        };
+        if !name.as_str().ends_with(suffix) { return None; }
+        name
+    };
     if args.next().is_some() { return None; }
     Some((path, output, dest))
 }
@@ -56,11 +66,11 @@ fn input() -> Option<(String, Output, String)> {
 #[unconfined]
 fn main() -> u8 {
     let Some((path, output, dest)) = input() else {
-        eprintln!("Usage: rffmpeg -i FILE.mp4 -vn -c:a copy -f adts OUTPUT");
-        eprintln!("       rffmpeg -i FILE.mp4 -an -c:v copy -f h264 OUTPUT");
-        eprintln!("       rffmpeg -i FILE.mp4 -c copy -f mp4 OUTPUT");
-        eprintln!("       rffmpeg -ss START -i FILE.mp4 -t LENGTH -c copy -f mp4 OUTPUT");
-        eprintln!("Use - for stdout or a new output path.");
+        eprintln!("Usage: rffmpeg -i FILE.mp4 -vn -c:a copy [ -f adts ] OUTPUT.aac");
+        eprintln!("       rffmpeg -i FILE.mp4 -an -c:v copy [ -f h264 ] OUTPUT.h264");
+        eprintln!("       rffmpeg -i FILE.mp4 -c copy [ -f mp4 ] OUTPUT.mp4");
+        eprintln!("       rffmpeg -ss START -i FILE.mp4 -t LENGTH -c copy [ -f mp4 ] OUTPUT.mp4");
+        eprintln!("Use a new file or specify -f FORMAT - for stdout.");
         return 2;
     };
     let Ok(mut file) = std::fs::File::open(&path) else {
