@@ -1,20 +1,22 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `e2bf5d9` with a fixed subset of 28 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `92f60d4` with a fixed subset of 28 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 14 | 1,481 |
-| Rejected before successful completion | 14 | 0 |
+| Complete byte match and upstream checksum match | 17 | 1,834 |
+| Rejected before successful completion | 11 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/8c56ee0/docs/fate-h264.json) credited 8 streams and 431 frames. The same 28 inputs and upstream checksum files were used in both runs. All 8 previously passing streams retained their decoded SHA-256 digests.
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/a17fa3f/docs/fate-h264.json) credited 14 streams and 1,481 frames. The same 28 inputs and upstream checksum files were used in both runs. All 14 previously passing streams retained their decoded SHA-256 digests.
 
-| Newly passing inputs | Decoder change | Frames |
+| Newly passing input | Decoder coverage | Frames |
 | --- | --- | ---: |
-| BAMQ1_JVC_C, BAMQ2_JVC_C | Parse POC type 1 offsets | 60 |
-| BA2_Sony_F, CABA2_Sony_E, CABA3_TOSHIBA_E | Apply replacement picture parameter sets | 900 |
-| CVWP1_TOSHIBA_E | Apply per-reference prediction weights | 90 |
+| BASQP1_Sony_C | Multiple I slices with independent quantizers | 4 |
+| BA1_FT_C | Raster-ordered slices starting mid-row | 299 |
+| CVFC1_Sony_C | Multiple I and P slices with cropping | 50 |
+
+The generated tests also exercise both entropy modes with row-aligned slices, mid-row starts, and one macroblock per slice. Separate tests check the three filter modes and reject inconsistent slice headers without writing an incomplete picture.
 
 ## Reproduce the comparison
 
@@ -27,7 +29,7 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and **returns 1** until all streams pass. Use `python3 tests/fate_h264.py --regression` to allow the [14 recorded rejections](../tests/fate-rejections.txt). This mode still fails on a newly rejected sample, wrong bytes, a reference discrepancy, or a decoder crash. Remove a sample from the rejection list when support lands.
+The last command writes `build/fate-h264.json` and **returns 1** until all streams pass. Use `python3 tests/fate_h264.py --regression` to allow the [11 recorded rejections](../tests/fate-rejections.txt). This mode still fails on a newly rejected sample, wrong bytes, a reference discrepancy, or a decoder crash. Remove a sample from the rejection list when support lands.
 
 ## What counts as a pass
 
@@ -35,7 +37,7 @@ The last command writes `build/fate-h264.json` and **returns 1** until all strea
 2. Local FFmpeg decodes the original elementary stream with frame passthrough. The harness checks each frame size and zero-seeded Adler-32 against FFmpeg n7.1's [upstream framecrc records](https://github.com/FFmpeg/FFmpeg/tree/n7.1/tests/ref/fate), using the [H.264 test definitions](https://github.com/FFmpeg/FFmpeg/blob/n7.1/tests/fate/h264.mak). Only the pixel payload is compared.
 3. The native output must match the complete local reference byte for byte in the same order. The report includes a SHA-256 digest for each passing stream. The offline comparison tests inject a changed byte, wrong lengths, an incorrect local reference, and failed exits.
 
-A rejected stream can emit earlier pictures to stdout. The report counts matching frames at the same positions for diagnostics only. Two B-picture samples emitted reference pictures in decode order before rejection. The report records their zero-based display indices separately. Neither earns partial credit.
+A rejected stream can emit earlier pictures to stdout. The report counts matching frames at the same positions for diagnostics only. Three B-picture samples emitted reference pictures in decode order before rejection. The report records their zero-based display indices separately. None earns partial credit.
 
 ## Scope
 

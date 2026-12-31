@@ -1,10 +1,10 @@
 {
   "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
   "upstream": "n7.1",
-  "decoder_sha256": "5cdec3aac32fe703fb3a7325fe3746df981781b7665601a115692cf590c2c10c",
-  "passed": 14,
+  "decoder_sha256": "f6d079537d9f80656749b5d2f0e0e1d7d6afeff0e9569109a15b2a9fcd677252",
+  "passed": 17,
   "total": 28,
-  "passed_frames": 1481,
+  "passed_frames": 1834,
   "cases": [
     {
       "sample": "AUD_MW_E.264",
@@ -18,10 +18,11 @@
     {
       "sample": "BA1_FT_C.264",
       "frames": 299,
-      "emitted_bytes": 0,
-      "exit_code": 1,
-      "matched_frames": 0,
-      "status": "rejected"
+      "emitted_bytes": 45467136,
+      "exit_code": 0,
+      "matched_frames": 299,
+      "status": "pass",
+      "yuv_sha256": "f700884e840296d82357cbbe2d3b76b0304c750349e711d6ef341e03d1d29e39"
     },
     {
       "sample": "BA1_Sony_D.jsv",
@@ -79,10 +80,11 @@
     {
       "sample": "BASQP1_Sony_C.jsv",
       "frames": 4,
-      "emitted_bytes": 0,
-      "exit_code": 1,
-      "matched_frames": 0,
-      "status": "rejected"
+      "emitted_bytes": 152064,
+      "exit_code": 0,
+      "matched_frames": 4,
+      "status": "pass",
+      "yuv_sha256": "3dc1253bb64bd0411a0b4e41ec8dc95434c28f32e423f3fd4e5295c0ad7eba43"
     },
     {
       "sample": "BA_MW_D.264",
@@ -166,18 +168,24 @@
     {
       "sample": "CABACI3_Sony_B.jsv",
       "frames": 300,
-      "emitted_bytes": 0,
+      "emitted_bytes": 114048,
       "exit_code": 1,
-      "matched_frames": 0,
-      "status": "rejected"
+      "matched_frames": 1,
+      "status": "rejected",
+      "display_indices": [
+        0,
+        3,
+        6
+      ]
     },
     {
       "sample": "CVFC1_Sony_C.jsv",
       "frames": 50,
-      "emitted_bytes": 0,
-      "exit_code": 1,
-      "matched_frames": 0,
-      "status": "rejected"
+      "emitted_bytes": 3780000,
+      "exit_code": 0,
+      "matched_frames": 50,
+      "status": "pass",
+      "yuv_sha256": "a46560a7b2d32f1ed7c19b910fd94ac8df1d11b9ace0d05d2aeb5f7dfbe67689"
     },
     {
       "sample": "CVFI1_SVA_C.264",
