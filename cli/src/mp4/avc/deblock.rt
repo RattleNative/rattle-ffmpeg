@@ -69,7 +69,7 @@ pub fn edge(pixels: &mut [u8], start: usize, step: usize, along: usize, side: us
                9,10,11,13,14,16,18,20,23,25][i];
     for line in 0..lines {
         let bs = if strengths.is_empty() { if outer { 4u8 } else { 3u8 } }
-                 else { strengths[line*4/side] };
+                 else { strengths[line*4/lines] };
         if bs == 0 { continue; }
         let at = start+line*along;
         let p1 = pixels[at-2*step] as i64;
@@ -133,8 +133,8 @@ pub fn strengths(grid: &[(i64,i64,u8)], counts: &[u8], pitch: usize) -> Vec<u8> 
     paired_strengths(grid, &[], counts, pitch)
 }
 
-fn same(a: (i64,i64,u8), b: (i64,i64,u8)) -> bool {
-    a.2 == b.2 && distance(a.0,b.0) < 4 && distance(a.1,b.1) < 4
+fn same(a: (i64,i64,u8), b: (i64,i64,u8), field: bool) -> bool {
+    a.2 == b.2 && distance(a.0,b.0) < 4 && distance(a.1,b.1) < (if field { 2 } else { 4 })
 }
 
 // B partitions may use the same reference pair in opposite list order.
@@ -160,21 +160,29 @@ fn edge_strengths(grid: &[(i64,i64,u8)], second: &[(i64,i64,u8)], counts: &[u8],
                     if k == 0 && pos == 0 { result.push(0u8); continue; }
                     let q = y*pitch+x+k*step+line*along;
                     let p = q-step;
-                    let a = grid[p];
-                    let b = grid[q];
-                    let bs = if a.2 == 1 || b.2 == 1 {
-                        if k == 0 && (!field || direction == 0) { 4u8 } else { 3u8 }
-                    } else if counts[p] != 0 || counts[q] != 0 { 2 }
-                    else if second.is_empty() {
-                        // Vertical field motion spans twice the frame distance.
-                        if same(a,b) && (!field || distance(a.1,b.1) < 2) { 0 } else { 1 }
-                    } else if (same(a,b) && same(second[p],second[q])) ||
-                              (same(a,second[q]) && same(second[p],b)) { 0 }
-                    else { 1 };
+                    let bs = strength(grid,second,counts,p,q,k == 0 && (!field || direction == 0),false,field);
                     result.push(bs);
                 }
             }
         }
     }
     result
+}
+
+// Compare picture identities after reference list mapping. Mixed frame/field
+// edges always have at least strength one, even with identical motion.
+pub fn strength(grid: &[(i64,i64,u8)], second: &[(i64,i64,u8)], counts: &[u8],
+                p: usize, q: usize, strong: bool, mixed: bool, field: bool) -> u8 {
+    if grid.is_empty() || grid[p].2 == 1 || grid[q].2 == 1 {
+        return if strong { 4u8 } else { 3u8 };
+    }
+    if counts[p] != 0 || counts[q] != 0 { return 2; }
+    if mixed { return 1; }
+    let a = grid[p];
+    let b = grid[q];
+    if second.is_empty() {
+        if same(a,b,field) { 0 } else { 1 }
+    } else if (same(a,b,field) && same(second[p],second[q],field)) ||
+              (same(a,second[q],field) && same(second[p],b,field)) { 0 }
+    else { 1 }
 }

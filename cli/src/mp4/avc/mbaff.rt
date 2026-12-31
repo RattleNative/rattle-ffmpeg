@@ -289,23 +289,56 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
     }
     bits.finish()?;
     if filter {
-        filter_plane(y,width,16,&fields,&quantizers,0,a,b);
-        filter_plane(u,width/2,8,&fields,&quantizers,offset,a,b);
-        filter_plane(v,width/2,8,&fields,&quantizers,offset,a,b);
+        if let Some(source) = buffer {
+            // Convert list indices to frame slots and absolute field parity.
+            for list in 0..lists {
+                for at in 0..vectors[list].len() {
+                    let tag = vectors[list][at].2;
+                    if tag < 2 || tag == 255 { continue; }
+                    let step = 1+fields[at/32] as usize;
+                    let n = (tag-2) as usize;
+                    let slot = (n/step + (lists == 2 && list == 0) as usize)%source.count();
+                    let parity = (at/16+n)%step;
+                    vectors[list][at].2 = 2+(slot*step+parity) as u8;
+                }
+            }
+        }
+        filter_plane(y,width,16,&fields,&vectors,&history.y,&quantizers,0,a,b);
+        filter_plane(u,width/2,8,&fields,&vectors,&history.y,&quantizers,offset,a,b);
+        filter_plane(v,width/2,8,&fields,&vectors,&history.y,&quantizers,offset,a,b);
     }
     Some(())
+}
+
+// Four strengths per edge segment. A mixed vertical boundary visits half
+// the lines in each pass, so one strength covers two luma lines there.
+fn strengths(fields: &[u8], vectors: &[Vec<(i64,i64,u8)>;2], counts: &[u8],
+             cols: usize, x: usize, y: usize, step: usize, vertical: bool,
+             half: bool, strong: bool) -> [u8;4] {
+    let mut result = [0u8;4];
+    for k in 0..4 {
+        let col = if vertical { x } else { x+4*k };
+        let row = if vertical { y+k*step*(if half { 2usize } else { 4usize }) } else { y };
+        let q = grid_index(fields,cols,16,col,row);
+        let p = if vertical { grid_index(fields,cols,16,col-1,row) }
+                else { grid_index(fields,cols,16,col,row-step) };
+        result[k] = deblock::strength(&vectors[0],&vectors[1],counts,p,q,strong,
+                                      fields[p/32] != fields[q/32],fields[q/32] != 0);
+    }
+    result
 }
 
 // Filter in macroblock address order. A mixed edge can meet both members
 // of the neighboring pair, each with its own quantizer.
 fn filter_plane(plane: &mut [u8], stride: usize, side: usize, fields: &[u8],
-                qp: &[u8], offset: i64, a: i64, b: i64) {
+                vectors: &[Vec<(i64,i64,u8)>;2], counts: &[u8], qp: &[u8], offset: i64, a: i64, b: i64) {
     let cols = stride/side;
     for i in 0..qp.len() {
         let pair = i/2;
         let field = fields[pair] != 0;
         let block = Block { pair, member: i%2, cols, field };
         let (x,y,step) = block.origin(side);
+        let (lx,ly,_) = block.origin(16);
         let start = y*stride+x;
         let q = deblock::quantizer(qp[i],side,offset);
         if x > 0 {
@@ -315,12 +348,15 @@ fn filter_plane(plane: &mut [u8], stride: usize, side: usize, fields: &[u8],
                 let row = if field { part*side } else { part };
                 let neighbor = if mixed { 2*(pair-1)+part } else { i-2 };
                 let p = deblock::quantizer(qp[neighbor],side,offset);
+                let first = if field { part*16 } else { part };
+                let bs = strengths(fields,vectors,counts,cols,lx,ly+first,step.max(parts),true,mixed,true);
                 deblock::edge(plane,start+row*stride,1,stride*step.max(parts),side,side/parts,
-                              &[],true,(p+q+1)/2,a,b);
+                              &bs,true,(p+q+1)/2,a,b);
             }
         }
         for k in 1..side/4 {
-            deblock::edge(plane,start+4*k,1,stride*step,side,side,&[],false,q,a,b);
+            let bs = strengths(fields,vectors,counts,cols,lx+64*k/side,ly,step,true,false,false);
+            deblock::edge(plane,start+4*k,1,stride*step,side,side,&bs,false,q,a,b);
         }
         if y >= step {
             // A frame below a field pair needs one horizontal pass per parity.
@@ -330,12 +366,14 @@ fn filter_plane(plane: &mut [u8], stride: usize, side: usize, fields: &[u8],
                 let dy = step.max(passes);
                 let above = grid_index(fields,cols,side,x,y+parity-dy)/(side/4)/(side/4);
                 let p = deblock::quantizer(qp[above],side,offset);
+                let bs = strengths(fields,vectors,counts,cols,lx,ly+parity,dy,false,false,dy == 1);
                 deblock::edge(plane,start+parity*stride,stride*dy,1,side,side,
-                              &[],dy == 1,(p+q+1)/2,a,b);
+                              &bs,dy == 1,(p+q+1)/2,a,b);
             }
         }
         for k in 1..side/4 {
-            deblock::edge(plane,start+4*k*stride*step,stride*step,1,side,side,&[],false,q,a,b);
+            let bs = strengths(fields,vectors,counts,cols,lx,ly+64*k*step/side,step,false,false,false);
+            deblock::edge(plane,start+4*k*stride*step,stride*step,1,side,side,&bs,false,q,a,b);
         }
     }
 }

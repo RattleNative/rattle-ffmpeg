@@ -412,9 +412,8 @@ impl Picture {
         let qp = self.params.qp+bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let (idc,a,b) = filter_settings(&mut bits,self.params.filter_control)?;
-        if idc != 1 { return None; }
         let mut pixels = super::intra::zeros(self.buffer.latest().len());
-        super::mbaff::decode(&mut bits,&mut pixels,self.width,qp,self.params.chroma_offset,false,a,b,
+        super::mbaff::decode(&mut bits,&mut pixels,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
                              Some(&self.buffer),[forward,backward],&mut self.mb_motion,false)?;
         self.displayed = behind;
         self.write_pixels(output,&pixels)
@@ -565,9 +564,8 @@ impl Picture {
             self.mb_motion.clear();
             if idr { self.displayed = (1usize << (self.poc_bits-1))+1; }
             if inter {
-                if idc != 1 { return None; }
                 let mut next = super::intra::zeros(size*3/2);
-                super::mbaff::decode(&mut bits,&mut next,self.width,qp,self.params.chroma_offset,false,a,b,
+                super::mbaff::decode(&mut bits,&mut next,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
                                      Some(&self.buffer),[active,0],&mut self.mb_motion,true)?;
                 self.buffer.advance(Some(next),0);
                 return Some(());
