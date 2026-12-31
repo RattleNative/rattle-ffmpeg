@@ -114,6 +114,23 @@ fn pcm_plane(bits: &mut Bits, plane: &mut [u8], stride: usize,
     Some(())
 }
 
+#[derive(Drop)]
+struct Header {
+    first: usize,
+    idr: bool,
+    inter: bool,
+    identity: (usize,usize,usize,i64,usize),
+    next_frame: Option<usize>,
+    active: usize,
+    order: [usize;16],
+    weights: super::weight::Table,
+    qp: i64,
+    init: usize,
+    idc: usize,
+    a: i64,
+    b: i64,
+}
+
 impl Picture {
     // A replacement PPS takes effect before the next slice. Its sequence and
     // picture parameter set IDs must still identify the configured stream.
@@ -142,11 +159,10 @@ impl Picture {
         Some(())
     }
 
-    pub fn decode(&mut self, nal: &[u8]) -> Option<()> {
+    fn header(&self, nal: &[u8], bits: &mut Bits) -> Option<Header> {
         if nal[0] & 0x60 == 0 { return None; }
-        let mut bits = payload(nal)?;
         let idr = nal[0] & 31 == 5;
-        if bits.ue()? != 0 { return None; }
+        let first = bits.ue()?;
         let slice = bits.ue()?;
         if bits.ue()? != self.params.pps { return None; }
         let frame = bits.take(self.frame_bits)?;
@@ -154,37 +170,51 @@ impl Picture {
         let mut active = 1usize;
         let mut weights = super::weight::identity();
         let mut order = [0usize;16];
-        if !idr {
+        let id = if idr { bits.ue()? } else { 0usize };
+        if id > 65535 { return None; }
+        let poc = bits.take(self.poc_bits)?;
+        let delta = if self.poc_delta { bits.se()? } else { 0i64 };
+        let marking = if !idr {
             if self.max_refs == 0 || !self.params.allow_inter || Some(frame) != self.next_frame { return None; }
-            // Output stays in decode order. POC does not select short-term P references.
-            bits.take(self.poc_bits)?;
-            if self.poc_delta { bits.se()?; }
             if inter {
                 active = if bits.take(1)? != 0 { bits.ue()? + 1 } else { self.params.default_refs };
                 if active > 16 { return None; }
-                self.buffer.list(&mut bits, &mut order[..active], 1usize << self.frame_bits)?;
-                if self.params.weighted { weights.read(&mut bits, active)?; }
+                self.buffer.list(bits, &mut order[..active], 1usize << self.frame_bits)?;
+                if self.params.weighted { weights.read(bits, active)?; }
             } else if !matches!(slice, 2 | 7) { return None; }
             if bits.take(1)? != 0 { return None; } // Sliding-window marking only.
-            self.next_frame = Some((frame+1) % (1usize << self.frame_bits));
+            0usize
         } else {
-            if !matches!(slice, 2 | 7) || frame != 0 || bits.ue()? > 65535 { return None; }
-            bits.take(self.poc_bits)?;
-            if self.poc_delta { bits.se()?; }
-            bits.take(1)?;
-            self.next_frame = if bits.take(1)? == 0 { Some(1) } else { None };
-        }
+            if !matches!(slice, 2 | 7) || frame != 0 { return None; }
+            bits.take(2)?
+        };
+        let next_frame = if marking & 1 != 0 { None }
+                         else { Some((frame+1) % (1usize << self.frame_bits)) };
+        let identity = (frame,id,poc,delta,marking);
         let init = if inter && self.params.cabac { bits.ue()? } else { 0usize };
         if init > 2 { return None; }
-        let mut qp = self.params.qp + bits.se()?;
+        let qp = self.params.qp + bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let idc = if self.params.filter_control { bits.ue()? } else { 0 };
         if idc > 2 { return None; }
-        // With one slice, mode 2 has no inter-slice boundaries to skip.
         let (a, b) = if self.params.filter_control && idc != 1 {
             (2*bits.se()?, 2*bits.se()?)
         } else { (0i64, 0i64) };
         if a < -12 || a > 12 || b < -12 || b > 12 { return None; }
+        Some(Header { first, idr, inter, identity, next_frame, active, order, weights,
+                      qp, init, idc, a, b })
+    }
+
+    pub fn decode(&mut self, nal: &[u8]) -> Option<()> {
+        let mut bits = payload(nal)?;
+        let h = self.header(nal, &mut bits)?;
+        if h.first != 0 { return None; }
+        self.next_frame = h.next_frame;
+        let (inter,idr,init,active) = (h.inter,h.idr,h.init,h.active);
+        let (idc,a,b) = (h.idc,h.a,h.b);
+        let mut qp = h.qp;
+        let weights = h.weights;
+        let order = h.order;
         let mut quantizers = Vec::new();
         let size = self.width * self.height;
         if inter {
