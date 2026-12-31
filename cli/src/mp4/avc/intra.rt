@@ -149,6 +149,23 @@ fn chroma(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
     Some(())
 }
 
+// Each CAVLC subblock supplies every fourth coefficient in scan order.
+// Neighbor counts stay on the 4x4 grid even when the transform spans 8x8.
+fn residual8(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
+             grid: &mut [u8], qp: usize, first: usize) -> Option<()> {
+    let scan = bits.scan();
+    let mut coeff = [0i64;64];
+    for k in 0..4 {
+        let at = (y/4+k/2)*(stride/4)+x/4+k%2;
+        let nc = neighbor(grid, stride/4, at, 4, first);
+        let mut group = [0i64;16];
+        grid[at] = cavlc::block(bits, nc, 16, &mut group)? as u8;
+        for j in 0..16 { coeff[transform::SCAN8[4*j+k]] = group[scan[j]]; }
+    }
+    transform::add8(plane, stride, y*stride+x, qp, &mut coeff);
+    Some(())
+}
+
 impl Context {
     pub fn luma_counts(&self) -> &[u8] { &self.y }
 
@@ -204,8 +221,10 @@ impl Context {
             let value = if kind == 0 {
                 let pred = self.modes[(py/4)*pitch+px/4];
                 if eight {
-                    if mask != 0 { return None; }
                     small::predict(luma, stride, px, py, i/4, pred, self.first, 8)?;
+                    if mask & (1usize << (i/4)) != 0 {
+                        residual8(bits, luma, stride, px, py, &mut self.y, q, self.first)?;
+                    }
                     continue;
                 }
                 small::predict(luma, stride, px, py, i, pred, self.first, 4)?;

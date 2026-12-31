@@ -57,3 +57,58 @@ pub fn add(plane: &mut [u8], stride: usize, base: usize, qp: usize,
         }
     }
 }
+
+// Frame zigzag scan, H.264 Table 8-14.
+pub const SCAN8: [usize;64] = [
+     0, 1, 8,16, 9, 2, 3,10,17,24,32,25,18,11, 4, 5,
+    12,19,26,33,40,48,41,34,27,20,13, 6, 7,14,21,28,
+    35,42,49,56,57,50,43,36,29,22,15,23,30,37,44,51,
+    58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63
+];
+
+fn pass8(x: &mut [i64;64], s: usize) {
+    for i in 0..8 {
+        let k = i*(8/s);
+        let a0 = x[k]+x[k+4*s];
+        let a2 = x[k]-x[k+4*s];
+        let a4 = (x[k+2*s]>>1)-x[k+6*s];
+        let a6 = x[k+2*s]+(x[k+6*s]>>1);
+        let p = x[k+s];
+        let q = x[k+3*s];
+        let r = x[k+5*s];
+        let t = x[k+7*s];
+        let a1 = r-q-t-(t>>1);
+        let a3 = p+t-q-(q>>1);
+        let a5 = t-p+r+(r>>1);
+        let a7 = q+r+p+(p>>1);
+        let b1 = a1+(a7>>2);
+        let b3 = a3+(a5>>2);
+        let b5 = (a3>>2)-a5;
+        let b7 = a7-(a1>>2);
+        x[k] = a0+a6+b7;
+        x[k+s] = a2+a4+b5;
+        x[k+2*s] = a2-a4+b3;
+        x[k+3*s] = a0-a6+b1;
+        x[k+4*s] = a0-a6-b1;
+        x[k+5*s] = a2-a4-b3;
+        x[k+6*s] = a2+a4-b5;
+        x[k+7*s] = a0+a6-b7;
+    }
+}
+
+pub fn add8(plane: &mut [u8], stride: usize, base: usize, qp: usize, x: &mut [i64;64]) {
+    let scales = [[20i64,18,32,19,25,24], [22,19,35,21,28,26], [26,23,42,24,33,31],
+                  [28,25,45,26,35,33], [32,28,51,30,40,38], [36,32,58,34,46,43]];
+    let classes = [0usize,3,4,3, 3,1,5,1, 4,5,2,5, 3,1,5,1];
+    for i in 0..64 {
+        let class = classes[(i/8)%4*4+i%4];
+        let factor = scales[qp%6][class] << (qp/6);
+        x[i] = (x[i]*factor+2)>>2;
+    }
+    pass8(x, 1);
+    pass8(x, 8);
+    for i in 0..64 {
+        let at = base+(i/8)*stride+i%8;
+        plane[at] = (plane[at] as i64 + ((x[i]+32)>>6)).clamp(0,255) as u8;
+    }
+}
