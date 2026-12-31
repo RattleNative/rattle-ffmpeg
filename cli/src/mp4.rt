@@ -163,3 +163,4 @@ pub mod packets;
 pub mod aac;
 pub mod avc;
 pub mod remux;
+pub mod clip;

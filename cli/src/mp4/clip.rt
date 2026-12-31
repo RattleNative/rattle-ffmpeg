@@ -1,0 +1,59 @@
+// Select complete closed GOPs on the video presentation timeline.
+use super::{Movie, Region, Track, child, packets, read, remux};
+use super::packets::Packet;
+use std::fs::File;
+
+#[derive(Drop)]
+struct Span {
+    start: i64,
+    end: i64,
+    scale: i64,
+}
+
+fn rescale(ticks: i64, from: i64, to: i64) -> Option<i64> {
+    Some(ticks.checked_mul(to)?.checked_add(from / 2)? / from)
+}
+
+fn bounds(index: &[Packet], stream: usize, scale: i64, start: i64, length: i64) -> Option<Span> {
+    let request = rescale(start, 1000000, scale)?;
+    let stop = rescale(start.checked_add(length)?, 1000000, scale)?;
+    let mut first = None;
+    let mut next = None;
+    let mut last = 0i64;
+    let mut previous = i64::MIN;
+    for p in index.iter() {
+        if p.stream != stream { continue; }
+        if p.dts <= previous || p.duration == 0 { return None; }
+        previous = p.dts;
+        last = last.max(p.pts.checked_add(p.duration as i64)?);
+        if p.key && p.pts >= 0 {
+            if p.pts <= request { first = Some(p.pts); }
+            if p.pts >= stop && next.is_none() { next = Some(p.pts); }
+        }
+    }
+    if request >= last || stop <= request { return None; }
+    let start = first?;
+    let end = next.unwrap_or(last);
+    if end <= start || end - start >= 4294967295 { return None; }
+    Some(Span { start, end, scale })
+}
+
+fn select(index: Vec<Packet>, movie: &Movie, span: &Span) -> Option<Vec<Packet>> {
+    let mut result = Vec::new();
+    let mut active = false;
+    for p in index {
+        let track = &movie.tracks[p.stream];
+        if track.video {
+            if p.key { active = p.pts >= span.start && p.pts < span.end; }
+            // Reject open GOPs with pictures crossing a selected boundary.
+            if active != (p.pts >= span.start && p.pts < span.end) { return None; }
+            if active { result.push(p); }
+        } else {
+            let start = rescale(span.start, span.scale, track.scale as i64)?;
+            let end = rescale(span.end, span.scale, track.scale as i64)?;
+            let until = p.pts.checked_add(p.duration as i64)?;
+            if p.pts < end && until > start { result.push(p); }
+        }
+    }
+    Some(result)
+}
