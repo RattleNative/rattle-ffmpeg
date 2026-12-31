@@ -31,7 +31,7 @@ fn index(bits: &mut Bits, active: usize) -> Option<u8> {
 }
 
 // H.264 Tables 7-14 and 7-18. Decode all reference indices before any MVD.
-fn vectors(bits: &mut Bits, kind: usize, x: usize, y: usize, pitch: usize,
+pub fn vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y: usize, pitch: usize,
            grids: &mut [Vec<(i64,i64,u8)>;2], active: &[usize;2],
            colocated: &[(i16,i16,u8)], direct8: bool, use_spatial: bool, scales: &[i64;16], refs: usize, first: usize,
            decoder: &mut Option<Decoder>, diffs: &mut [Vec<(i64,i64,u8)>;2]) -> Option<()> {
@@ -42,7 +42,10 @@ fn vectors(bits: &mut Bits, kind: usize, x: usize, y: usize, pitch: usize,
     let mut shapes = [0usize;4];
     if kind == 22 {
         for i in 0..4 {
-            let sub = if let Some(dec) = decoder { dec.b_sub(bits)? } else { bits.ue()? };
+            let sub = if p_kind.is_some() {
+                // P subpartitions use list 0 with the same four shapes.
+                *[1usize,4,5,10].get(bits.ue()?)?
+            } else if let Some(dec) = decoder { dec.b_sub(bits)? } else { bits.ue()? };
             if sub > 12 { return None; }
             modes[i] = [0usize,1,2,3,1,1,2,2,3,3,1,2,3][sub];
             shapes[i] = [0usize,0,0,0,1,2,1,2,1,2,3,3,3][sub];
@@ -58,7 +61,7 @@ fn vectors(bits: &mut Bits, kind: usize, x: usize, y: usize, pitch: usize,
     for list in 0..2 {
         for i in 0..groups {
             if modes[i] & (1usize << list) != 0 {
-                tags[list][i] = if let Some(dec) = decoder {
+                tags[list][i] = if p_kind == Some(4) { 2u8 } else if let Some(dec) = decoder {
                     let bx = x+i*w%4;
                     let by = y+i*w/4*h;
                     let at = by*pitch+bx;
@@ -207,7 +210,7 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                 if !cabac { context.reconstruct(bits,y,u,v,width,col*4,row*4,kind-23,&mut qp,offset)?; }
                 for list in 0..2 { motion::fill(&mut grids[list],pitch,col,row,4,4,(0,0,1)); }
             } else {
-                vectors(bits,kind,col,row,pitch,&mut grids,active,colocated,direct8,use_spatial,
+                vectors(bits,kind,None,col,row,pitch,&mut grids,active,colocated,direct8,use_spatial,
                         scales,buffer.count()+1-future,first,&mut decoder,&mut diffs)?;
                 for by in row..row+4 {
                     for bx in col..col+4 {

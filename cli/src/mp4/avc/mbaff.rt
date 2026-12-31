@@ -119,7 +119,8 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
             block.load_grid(&fields,&history.u,&mut ctx.u,8,0);
             block.load_grid(&fields,&history.v,&mut ctx.v,8,0);
             let (x,top,stride) = block.local(16);
-            quantizers.push(picture::intra_block(bits,&mut luma,&mut cb,&mut cr,stride,
+            let kind = bits.ue()?;
+            quantizers.push(picture::intra_block(bits,kind,&mut luma,&mut cb,&mut cr,stride,
                                                   x/16,top/16,&mut qp,offset,&mut ctx)?);
             block.store(y,&luma,16);
             block.store(u,&cb,8);

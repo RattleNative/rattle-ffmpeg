@@ -160,10 +160,9 @@ struct Header {
     b: i64,
 }
 
-pub fn intra_block(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
+pub fn intra_block(bits: &mut Bits, kind: usize, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
                    width: usize, col: usize, row: usize, qp: &mut i64, offset: i64,
                    context: &mut super::intra::Context) -> Option<u8> {
-    let kind = bits.ue()?;
     if kind != 25 {
         context.reconstruct(bits, luma, u, v, width, col*16, row*16, kind, qp, offset)?;
         return Some(*qp as u8);
@@ -184,7 +183,8 @@ fn intra_slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
     for i in first..end {
         let col = i%(width/16);
         let row = i/(width/16);
-        quantizers.push(intra_block(bits,luma,u,v,width,col,row,&mut qp,offset,context)?);
+        let kind = bits.ue()?;
+        quantizers.push(intra_block(bits,kind,luma,u,v,width,col,row,&mut qp,offset,context)?);
     }
     bits.finish()
 }
