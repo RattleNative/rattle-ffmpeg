@@ -6,11 +6,22 @@ pub fn position(i: usize) -> (usize, usize) {
     (i%2 + 2*((i/4)%2), (i/2)%2 + 2*(i/8))
 }
 
-pub fn modes(bits: &mut Bits, grid: &mut [u8], stride: usize, x: usize, y: usize) -> Option<()> {
+// Coordinates can be pixels or 4x4 blocks. A raster-order slice can start
+// mid-row, so the top and top-left macroblocks may belong to different slices.
+pub fn available(x: usize, y: usize, stride: usize, side: usize, first: usize) -> (bool,bool,bool) {
+    let cols = stride/side;
+    let left = x > 0 && (y/side)*cols+(x-1)/side >= first;
+    let top = y > 0 && ((y-1)/side)*cols+x/side >= first;
+    let corner = left && top && ((y-1)/side)*cols+(x-1)/side >= first;
+    (left,top,corner)
+}
+
+pub fn modes(bits: &mut Bits, grid: &mut [u8], stride: usize, x: usize, y: usize, first: usize) -> Option<()> {
     for i in 0..16 {
         let (bx, by) = position(i);
         let at = (y+by)*stride + x+bx;
-        let pred = if x+bx == 0 || y+by == 0 { 2u8 }
+        let (left,top,_) = available(x+bx,y+by,stride,4,first);
+        let pred = if !left || !top { 2u8 }
                    else { grid[at-1].min(grid[at-stride]) };
         grid[at] = if bits.take(1)? == 1 { pred } else {
             let rem = bits.take(3)? as u8;
@@ -35,22 +46,24 @@ fn diagonal(line: &[i64;14], x: usize, y: usize, reverse: bool) -> i64 {
 }
 
 pub fn predict(plane: &mut [u8], stride: usize, x: usize, y: usize,
-               block: usize, mode: u8) -> Option<()> {
-    if y == 0 && !matches!(mode, 1 | 2 | 8) { return None; }
-    if x == 0 && !matches!(mode, 0 | 2 | 3 | 7) { return None; }
+               block: usize, mode: u8, first: usize) -> Option<()> {
+    let (left,top,corner) = available(x,y,stride,16,first);
+    if !corner && matches!(mode, 4 | 5 | 6) { return None; }
+    if !top && !matches!(mode, 1 | 2 | 8) { return None; }
+    if !left && !matches!(mode, 0 | 2 | 3 | 7) { return None; }
     let at = y*stride+x;
     let mut line = [128i64;14];
     let mut sum = 0i64;
     let mut count = 0i64;
-    if x > 0 && y > 0 { line[4] = plane[at-stride-1] as i64; }
-    if x > 0 {
+    if corner { line[4] = plane[at-stride-1] as i64; }
+    if left {
         for j in 0..4 {
             line[3-j] = plane[at+j*stride-1] as i64;
             sum += line[3-j];
         }
         count += 4;
     }
-    if y > 0 {
+    if top {
         for i in 0..4 {
             line[5+i] = plane[at-stride+i] as i64;
             sum += line[5+i];

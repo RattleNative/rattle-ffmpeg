@@ -25,17 +25,19 @@ fn planar(plane: &mut [u8], stride: usize, x: usize, y: usize, size: usize) -> O
     Some(())
 }
 
-pub fn predict16(plane: &mut [u8], stride: usize, x: usize, y: usize, kind: usize) -> Option<()> {
+pub fn predict16(plane: &mut [u8], stride: usize, x: usize, y: usize, kind: usize, first: usize) -> Option<()> {
+    let (left,top,corner) = small::available(x,y,stride,16,first);
+    if kind == 4 && !corner { return None; }
     if kind == 4 { return planar(plane, stride, x, y, 16); }
-    if (kind == 1 && y == 0) || (kind == 2 && x == 0) { return None; }
+    if (kind == 1 && !top) || (kind == 2 && !left) { return None; }
     let origin = y*stride + x;
     let mut sum = 0i64;
     let mut count = 0i64;
-    if x != 0 {
+    if left {
         for j in 0..16 { sum += plane[origin + j*stride - 1] as i64; }
         count += 16;
     }
-    if y != 0 {
+    if top {
         for i in 0..16 { sum += plane[origin - stride + i] as i64; }
         count += 16;
     }
@@ -58,18 +60,20 @@ pub fn chroma_qp(qp: i64) -> usize {
     q as usize
 }
 
-pub fn predict8(plane: &mut [u8], stride: usize, x: usize, y: usize, mode: usize) -> Option<()> {
+pub fn predict8(plane: &mut [u8], stride: usize, x: usize, y: usize, mode: usize, first: usize) -> Option<()> {
+    let (left,top,corner) = small::available(x,y,stride,8,first);
+    if (mode == 1 && !left) || (mode == 2 && !top) || (mode == 3 && !corner) { return None; }
     if mode == 3 { return planar(plane, stride, x, y, 8); }
     let base = y * stride + x;
     for by in 0..2 {
         for bx in 0..2 {
             let mut sum = 0i64;
             let mut count = 0i64;
-            if y > 0 && (x == 0 || by == 0 || bx == 1) {
+            if top && (!left || by == 0 || bx == 1) {
                 for i in 0..4 { sum += plane[base-stride+4*bx+i] as i64; }
                 count += 4;
             }
-            if x > 0 && (y == 0 || bx == 0 || by == 1) {
+            if left && (!top || bx == 0 || by == 1) {
                 for j in 0..4 { sum += plane[base+(4*by+j)*stride-1] as i64; }
                 count += 4;
             }
@@ -91,6 +95,7 @@ pub fn predict8(plane: &mut [u8], stride: usize, x: usize, y: usize, mode: usize
 // groups luma blocks by 8x8 quadrant.
 #[derive(Drop)]
 pub struct Context {
+    pub first: usize,
     modes: Vec<u8>,
     y: Vec<u8>,
     u: Vec<u8>,
@@ -106,26 +111,27 @@ pub fn zeros(size: usize) -> Vec<u8> {
 pub fn context(pixels: usize) -> Context {
     let mut modes = zeros(pixels/16);
     modes.fill(2);
-    Context { modes, y: zeros(pixels/16), u: zeros(pixels/64), v: zeros(pixels/64) }
+    Context { first: 0, modes, y: zeros(pixels/16), u: zeros(pixels/64), v: zeros(pixels/64) }
 }
 
-fn neighbor(grid: &[u8], width: usize, at: usize) -> usize {
+fn neighbor(grid: &[u8], width: usize, at: usize, side: usize, first: usize) -> usize {
+    let (left,top,_) = small::available(at%width,at/width,width,side,first);
     let mut sum = 0usize;
-    if at >= width { sum += grid[at-width] as usize; }
-    if at % width != 0 {
+    if top { sum += grid[at-width] as usize; }
+    if left {
         sum += grid[at-1] as usize;
-        if at >= width { return (sum+1)/2; }
+        if top { return (sum+1)/2; }
     }
     sum
 }
 
 fn residual(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
-            grid: &mut [u8], qp: usize, dc: Option<i64>, coded: bool) -> Option<()> {
+            grid: &mut [u8], qp: usize, dc: Option<i64>, coded: bool, side: usize, first: usize) -> Option<()> {
     let at = (y/4)*(stride/4)+x/4;
     let mut coeff = [0i64;16];
     let mut count = 0usize;
     if coded {
-        let nc = neighbor(grid, stride/4, at);
+        let nc = neighbor(grid, stride/4, at, side, first);
         count = cavlc::block(bits, nc, if dc.is_some() { 15 } else { 16 }, &mut coeff)?;
     }
     grid[at] = count as u8;
@@ -136,9 +142,9 @@ fn residual(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize
 }
 
 fn chroma(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
-          grid: &mut [u8], qp: usize, ac: bool, dc: &[i64;16]) -> Option<()> {
+          grid: &mut [u8], qp: usize, ac: bool, dc: &[i64;16], first: usize) -> Option<()> {
     for i in 0..4 {
-        residual(bits, plane, stride, x+4*(i%2), y+4*(i/2), grid, qp, Some(dc[i]), ac)?;
+        residual(bits, plane, stride, x+4*(i%2), y+4*(i/2), grid, qp, Some(dc[i]), ac, 2, first)?;
     }
     Some(())
 }
@@ -165,7 +171,7 @@ impl Context {
                        offset: i64) -> Option<()> {
         if kind > 24 { return None; }
         let pitch = stride/4;
-        if kind == 0 { small::modes(bits, &mut self.modes, pitch, x/4, y/4)?; }
+        if kind == 0 { small::modes(bits, &mut self.modes, pitch, x/4, y/4, self.first)?; }
         let mode = bits.ue()?;
         if mode > 3 || (mode == 1 && x == 0) || (mode == 2 && y == 0) { return None; }
         let (mask, cbp) = if kind == 0 {
@@ -184,8 +190,8 @@ impl Context {
         let q = *qp as usize;
         let mut dc = [0i64;16];
         if kind != 0 {
-            predict16(luma, stride, x, y, 1+(kind-1)%4)?;
-            let nc = neighbor(&self.y, pitch, (y/4)*pitch+x/4);
+            predict16(luma, stride, x, y, 1+(kind-1)%4, self.first)?;
+            let nc = neighbor(&self.y, pitch, (y/4)*pitch+x/4, 4, self.first);
             cavlc::block(bits, nc, 16, &mut dc)?;
             transform::luma_dc(&mut dc, q);
         }
@@ -195,13 +201,13 @@ impl Context {
             let py = y+4*by;
             let value = if kind == 0 {
                 let pred = self.modes[(py/4)*pitch+px/4];
-                small::predict(luma, stride, px, py, i, pred)?;
+                small::predict(luma, stride, px, py, i, pred, self.first)?;
                 None
             } else { Some(dc[by*4+bx]) };
-            residual(bits, luma, stride, px, py, &mut self.y, q, value, mask & (1usize << (i/4)) != 0)?;
+            residual(bits, luma, stride, px, py, &mut self.y, q, value, mask & (1usize << (i/4)) != 0, 4, self.first)?;
         }
-        predict8(u, stride/2, x/2, y/2, mode)?;
-        predict8(v, stride/2, x/2, y/2, mode)?;
+        predict8(u, stride/2, x/2, y/2, mode, self.first)?;
+        predict8(v, stride/2, x/2, y/2, mode, self.first)?;
         self.chroma_blocks(bits, u, v, stride, x, y, *qp + offset, cbp)
     }
 
@@ -219,7 +225,7 @@ impl Context {
         for i in 0..16 {
             if pattern & (1usize << (i/4)) == 0 { continue; }
             let (bx,by) = small::position(i);
-            residual(bits, luma, stride, x+4*bx, y+4*by, &mut self.y, *qp as usize, None, true)?;
+            residual(bits, luma, stride, x+4*bx, y+4*by, &mut self.y, *qp as usize, None, true, 4, self.first)?;
         }
         if pattern < 16 { return Some(()); }
         // The motion-compensated planes already contain the chroma prediction.
@@ -237,7 +243,7 @@ impl Context {
             transform::chroma_dc(&mut du, cq);
             transform::chroma_dc(&mut dv, cq);
         }
-        chroma(bits, u, stride/2, x/2, y/2, &mut self.u, cq, cbp == 2, &du)?;
-        chroma(bits, v, stride/2, x/2, y/2, &mut self.v, cq, cbp == 2, &dv)
+        chroma(bits, u, stride/2, x/2, y/2, &mut self.u, cq, cbp == 2, &du, self.first)?;
+        chroma(bits, v, stride/2, x/2, y/2, &mut self.v, cq, cbp == 2, &dv, self.first)
     }
 }

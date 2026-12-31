@@ -139,7 +139,7 @@ pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
             let mask = 15*dec.bin(bits, if p { 18 } else { 6 })?;
             let cbp = if dec.bin(bits, if p { 19 } else { 7 })? == 0 { 0usize } else { 1+dec.bin(bits, if p { 19 } else { 8 })? };
             let pred = 1+2*dec.bin(bits, if p { 20 } else { 9 })?+dec.bin(bits, if p { 20 } else { 10 })?;
-            intra::predict16(luma, width, x, y, pred)?;
+            intra::predict16(luma, width, x, y, pred, 0)?;
             (mask,cbp)
         } else {
             if !inter { modes(&mut dec, bits, &mut grid, width/4, x/4, y/4)?; }
@@ -149,8 +149,8 @@ pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
         if !inter {
             let mode = chroma_mode(&mut dec, bits, a+b)?;
             if mode != 0 { chroma_modes[i] = 1; }
-            intra::predict8(u, width/2, x/2, y/2, mode)?;
-            intra::predict8(v, width/2, x/2, y/2, mode)?;
+            intra::predict8(u, width/2, x/2, y/2, mode, 0)?;
+            intra::predict8(v, width/2, x/2, y/2, mode, 0)?;
         }
         let (mask,cbp) = if large { (mask,cbp) } else { pattern(&mut dec, bits, &patterns, i, cols)? };
         patterns[i] = (mask+16*cbp) as u8;
@@ -170,7 +170,7 @@ pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
             let py = y+4*by;
             let mut coeff = [0i64;16];
             let at = py/4*(width/4)+px/4;
-            if !inter && !large { small::predict(luma, width, px, py, k, grid[at])?; }
+            if !inter && !large { small::predict(luma, width, px, py, k, grid[at], 0)?; }
             if mask & (1usize << (k/4)) != 0 {
                 let cat = if large { 1usize } else { 2usize };
                 block(&mut dec, bits, cat, &mut ya, at, width/4, missing, &mut coeff)?;
