@@ -15,10 +15,25 @@ from avc_decode import command
 
 def digest(args):
     with subprocess.Popen(args, stdout=subprocess.PIPE) as proc:
-        result = hashlib.file_digest(proc.stdout, 'sha256').hexdigest()
+        sha = hashlib.sha256()
+        size = 0
+        while chunk := proc.stdout.read(1024 * 1024):
+            sha.update(chunk)
+            size += len(chunk)
         if proc.wait():
             raise subprocess.CalledProcessError(proc.returncode, args)
-    return result
+    return sha.hexdigest(), size
+
+
+def frame_count(size, width, height):
+    # One MP4 sample may contain a field. Count complete output pictures.
+    if width <= 0 or height <= 0:
+        raise ValueError('Invalid frame dimensions')
+    frame_size = width*height + 2*((width+1)//2)*((height+1)//2)
+    frames, remainder = divmod(size, frame_size)
+    if frames < 1 or remainder:
+        raise ValueError('Expected whole nonempty YUV420p frames')
+    return frames
 
 
 def cpu():
@@ -49,10 +64,9 @@ def report(results, frames, minimum=None, output=None):
 def benchmark(source, rounds, prior, minimum=None, output=None):
     info = json.loads(subprocess.check_output([
         'ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
-        'stream=codec_name,width,height,nb_frames,profile', '-of', 'json', source]))
+        'stream=codec_name,width,height,profile', '-of', 'json', source]))
     stream = info['streams'][0]
-    frames = int(stream['nb_frames'])
-    if stream['codec_name'] != 'h264' or frames < 1:
+    if stream['codec_name'] != 'h264':
         raise ValueError('Expected a nonempty H.264 MP4 track')
     programs = {}
     for threads in (1, 0):
@@ -69,7 +83,8 @@ def benchmark(source, rounds, prior, minimum=None, output=None):
         if expected is not None and result != expected:
             raise ValueError(f'Decoded frame hash mismatch for {name}')
         expected = result
-    print(stream, 'YUV SHA-256', expected)
+    frames = frame_count(expected[1], stream['width'], stream['height'])
+    print(stream, 'decoded frames', frames, 'YUV SHA-256', expected[0])
     names = list(programs)
     results = {name: [] for name in names}
     for _ in range(rounds):
