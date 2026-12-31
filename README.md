@@ -112,9 +112,9 @@ ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=3:d=1 \
 ffmpeg -v error -i main.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp main.yuv -
 ```
 
-The CABAC decoder handles Intra4x4 and Intra16x16 IDR pictures, including chroma residuals, cropping, and deblocking. Its probability tables follow ITU-T H.264 (August 2021), Tables 9-12, 9-13, 9-17 through 9-21, 9-44, and 9-45. It accepts all three CABAC initialization modes for P slices consisting entirely of skipped macroblocks. CABAC I_PCM and P slices with any coded macroblocks remain unsupported.
+The CABAC decoder handles Intra4x4 and Intra16x16 prediction in I and P pictures, including chroma residuals, cropping, and deblocking. Its probability tables follow ITU-T H.264 (August 2021), Tables 9-12, 9-13, 9-15 through 9-21, 9-44, and 9-45. P slices support all three CABAC initialization modes, including mixed skipped and coded macroblocks. CABAC I_PCM remains unsupported.
 
-### CAVLC P pictures and short-term references
+### P pictures and short-term references
 
 Generate one IDR picture followed by seven P pictures with up to three short-term references. Compare the decoded bytes with FFmpeg.
 
@@ -126,7 +126,7 @@ ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=8:d=1 \
 ffmpeg -v error -i motion.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp motion.yuv -
 ```
 
-P pictures require picture order count type 2 and consecutive reference frames. The decoded picture buffer retains up to 16 short-term pictures in a sliding window. Each IDR resets the window. Weighted prediction, constrained intra prediction, long-term references, and adaptive reference marking are unsupported.
+P pictures require picture order count type 0 or 2 and consecutive reference frames. Non-IDR I pictures preserve earlier references. The decoded picture buffer retains up to 16 short-term pictures in a sliding window. Each IDR resets the window. Weighted prediction, constrained intra prediction, long-term references, and adaptive reference marking are unsupported.
 
 - The decoder uses the active reference count from the PPS or slice header. It supports short-term list reordering and selects a reference per partition. Subpartitions within an 8x8 region share its reference.
 - An all-skip P slice shares the filtered pixels of the first picture in the current reference list. It still occupies a distinct position in the window.
@@ -135,6 +135,8 @@ P pictures require picture order count type 2 and consecutive reference frames. 
 - Motion compensation uses quarter-sample luma and eighth-sample chroma interpolation on the coded picture before cropping. Tests exercise all 64 chroma phases, frame number wraparound, reference resets, mixed skip runs, and malformed P slices.
 
 ### Decoder tests
+
+The [H.264 FATE comparison report](docs/fate-h264.json) records **8 of 28 complete streams** matching both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The 8 streams contain 431 frames. The other 20 streams were rejected. See the [verification procedure and limitations](docs/verification.md) to reproduce both results.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 

@@ -1,0 +1,251 @@
+{
+  "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "upstream": "n7.1",
+  "decoder_sha256": "0edd21522182d568a30b29aed7f8ec0481d0269b4117074e672958d01e207ddb",
+  "passed": 8,
+  "total": 28,
+  "passed_frames": 431,
+  "cases": [
+    {
+      "sample": "AUD_MW_E.264",
+      "frames": 100,
+      "emitted_bytes": 3801600,
+      "exit_code": 0,
+      "matched_frames": 100,
+      "status": "pass",
+      "yuv_sha256": "a5d096e05a6dc569db8915c3f75930207d0ff9161db2895bfd01fcf6bf0cfbcd"
+    },
+    {
+      "sample": "BA1_FT_C.264",
+      "frames": 299,
+      "emitted_bytes": 0,
+      "exit_code": 1,
+      "matched_frames": 0,
+      "status": "rejected"
+    },
+    {
+      "sample": "BA1_Sony_D.jsv",
+      "frames": 17,
+      "emitted_bytes": 646272,
+      "exit_code": 0,
+      "matched_frames": 17,
+      "status": "pass",
+      "yuv_sha256": "99422021881d1e6aa94f2b5d7434553b294701d66ab77aa441ec23727b3a3d28"
+    },
+    {
+      "sample": "BA2_Sony_F.jsv",
+      "frames": 300,
+      "emitted_bytes": 76032,
+      "exit_code": 1,
+      "matched_frames": 2,
+      "status": "rejected"
+    },
+    {
+      "sample": "BA3_SVA_C.264",
+      "frames": 33,
+      "emitted_bytes": 0,
+      "exit_code": 1,
+      "matched_frames": 0,
+      "status": "rejected"
+    },
+    {
+      "sample": "BAMQ1_JVC_C.264",
+      "frames": 30,
+      "emitted_bytes": 0,
+      "exit_code": 1,
+      "matched_frames": 0,
+      "status": "rejected"
+    },
+    {
+      "sample": "BAMQ2_JVC_C.264",
+      "frames": 30,
+      "emitted_bytes": 0,
+      "exit_code": 1,
+      "matched_frames": 0,
+      "status": "rejected"
+    },
+    {
+      "sample": "BANM_MW_D.264",
+      "frames": 100,
+      "emitted_bytes": 3801600,
+      "exit_code": 0,
+      "matched_frames": 100,
+      "status": "pass",
+      "yuv_sha256": "d36d32a7f7e4aadd3772dd2b686ebd749fd31b9d3e9aabc4bcd06b99c6f667e9"
+    },
+    {
+      "sample": "BASQP1_Sony_C.jsv",
+      "frames": 4,
+      "emitted_bytes": 0,
+      "exit_code": 1,
+      "matched_frames": 0,
+      "status": "rejected"
+    },
+    {
+      "sample": "BA_MW_D.264",
+      "frames": 100,
+      "emitted_bytes": 3801600,
+      "exit_code": 0,
+      "matched_frames": 100,
+      "status": "pass",
+      "yuv_sha256": "6536d13ef743a29c4e080dbbb1d6d02043b0da80743d504a51d2f98aff3e1d0e"
+    },
+    {
+      "sample": "CABA1_SVA_B.264",
+      "frames": 17,
+      "emitted_bytes": 646272,
+      "exit_code": 0,
+      "matched_frames": 17,
+      "status": "pass",
+      "yuv_sha256": "10fb37fcf6b3d292abd6425b0080d6823355dadf30394b723deeed495242aeb7"
+    },
+    {
+      "sample": "CABA1_Sony_D.jsv",
+      "frames": 50,
+      "emitted_bytes": 1900800,
+      "exit_code": 0,
+      "matched_frames": 50,
+      "status": "pass",
+      "yuv_sha256": "d946dd21fade26dd1482e8243de815659970495f47c26d41ec2cfc3f3524a32a"
+    },
+    {
+      "sample": "CABA2_SVA_B.264",
+      "frames": 17,
+      "emitted_bytes": 646272,
+      "exit_code": 0,
+      "matched_frames": 17,
+      "status": "pass",
+      "yuv_sha256": "53738fa0f84635b1c24597e249cdd7b1a9454c6ba28b94a5f5aaa29bb69d87e8"
+    },
+    {
+      "sample": "CABA2_Sony_E.jsv",
+      "frames": 300,
+      "emitted_bytes": 76032,
+      "exit_code": 1,
+      "matched_frames": 2,
+      "status": "rejected"
+    },
+    {
+      "sample": "CABA3_SVA_B.264",
+      "frames": 33,
+      "emitted_bytes": 76032,
+      "exit_code": 1,
+      "matched_frames": 1,
+      "status": "rejected",
+      "display_indices": [
+        0,
+        2
+      ]
+    },
+    {
+      "sample": "CABA3_Sony_C.jsv",
+      "frames": 300,
+      "emitted_bytes": 114048,
+      "exit_code": 1,
+      "matched_frames": 1,
+      "status": "rejected",
+      "display_indices": [
+        0,
+        3,
+        6
+      ]
+    },
+    {
+      "sample": "CABA3_TOSHIBA_E.264",
+      "frames": 300,
+      "emitted_bytes": 38016,
+      "exit_code": 1,
+      "matched_frames": 1,
+      "status": "rejected"
+    },
+    {
+      "sample": "CABACI3_Sony_B.jsv",
+      "frames": 300,
+      "emitted_bytes": 0,
+      "exit_code": 1,
+      "matched_frames": 0,
+      "status": "rejected"
+    },
+    {
+      "sample": "CVFC1_Sony_C.jsv",
+      "frames": 50,
+      "emitted_bytes": 0,
+      "exit_code": 1,
+      "matched_frames": 0,
+      "status": "rejected"
+    },
+    {
+      "sample": "CVFI1_SVA_C.264",
+      "frames": 7,
+      "emitted_bytes": 0,
+      "exit_code": 1,
+      "matched_frames": 0,
+      "status": "rejected"
+    },
+    {
+      "sample": "CVFI1_Sony_D.jsv",
+      "frames": 17,
+      "emitted_bytes": 0,
+      "exit_code": 1,
+      "matched_frames": 0,
+      "status": "rejected"
+    },
+    {
+      "sample": "CVMA1_Sony_D.jsv",
+      "frames": 5,
+      "emitted_bytes": 0,
+      "exit_code": 1,
+      "matched_frames": 0,
+      "status": "rejected"
+    },
+    {
+      "sample": "CVMA1_TOSHIBA_B.264",
+      "frames": 90,
+      "emitted_bytes": 0,
+      "exit_code": 1,
+      "matched_frames": 0,
+      "status": "rejected"
+    },
+    {
+      "sample": "CVMANL1_TOSHIBA_B.264",
+      "frames": 90,
+      "emitted_bytes": 0,
+      "exit_code": 1,
+      "matched_frames": 0,
+      "status": "rejected"
+    },
+    {
+      "sample": "CVNLFI1_Sony_C.jsv",
+      "frames": 17,
+      "emitted_bytes": 0,
+      "exit_code": 1,
+      "matched_frames": 0,
+      "status": "rejected"
+    },
+    {
+      "sample": "CVPA1_TOSHIBA_B.264",
+      "frames": 90,
+      "emitted_bytes": 0,
+      "exit_code": 1,
+      "matched_frames": 0,
+      "status": "rejected"
+    },
+    {
+      "sample": "CVPCMNL1_SVA_C.264",
+      "frames": 30,
+      "emitted_bytes": 4561920,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "9aee48517b51875dbd0ed7f406bcc1040a3b5a2b5434737f3581c322fb12338a"
+    },
+    {
+      "sample": "CVWP1_TOSHIBA_E.264",
+      "frames": 90,
+      "emitted_bytes": 152064,
+      "exit_code": 1,
+      "matched_frames": 1,
+      "status": "rejected"
+    }
+  ]
+}
