@@ -173,6 +173,7 @@ def check(folder, rounds):
     # mvhd duration and ffprobe's aggregate duration may differ for delayed tracks.
     compare_packets(delayed)
     remux(delayed)
+    check_clip(delayed, "0", "0.7", 0, 24)
     data = av.read_bytes()
     bad_video = folder / 'invalid-avc.mp4'
     config = data.index(b'avcC', data.index(b'moov')) + 4
