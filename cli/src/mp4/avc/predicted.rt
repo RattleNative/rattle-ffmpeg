@@ -1,0 +1,92 @@
+// CABAC P macroblock syntax for progressive, single-list prediction.
+use super::bits::Bits;
+use super::cabac::Decoder;
+use super::motion;
+
+pub fn kind(dec: &mut Decoder, bits: &mut Bits) -> Option<usize> {
+    if dec.bin(bits, 14)? != 0 { return Some(5); }
+    if dec.bin(bits, 15)? == 0 { return Some(3*dec.bin(bits, 16)?); }
+    Some(2-dec.bin(bits, 17)?)
+}
+
+fn split(dec: &mut Decoder, bits: &mut Bits) -> Option<usize> {
+    if dec.bin(bits, 21)? != 0 { return Some(0); }
+    if dec.bin(bits, 22)? == 0 { return Some(1); }
+    Some(3-dec.bin(bits, 23)?)
+}
+
+fn reference(dec: &mut Decoder, bits: &mut Bits, active: usize, ctx: usize) -> Option<usize> {
+    if active == 1 || dec.bin(bits, 54+ctx)? == 0 { return Some(0); }
+    let mut index = 1usize;
+    while dec.bin(bits, if index == 1 { 58 } else { 59 })? != 0 {
+        index += 1;
+        if index >= active { return None; }
+    }
+    Some(index)
+}
+
+// The magnitude prefix saturates at nine. Larger differences use UEG3.
+fn difference(dec: &mut Decoder, bits: &mut Bits, base: usize, sum: usize) -> Option<i64> {
+    let ctx = if sum > 32 { 2usize } else if sum > 2 { 1usize } else { 0usize };
+    if dec.bin(bits, base+ctx)? == 0 { return Some(0); }
+    let mut value = 1usize;
+    while value < 9 && dec.bin(bits, base+2+value.min(4))? != 0 { value += 1; }
+    if value == 9 {
+        let mut width = 3usize;
+        while dec.bypass(bits)? != 0 {
+            value += 1usize << width;
+            width += 1;
+            if width > 15 { return None; }
+        }
+        for i in 0..width { value += dec.bypass(bits)? << (width-1-i); }
+    }
+    if dec.bypass(bits)? == 0 { Some(value as i64) } else { Some(-(value as i64)) }
+}
+
+pub fn predict(dec: &mut Decoder, bits: &mut Bits, buffer: &super::dpb::Buffer,
+               order: &[usize], y: &mut [u8], u: &mut [u8], v: &mut [u8], width: usize,
+               vectors: &mut [(i64,i64,u8)], diffs: &mut [(i64,i64,u8)],
+               x: usize, top: usize, kind: usize, skip: bool) -> Option<()> {
+    let pitch = width/4;
+    let groups = [1usize,2,2,4][kind];
+    let w = if kind >= 2 { 2usize } else { 4usize };
+    let h = if kind%2 == 1 { 2usize } else { 4usize };
+    let mut modes = [0usize;4];
+    if kind == 3 {
+        for i in 0..4 { modes[i] = split(dec, bits)?; }
+    }
+    // Reference indices precede all vector differences. Cache them separately
+    // so not-yet-decoded vectors remain unavailable to spatial prediction.
+    let mut refs = [0usize;4];
+    for i in 0..groups {
+        let bx = x+i*w%4;
+        let by = top+i*w/4*h;
+        let at = by*pitch+bx;
+        let mut ctx = 0usize;
+        if bx > 0 && diffs[at-1].2 > 0 { ctx += 1; }
+        if by > 0 && diffs[at-pitch].2 > 0 { ctx += 2; }
+        if !skip { refs[i] = reference(dec, bits, order.len(), ctx)?; }
+        motion::fill(diffs, pitch, bx, by, w, h, (0,0,refs[i] as u8));
+    }
+    for i in 0..groups {
+        let bw = if modes[i] & 2 != 0 { w/2 } else { w };
+        let bh = if modes[i] & 1 != 0 { h/2 } else { h };
+        let index = refs[i];
+        for j in 0..(w*h)/(bw*bh) {
+            let bx = x+i*w%4+j*bw%w;
+            let by = top+i*w/4*h+j*bw/w*bh;
+            let at = by*pitch+bx;
+            let zero = (0i64,0i64,0u8);
+            let a = if bx > 0 { diffs[at-1] } else { zero };
+            let b = if by > 0 { diffs[at-pitch] } else { zero };
+            let (dx,dy) = if skip { (0i64,0i64) } else {
+                (difference(dec,bits,40,(a.0+b.0) as usize)?,
+                 difference(dec,bits,47,(a.1+b.1) as usize)?)
+            };
+            motion::fill(diffs, pitch, bx, by, bw, bh, (dx.max(-dx),dy.max(-dy),index as u8));
+            motion::partition(dx, dy, buffer.get(order[index])?, y, u, v, width, vectors,
+                              bx, by, bw, bh, skip, 2+index as u8)?;
+        }
+    }
+    Some(())
+}

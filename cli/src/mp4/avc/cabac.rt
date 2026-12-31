@@ -82,7 +82,7 @@ impl Decoder {
         Some(value)
     }
 
-    fn bypass(&mut self, bits: &mut Bits) -> Option<usize> {
+    pub fn bypass(&mut self, bits: &mut Bits) -> Option<usize> {
         self.offset = self.offset*2 + bits.take(1)?;
         if self.offset < self.range { return Some(0); }
         self.offset -= self.range;
