@@ -92,6 +92,7 @@ def check_decode(folder):
     check_motion(folder)
     check_reference_window(folder)
     check_multi(folder)
+    check_reordering(folder)
     check_inter_residuals(folder)
     check_mixed_motion(folder)
     check_p_filter(folder)
@@ -378,10 +379,11 @@ def motion_idr(count, seed):
     return nal(0x65, data + b'\x80')
 
 
-def p_slice(frame, blocks, filtered=False, active=None):
+def p_slice(frame, blocks, filtered=False, active=None, changes=None):
     header = ue(0) + ue(5) + ue(0) + f'{frame%16:04b}'
     header += '0' if active is None else '1' + ue(active-1)
-    header += '00' + se(0)
+    header += '0' if changes is None else '1' + changes + ue(3)
+    header += '0' + se(0)
     header += '111' if filtered else ue(1)
     return nal(0x41, pack(header + blocks + '1'))
 
@@ -596,3 +598,23 @@ def check_multi(folder):
         stream += p_slice(frame, blocks, filtered=True, active=active)
     compare_motion(folder / 'multi.mp4', stream, 22*6*384)
     print('Per-partition reference selection matches FFmpeg across four pictures and frame wrap')
+
+
+def check_reordering(folder):
+    stream = motion_stream(1, 1, refs=3) + motion_idr(1, 72)
+    for frame in range(1, 16):
+        stream += p_slice(frame, inter_block(2, -1))
+    # At frame_num 0, select frame 13 instead of 15 for the all-skip picture.
+    stream += p_slice(16, ue(1), changes=ue(0)+ue(2))
+    # Subtract three and add one to put frames 14 and 15 first, then select 15.
+    changes = ue(0) + ue(2) + ue(1) + ue(0)
+    blocks = ue(0) + ue(0) + ue(1) + se(0)*2 + ue(0)
+    stream += p_slice(17, blocks, active=3, changes=changes)
+    stream += p_slice(18, ue(1))
+    path = folder / 'reorder.mp4'
+    compare_motion(path, stream, 19*384)
+    data = subprocess.check_output(command(path), timeout=5)
+    frames = [data[i:i+384] for i in range(0, len(data), 384)]
+    if frames[13] == frames[15] or frames[16:] != [frames[13], frames[15], frames[15]]:
+        raise AssertionError('Incorrect reference list after reordering')
+    print('Short-term list changes and reordered skip pictures match FFmpeg across wrap')

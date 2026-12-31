@@ -33,8 +33,37 @@ impl Buffer {
         Some(&self.frames[self.slots[index]])
     }
 
+    // Consecutive frame numbers let us express PicNum as a distance from
+    // the current picture. Commands 0 and 1 subtract and add modulo MaxPicNum.
+    pub fn list(&self, bits: &mut super::bits::Bits, order: &mut [usize], modulus: usize) -> Option<()> {
+        for i in 0..order.len() { order[i] = i; }
+        if bits.take(1)? == 0 { return Some(()); }
+        let mut distance = 0usize;
+        let mut pos = 0usize;
+        loop {
+            let op = bits.ue()?;
+            if op == 3 { return Some(()); }
+            if op > 1 || pos >= order.len() { return None; }
+            let delta = bits.ue()? + 1;
+            if delta > modulus { return None; }
+            distance = if op == 0 { (distance+delta)%modulus }
+                       else { (distance+modulus-delta)%modulus };
+            if distance == 0 || distance > self.count { return None; }
+            // Insert at pos and remove the matching entry from the remaining tail.
+            let mut carry = distance-1;
+            for j in pos..order.len() {
+                let old = order[j];
+                order[j] = carry;
+                if old == distance-1 { break; }
+                carry = old;
+            }
+            pos += 1;
+        }
+    }
+
     // Shift only the slot indices. An all-skip picture shares its source buffer.
-    pub fn advance(&mut self, next: Option<Vec<u8>>) {
+    pub fn advance(&mut self, next: Option<Vec<u8>>, source: usize) {
+        let shared = self.slots[source];
         self.count = (self.count+1).min(self.limit);
         let mut used = [false;16];
         let mut i = self.count;
@@ -49,6 +78,6 @@ impl Buffer {
             if slot == self.frames.len() { self.frames.push(pixels); }
             else { self.frames[slot] = pixels; }
             self.slots[0] = slot;
-        }
+        } else { self.slots[0] = shared; }
     }
 }

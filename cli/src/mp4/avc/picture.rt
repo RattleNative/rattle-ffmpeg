@@ -112,11 +112,13 @@ impl Picture {
         if bits.ue()? != self.pps { return None; }
         let frame = bits.take(self.frame_bits)?;
         let mut active = 1usize;
+        let mut order = [0usize;16];
         if inter {
             if self.max_refs == 0 || !matches!(slice, 0 | 5) || Some(frame) != self.next_frame { return None; }
             active = if bits.take(1)? != 0 { bits.ue()? + 1 } else { self.default_refs };
-            // Use the default short-term list and sliding-window marking.
-            if active > 16 || bits.take(2)? != 0 { return None; }
+            if active > 16 { return None; }
+            self.buffer.list(&mut bits, &mut order[..active], 1usize << self.frame_bits)?;
+            if bits.take(1)? != 0 { return None; } // Sliding-window marking only.
             self.next_frame = Some((frame+1) % (1usize << self.frame_bits));
         } else {
             if !matches!(slice, 2 | 7) || frame != 0 || bits.ue()? > 65535 { return None; }
@@ -140,15 +142,15 @@ impl Picture {
             let run = bits.ue()?;
             if run == size/256 {
                 bits.finish()?;
-                self.buffer.advance(None);
+                self.buffer.advance(None, order[0]);
                 return Some(());
             }
             if run > size/256 { return None; }
             let mut next = Vec::new();
             next.resize(self.buffer.latest().len(), 0u8);
-            super::motion::decode(&mut bits, &self.buffer, active, &mut next, self.width, run, qp,
+            super::motion::decode(&mut bits, &self.buffer, &order[..active], &mut next, self.width, run, qp,
                                   self.chroma_offset, idc != 1, a, b)?;
-            self.buffer.advance(Some(next));
+            self.buffer.advance(Some(next), 0);
             return Some(());
         }
         let (luma, chroma) = self.buffer.reset().split_at_mut(size);
