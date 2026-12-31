@@ -85,6 +85,7 @@ def check_decode(folder):
     check_cabac_inter(folder)
     check_slices(folder)
     check_slice_filter(folder)
+    check_invalid_slices(folder)
     check_tiles(folder)
     check_residuals(folder)
     check_texture(folder)
@@ -892,3 +893,32 @@ def check_slice_filter(folder):
     if results[0] == results[1] or results[1] != results[2]:
         raise AssertionError('Expected only mode 0 to smooth the inter-slice edge')
     print('Slice QP changes and all three filter boundary modes match FFmpeg')
+
+
+def check_invalid_slices(folder):
+    slices = [intra_fragment(i, '0', 1) for i in range(4)]
+    path = folder / 'four-slices.mp4'
+    compare_motion(path, motion_stream(2, 2) + b''.join(slices), 4*384)
+    original = path.read_bytes()
+    damaged = folder / 'invalid-slices.mp4'
+    dest = folder / 'invalid-slices.yuv'
+    # Patch only the NAL payload. This keeps sample lengths and offsets intact.
+    for name, index, replacement in [
+        ('duplicate start', 2, slices[1]),
+        ('missing macroblock', 1, slices[2]),
+        ('descending start', 3, slices[1]),
+        ('past end', 3, intra_fragment(4, '0', 1)),
+        ('different IDR', 2, intra_fragment(2, '0', 1, picture=1)),
+        ('missing stop bit', 3, slices[3][:-1] + b'\x00'),
+    ]:
+        target = slices[index][4:]
+        if len(replacement[4:]) != len(target) or original.count(target) != 1:
+            raise AssertionError(('invalid slice fixture', name))
+        damaged.write_bytes(original.replace(target, replacement[4:]))
+        result = subprocess.run(command(damaged, dest), capture_output=True, timeout=5)
+        if result.returncode != 1 or dest.exists() or result.stdout:
+            raise AssertionError(('bad slice accepted', name))
+        pipe = subprocess.run(command(damaged), capture_output=True, timeout=5)
+        if pipe.returncode != 1 or pipe.stdout:
+            raise AssertionError(('partial picture emitted', name))
+    print('Rejected malformed slice layouts and incomplete pictures without output')
