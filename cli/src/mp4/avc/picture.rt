@@ -9,6 +9,7 @@ pub struct Picture {
     poc_bits: usize,
     pps: usize,
     qp: i64,
+    chroma_offset: i64,
     pub pixels: Vec<u8>,
 }
 
@@ -42,14 +43,15 @@ pub fn configure(sets: &[Vec<u8>]) -> Option<Picture> {
     p.take(3)?;
     let qp = 26 + p.se()?;
     p.se()?;
-    p.se()?;
+    let chroma_offset = p.se()?;
+    if chroma_offset < -12 || chroma_offset > 12 { return None; }
     if qp < 0 || qp > 51 || p.take(1)? != 1 { return None; }
     p.take(1)?;
     if p.take(1)? != 0 { return None; }
     p.finish()?;
     let mut pixels = Vec::new();
     pixels.resize(width * height * 3 / 2, 0u8);
-    Some(Picture { width, height, frame_bits, poc_bits, pps, qp, pixels })
+    Some(Picture { width, height, frame_bits, poc_bits, pps, qp, chroma_offset, pixels })
 }
 
 fn pcm_plane(bits: &mut Bits, plane: &mut [u8], stride: usize,
@@ -80,14 +82,17 @@ impl Picture {
                 let kind = bits.ue()?;
                 if row == 0 && col == 0 {
                     pcm = kind == 25;
-                    if !pcm {
-                        u.fill(128);
-                        v.fill(128);
-                    }
                 }
                 if pcm != (kind == 25) { return None; }
                 if !pcm {
-                    super::intra::reconstruct(&mut bits, luma, self.width, col*16, row*16, kind, &mut qp)?;
+                    let has_chroma = kind >= 5 && kind <= 7;
+                    let pred = if has_chroma { kind-4 } else { kind };
+                    let mode = super::intra::reconstruct(&mut bits, luma, self.width,
+                                                        col*16, row*16, pred, &mut qp)?;
+                    let factor = if has_chroma { super::intra::chroma_factor(qp + self.chroma_offset) }
+                                 else { 0 };
+                    super::intra::chroma(&mut bits, u, self.width/2, col*8, row*8, mode, factor)?;
+                    super::intra::chroma(&mut bits, v, self.width/2, col*8, row*8, mode, factor)?;
                     continue;
                 }
                 bits.align()?;

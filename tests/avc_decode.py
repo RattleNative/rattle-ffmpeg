@@ -78,7 +78,8 @@ def encode(path, color, qp):
 
 
 def check_intra(folder):
-    for color, qp in [('black', 12), ('gray', 24), ('white', 36)]:
+    for color, qp in [('black', 12), ('gray', 24), ('white', 36),
+                      ('red', 12), ('blue', 24), ('yellow', 36), ('green', 44)]:
         path = folder / f'{color}-{qp}.mp4'
         encode(path, color, qp)
         actual = subprocess.check_output(command(path), timeout=10)

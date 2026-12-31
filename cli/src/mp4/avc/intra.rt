@@ -2,13 +2,26 @@
 // because neighboring luma AC blocks are empty throughout the slice.
 use super::bits::Bits;
 
-fn dc_level(bits: &mut Bits) -> Option<i64> {
+fn dc_level(bits: &mut Bits, chroma: bool) -> Option<i64> {
     // coeff_token for TotalCoeff=0 or TotalCoeff=1 (Table 9-5).
-    if bits.take(1)? != 0 { return Some(0); }
-    let level = if bits.take(1)? != 0 {
+    let trailing = if chroma {
+        if bits.take(1)? == 1 { true }
+        else {
+            if bits.take(1)? == 1 { return Some(0); }
+            if bits.take(4)? != 7 { return None; }
+            false
+        }
+    } else {
+        if bits.take(1)? != 0 { return Some(0); }
+        if bits.take(1)? != 0 { true }
+        else {
+            if bits.take(4)? != 5 { return None; }
+            false
+        }
+    };
+    let level = if trailing {
         if bits.take(1)? == 0 { 1i64 } else { -1i64 }
     } else {
-        if bits.take(4)? != 5 { return None; }
         let mut prefix = 0usize;
         while bits.take(1)? == 0 {
             prefix += 1;
@@ -20,13 +33,13 @@ fn dc_level(bits: &mut Bits) -> Option<i64> {
         let magnitude = (code / 2 + 2) as i64;
         if code % 2 == 0 { magnitude } else { -magnitude }
     };
-    // Only the first coefficient of the 4x4 luma DC transform is present.
+    // Only the first coefficient of the DC transform is present.
     if bits.take(1)? != 1 { return None; }
     Some(level)
 }
 
 pub fn reconstruct(bits: &mut Bits, plane: &mut [u8], stride: usize,
-                   x: usize, y: usize, kind: usize, qp: &mut i64) -> Option<()> {
+                   x: usize, y: usize, kind: usize, qp: &mut i64) -> Option<usize> {
     if kind < 1 || kind > 3 { return None; }
     if (kind == 1 && y == 0) || (kind == 2 && x == 0) { return None; }
     let chroma = bits.ue()?;
@@ -34,7 +47,7 @@ pub fn reconstruct(bits: &mut Bits, plane: &mut [u8], stride: usize,
     let delta = bits.se()?;
     if delta < -26 || delta > 25 { return None; }
     *qp = (*qp + delta + 52) % 52;
-    let level = dc_level(bits)?;
+    let level = dc_level(bits, false)?;
     // With only DC, the inverse Hadamard transform produces 16 equal values.
     let scales = [10i64, 11, 13, 14, 16, 18];
     let factor = scales[(*qp % 6) as usize] << (*qp / 6) as usize;
@@ -57,6 +70,44 @@ pub fn reconstruct(bits: &mut Bits, plane: &mut [u8], stride: usize,
                 else if kind == 2 { plane[origin + j*stride - 1] as i64 }
                 else { dc };
             plane[origin + j*stride + i] = (prediction + residual).clamp(0, 255) as u8;
+        }
+    }
+    Some(chroma)
+}
+
+// 4:2:0 maps luma quantizers above 29 to a nonlinear chroma scale.
+pub fn chroma_factor(qp: i64) -> i64 {
+    let map = [29i64,30,31,32,32,33,34,34,35,35,36,36,37,37,37,38,38,38,39,39,39,39];
+    let q = if qp < 30 { qp.max(0) } else { map[(qp.min(51)-30) as usize] };
+    [10i64,11,13,14,16,18][(q % 6) as usize] << (q / 6) as usize
+}
+
+pub fn chroma(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
+              mode: usize, factor: i64) -> Option<()> {
+    let level = if factor == 0 { 0 } else { dc_level(bits, true)? };
+    let residual = (((level * factor) >> 1) + 32) >> 6;
+    let base = y * stride + x;
+    for by in 0..2 {
+        for bx in 0..2 {
+            let mut sum = 0i64;
+            let mut count = 0i64;
+            if y > 0 && (x == 0 || by == 0 || bx == 1) {
+                for i in 0..4 { sum += plane[base-stride+4*bx+i] as i64; }
+                count += 4;
+            }
+            if x > 0 && (y == 0 || bx == 0 || by == 1) {
+                for j in 0..4 { sum += plane[base+(4*by+j)*stride-1] as i64; }
+                count += 4;
+            }
+            let dc = if count == 0 { 128 } else { (sum + count/2) / count };
+            for j in 4*by..4*by+4 {
+                for i in 4*bx..4*bx+4 {
+                    let pred = if mode == 1 { plane[base+j*stride-1] as i64 }
+                        else if mode == 2 { plane[base-stride+i] as i64 }
+                        else { dc };
+                    plane[base+j*stride+i] = (pred + residual).clamp(0, 255) as u8;
+                }
+            }
         }
     }
     Some(())
