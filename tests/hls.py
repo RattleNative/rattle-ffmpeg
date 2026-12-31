@@ -72,6 +72,17 @@ def reject_hls(src, interval, code):
 
 
 def check_layouts(src):
+    data = src.read_bytes()
+    for track, tag in enumerate((b'avc1', b'mp4a')):
+        entry = data.index(tag, data.index(b'moov')) + 10
+        url = data.rindex(b'url ', 0, entry)
+        assert data[entry:entry+2] == b'\0\1' and data[url+7] == 1
+        for name, pos, value in [('external', url+7, 0), ('missing', entry+1, 2),
+                                 ('zero', entry+1, 0)]:
+            bad = src.with_name(f'{name}-{track}.mp4')
+            bad.write_bytes(data[:pos] + bytes([value]) + data[pos+1:])
+            reject_hls(bad, '1', 1)
+
     for duration in ('3.05', '3.15'):
         tail = src.with_name(f'audio-tail-{duration}.mp4')
         subprocess.run(['ffmpeg', '-v', 'error', '-i', src, '-f', 'lavfi', '-i',

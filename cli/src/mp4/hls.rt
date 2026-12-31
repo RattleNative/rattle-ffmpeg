@@ -1,5 +1,5 @@
 // Fragment an indexed AVC/AAC movie without decoding either stream.
-use super::{Movie, Track, child, packets, remux, aac, avc};
+use super::{Movie, Track, Region, child, next_box, read, word, packets, remux, aac, avc};
 use super::boxes::{put, begin, finish, inherit, duration};
 use super::packets::Packet;
 use std::fs::{self, File};
@@ -9,6 +9,31 @@ fn fields(buf: &mut Vec<u8>, name: &[u8], values: &[u32]) {
     let start = begin(buf, name);
     for value in values.iter() { put(buf, *value); }
     finish(buf, start);
+}
+
+// A sample entry selects a one-based dref slot. Local packet offsets
+// alone do not prove that the selected data source is this file.
+#[unconfined]
+fn local_reference(file: &mut File, info: Region, entry: Region) -> Option<()> {
+    let mut h = [0u8;8];
+    read(file,entry,&mut h)?;
+    let index = u16::from_be_bytes([h[6],h[7]]) as usize;
+    let dinf = child(file,info,b"dinf")?;
+    let mut refs = child(file,dinf,b"dref")?;
+    read(file,refs,&mut h)?;
+    let count = word(&h[4..]) as usize;
+    if word(&h) != 0 || index == 0 || index > count || refs.end-refs.start > 1048576 { return None; }
+    refs.start += 8;
+    for i in 0..count {
+        let (tag,body) = next_box(file,&mut refs,false)?;
+        if i+1 == index {
+            if &tag[..] != b"url " || body.end-body.start != 4 { return None; }
+            read(file,body,&mut h[..4])?;
+            if word(&h) != 1 { return None; }
+        }
+    }
+    if refs.start != refs.end { return None; }
+    Some(())
 }
 
 #[unconfined]
@@ -26,9 +51,20 @@ fn init_track(file: &mut File, buf: &mut Vec<u8>, t: &Track, id: u32) -> Option<
     let minf = begin(buf, b"minf");
     if t.video { inherit(file, buf, info, b"vmhd")?; }
     else { inherit(file, buf, info, b"smhd")?; }
-    inherit(file, buf, info, b"dinf")?;
+    local_reference(file,info,t.entry)?;
+    // Emit just the selected local source, dropping unused references.
+    let dinf = begin(buf, b"dinf");
+    let dref = begin(buf, b"dref");
+    put(buf, 0);
+    put(buf, 1);
+    fields(buf, b"url ", &[1]);
+    finish(buf, dref);
+    finish(buf, dinf);
     let stbl = begin(buf, b"stbl");
-    inherit(file, buf, t.table, b"stsd")?;
+    let desc = child(file,t.table,b"stsd")?;
+    let base = inherit(file, buf, t.table, b"stsd")?;
+    let slot = base + (t.entry.start-desc.start) as usize + 6;
+    buf[slot..slot+2].copy_from_slice(&1u16.to_be_bytes());
     fields(buf, b"stts", &[0, 0]);
     fields(buf, b"stsc", &[0, 0]);
     fields(buf, b"stsz", &[0, 0, 0]);
