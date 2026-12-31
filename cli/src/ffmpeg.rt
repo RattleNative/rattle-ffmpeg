@@ -22,7 +22,7 @@ fn micros(text: &str) -> Option<i64> {
     Some(value)
 }
 
-fn input() -> Option<(String, Output)> {
+fn input() -> Option<(String, Output, String)> {
     let mut args = std::env::args().skip(1);
     let first = args.next()?;
     let start = if first.as_str() == "-ss" {
@@ -45,20 +45,22 @@ fn input() -> Option<(String, Output)> {
         }
     };
     if codec != "" && args.next()?.as_str() != codec { return None; }
-    for arg in ["copy", "-f", format, "-"].iter() {
+    for arg in ["copy", "-f", format].iter() {
         if args.next()?.as_str() != *arg { return None; }
     }
+    let dest = args.next()?;
     if args.next().is_some() { return None; }
-    Some((path, output))
+    Some((path, output, dest))
 }
 
 #[unconfined]
 fn main() -> u8 {
-    let Some((path, output)) = input() else {
-        eprintln!("Usage: rffmpeg -i FILE.mp4 -vn -c:a copy -f adts -");
-        eprintln!("       rffmpeg -i FILE.mp4 -an -c:v copy -f h264 -");
-        eprintln!("       rffmpeg -i FILE.mp4 -c copy -f mp4 -");
-        eprintln!("       rffmpeg -ss START -i FILE.mp4 -t LENGTH -c copy -f mp4 -");
+    let Some((path, output, dest)) = input() else {
+        eprintln!("Usage: rffmpeg -i FILE.mp4 -vn -c:a copy -f adts OUTPUT");
+        eprintln!("       rffmpeg -i FILE.mp4 -an -c:v copy -f h264 OUTPUT");
+        eprintln!("       rffmpeg -i FILE.mp4 -c copy -f mp4 OUTPUT");
+        eprintln!("       rffmpeg -ss START -i FILE.mp4 -t LENGTH -c copy -f mp4 OUTPUT");
+        eprintln!("Use - for stdout or a new output path.");
         return 2;
     };
     let Ok(mut file) = std::fs::File::open(&path) else {
@@ -69,7 +71,19 @@ fn main() -> u8 {
         eprintln!("Invalid or unsupported MP4: {}", path);
         return 1;
     };
-    let result = process(std::io::stdout(), &mut file, &movie, output);
+    let result = if dest.as_str() == "-" {
+        process(std::io::stdout(), &mut file, &movie, output)
+    } else {
+        let Ok(target) = std::fs::File::create_new(&dest) else {
+            eprintln!("Cannot create {}. Choose a new, writable output path.", dest);
+            return 1;
+        };
+        let copied = process(target, &mut file, &movie, output);
+        if copied.is_none() && std::fs::remove_file(&dest).is_err() {
+            eprintln!("Could not remove incomplete output: {}", dest);
+        }
+        copied
+    };
     if result.is_none() {
         eprintln!("Stream copy failed. Check the track format and output.");
         return 1;

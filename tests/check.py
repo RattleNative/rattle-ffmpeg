@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from time import perf_counter_ns
 from clip import check_clip, reject_clip
+from outputs import check_outputs
 
 ROOT = Path(__file__).resolve().parents[1]
 FIELDS = 'stream=index,time_base,codec_type,codec_tag_string,width,height:format=size,duration'
@@ -124,6 +125,7 @@ def check(folder, rounds):
                          '-f', 'lavfi', '-i', 'sine=d=3', '-c:v', 'libx264',
                          '-g', '24', '-threads', '2', '-c:a', 'aac', av], check=True)
     compare(av)
+    check_outputs(av)
     extract(av)
     remux(av)
     for start, length in [("-1", "1"), ("0", "0"), ("x", "1"), ("1", "0.0000001"),
