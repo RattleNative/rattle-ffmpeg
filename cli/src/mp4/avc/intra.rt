@@ -52,7 +52,7 @@ fn predict16(plane: &mut [u8], stride: usize, x: usize, y: usize, kind: usize) -
 }
 
 // 4:2:0 maps luma quantizers above 29 to a nonlinear chroma scale.
-fn chroma_qp(qp: i64) -> usize {
+pub fn chroma_qp(qp: i64) -> usize {
     let map = [29i64,30,31,32,32,33,34,34,35,35,36,36,37,37,37,38,38,38,39,39,39,39];
     let q = if qp < 30 { qp.max(0) } else { map[(qp.min(51)-30) as usize] };
     q as usize

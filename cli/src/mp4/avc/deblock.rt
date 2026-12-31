@@ -79,3 +79,34 @@ fn edge(pixels: &mut [u8], start: usize, step: usize, along: usize, side: usize,
         }
     }
 }
+
+fn quantizer(q: u8, side: usize, offset: i64) -> i64 {
+    if side == 16 { return q as i64; }
+    super::intra::chroma_qp(q as i64 + offset) as i64
+}
+
+// Visit macroblocks in raster order, filtering vertical edges first.
+pub fn plane(pixels: &mut [u8], stride: usize, side: usize, quantizers: &[u8],
+             offset: i64, a: i64, b: i64) {
+    let cols = stride/side;
+    for index in 0..quantizers.len() {
+        let x = index%cols;
+        let y = index/cols;
+        let start = (y*stride+x)*side;
+        let q = quantizer(quantizers[index], side, offset);
+        for direction in 0..2 {
+            let (step, along, pos, neighbor) = if direction == 0 {
+                (1usize, stride, x, 1usize)
+            } else {
+                (stride, 1usize, y, cols)
+            };
+            if pos > 0 {
+                let p = quantizer(quantizers[index-neighbor], side, offset);
+                edge(pixels, start, step, along, side, true, (p+q+1)/2, a, b);
+            }
+            for k in 1..side/4 {
+                edge(pixels, start+4*k*step, step, along, side, false, q, a, b);
+            }
+        }
+    }
+}

@@ -79,6 +79,7 @@ def check_decode(folder):
     check_tiles(folder)
     check_residuals(folder)
     check_texture(folder)
+    check_deblocking(folder)
     check_quantizers(folder)
     check_mixed_pcm(folder)
     check_rejections(folder)
@@ -226,3 +227,28 @@ def check_mixed_pcm(folder):
     if result.returncode != 1 or dest.exists() or result.stdout:
         raise AssertionError('Invalid CAVLC coefficient token was not rejected cleanly')
     print('Mixed PCM prediction matches FFmpeg and invalid CAVLC tokens are rejected')
+
+
+def check_deblocking(folder):
+    for i, (size, options, offsets) in enumerate([
+        ('50x54', ['-qp', '24'], '0,0'),
+        ('128x96', ['-qp', '38'], '-6,6'),
+        ('320x180', ['-qp', '51'], '6,-6'),
+        ('1920x1080', ['-crf', '25'], '0,0'),
+    ]):
+        path = folder / f'filtered-{i}.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                        f'testsrc2=s={size}:r=2:d=1', '-pix_fmt', 'yuv420p',
+                        '-c:v', 'libx264', '-profile:v', 'baseline', *options,
+                        '-x264-params', f'threads=1:keyint=1:deblock={offsets}', path],
+                       check=True, timeout=10)
+        expected = reference(path)
+        unfiltered = subprocess.check_output(
+            ['ffmpeg', '-v', 'error', '-skip_loop_filter', 'all', '-i', path,
+             '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-'], timeout=10)
+        if expected == unfiltered or len(expected) != len(unfiltered):
+            raise AssertionError(('fixture did not exercise filtering', size, offsets))
+        actual = subprocess.check_output(command(path), timeout=10)
+        if actual != expected:
+            raise AssertionError(('deblocking mismatch', size, offsets))
+    print('Filtered IDR pictures match FFmpeg across QP modes and slice offsets')

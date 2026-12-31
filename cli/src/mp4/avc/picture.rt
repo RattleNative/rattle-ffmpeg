@@ -15,6 +15,7 @@ pub struct Picture {
     pps: usize,
     qp: i64,
     chroma_offset: i64,
+    filter_control: bool,
     pixels: Vec<u8>,
 }
 
@@ -57,14 +58,15 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     p.se()?;
     let chroma_offset = p.se()?;
     if chroma_offset < -12 || chroma_offset > 12 { return None; }
-    if qp < 0 || qp > 51 || p.take(1)? != 1 { return None; }
+    if qp < 0 || qp > 51 { return None; }
+    let filter_control = p.take(1)? != 0;
     p.take(1)?;
     if p.take(1)? != 0 { return None; }
     p.finish()?;
     let mut pixels = Vec::new();
     pixels.resize(width * height * 3 / 2, 0u8);
     Some(Picture { width, height, left, top, visible_width, visible_height,
-                   frame_bits, poc_bits, pps, qp, chroma_offset, pixels })
+                   frame_bits, poc_bits, pps, qp, chroma_offset, filter_control, pixels })
 }
 
 fn pcm_plane(bits: &mut Bits, plane: &mut [u8], stride: usize,
@@ -103,7 +105,15 @@ impl Picture {
         bits.take(self.poc_bits)?;
         bits.take(2)?; // IDR reference marking.
         let mut qp = self.qp + bits.se()?;
-        if qp < 0 || qp > 51 || bits.ue()? != 1 { return None; }
+        if qp < 0 || qp > 51 { return None; }
+        let idc = if self.filter_control { bits.ue()? } else { 0 };
+        if idc > 2 { return None; }
+        // With one slice, mode 2 has no inter-slice boundaries to skip.
+        let (a, b) = if self.filter_control && idc != 1 {
+            (2*bits.se()?, 2*bits.se()?)
+        } else { (0i64, 0i64) };
+        if a < -12 || a > 12 || b < -12 || b > 12 { return None; }
+        let mut quantizers = Vec::new();
         let size = self.width * self.height;
         let (luma, chroma) = self.pixels.split_at_mut(size);
         let (u, v) = chroma.split_at_mut(size/4);
@@ -114,8 +124,11 @@ impl Picture {
                 if kind != 25 {
                     context.reconstruct(&mut bits, luma, u, v, self.width, col*16, row*16,
                                         kind, &mut qp, self.chroma_offset)?;
+                    if idc != 1 { quantizers.push(qp as u8); }
                     continue;
                 }
+                // PCM uses zero for filtering and preserves the running QP.
+                if idc != 1 { quantizers.push(0u8); }
                 context.pcm(self.width, col, row);
                 bits.align()?;
                 pcm_plane(&mut bits, luma, self.width, col*16, row*16, 16)?;
@@ -123,6 +136,13 @@ impl Picture {
                 pcm_plane(&mut bits, v, self.width/2, col*8, row*8, 8)?;
             }
         }
-        bits.finish()
+        bits.finish()?;
+        // Intra prediction needs unfiltered neighbors throughout reconstruction.
+        if idc != 1 {
+            super::deblock::plane(luma, self.width, 16, &quantizers, 0, a, b);
+            super::deblock::plane(u, self.width/2, 8, &quantizers, self.chroma_offset, a, b);
+            super::deblock::plane(v, self.width/2, 8, &quantizers, self.chroma_offset, a, b);
+        }
+        Some(())
     }
 }
