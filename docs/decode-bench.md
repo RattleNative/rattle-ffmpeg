@@ -2,6 +2,8 @@
 
 ## Concurrent CABAC decoding
 
+**The 921 fps floor is still open.** After merging main, [20 more rounds at 3b33b2d](parallel-merged.csv) on the same 1080p clip yielded 1031.19 fps median and 904.18 fps minimum. Rounds 5 and 9 fell below the threshold at 904.18 and 915.02 fps. FFmpeg automatic reached 956.57 fps median and 933.53 fps minimum. Median CPU times were 976.03 ms for Rattle and 474.99 ms for FFmpeg automatic. Complete output hashes matched. This second run omitted the older Rattle binary from the rotation. The two runs cannot isolate the effect of the merge.
+
 On the Ryzen AI MAX+ 395 Linux host, all 20 runs of 46a678b exceeded 921 fps on the 120-frame 1080p I/P clip. Rattle finished ahead of FFmpeg automatic in 18 of the 20 rounds. The 720p clip includes B pictures and uses the sequential path. Both clips matched the complete YUV hashes below before and after timing.
 
 | Clip | Decoder | Median wall ms | Median CPU ms | Median fps | Slowest fps |
