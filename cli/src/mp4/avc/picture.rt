@@ -179,7 +179,7 @@ fn filter_settings(bits: &mut Bits, enabled: bool) -> Option<(usize, i64, i64)> 
 
 impl Picture {
     pub fn reorder(&self) -> bool {
-        self.profile != 66 && !self.params.cabac && self.poc_bits != 0 && self.max_refs >= 2
+        self.profile != 66 && self.poc_bits != 0 && self.max_refs >= 2
     }
 
     fn anchor(&mut self, h: &Header) {
@@ -322,6 +322,8 @@ impl Picture {
                      else { [self.params.default_refs,self.params.backward_refs] };
         if active[0] > self.buffer.count() || active[1] > self.buffer.count() ||
            bits.take(2)? != 0 { return None; } // Default list ordering.
+        let init = if self.params.cabac { bits.ue()? } else { 0usize };
+        if init > 2 { return None; }
         let qp = self.params.qp+bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let (idc, a, b) = filter_settings(&mut bits, self.params.filter_control)?;
@@ -337,9 +339,11 @@ impl Picture {
             }
         }
         let mut pixels = super::intra::zeros(self.buffer.latest().len());
+        let decoder = if self.params.cabac { Some(super::cabac::start_inter(&mut bits,qp,init)?) }
+                      else { None };
         super::bidirectional::decode(&mut bits, &self.buffer, &mut pixels, self.width,
                                      &active, &self.colocated, self.direct8, spatial, &scales, qp,
-                                     self.params.chroma_offset, idc != 1, a, b)?;
+                                     self.params.chroma_offset, idc != 1, a, b, decoder)?;
         self.displayed = poc;
         self.write_pixels(output,&pixels)
     }

@@ -102,7 +102,8 @@ def check_decode(folder):
     check_weighted_fade(folder)
     check_poc_cycle(folder)
     for direct in ('spatial', 'temporal'):
-        check_b_frames(folder, direct)
+        for cabac in (0, 1):
+            check_b_frames(folder, direct, cabac)
     check_b_order(folder)
     check_reference_window(folder)
     check_multi(folder)
@@ -927,12 +928,12 @@ def check_invalid_slices(folder):
     print('Rejected malformed slice layouts and incomplete pictures without output')
 
 
-def check_b_frames(folder, direct):
+def check_b_frames(folder, direct, cabac):
     for size, run, refs, frames in [('128x96', 1, 1, 48), ('320x180', 2, 3, 48),
                                     ('50x54', 3, 2, 48), ('1920x1080', 2, 3, 8)]:
-        path = folder / f'{direct}-{size}.mp4'
+        path = folder / f'{direct}-{cabac}-{size}.mp4'
         params = (f'threads=1:ref={refs}:bframes={run}:b-pyramid=none:b-adapt=0:'
-                  f'direct={direct}:weightb=0:weightp=0:scenecut=0:cabac=0')
+                  f'direct={direct}:weightb=0:weightp=0:scenecut=0:cabac={cabac}:cabac-idc={run-1}')
         if run == 2:
             params += ':keyint=16'
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
@@ -949,7 +950,8 @@ def check_b_frames(folder, direct):
         actual = subprocess.check_output(command(path), timeout=20)
         if len(actual) != width*height*3//2*frames or actual != reference(path):
             raise AssertionError(('B picture mismatch', direct, size, run, refs))
-    print(f'CAVLC {direct} B pictures match FFmpeg across cropping, IDR boundaries, and consecutive B runs')
+    entropy = 'CABAC' if cabac else 'CAVLC'
+    print(f'{entropy} {direct} B pictures match FFmpeg across cropping, IDR boundaries, and consecutive B runs')
 
 
 def check_b_order(folder):

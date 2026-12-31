@@ -74,7 +74,6 @@ def compare(name, tmp):
         # Some B-picture streams emit reference pictures in decode order before
         # rejection. Verify the exact bytes at their known display positions.
         positions = {
-            'CABA3_SVA_B.264': [0, 2],
             'CABA3_Sony_C.jsv': [0, 3, 6],
             'CABACI3_Sony_B.jsv': [0, 3, 6],
         }.get(name)
