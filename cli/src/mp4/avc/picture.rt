@@ -12,6 +12,8 @@ pub struct Picture {
     bottom: bool,
     pending_field: Vec<u8>,
     pending_b: bool,
+    previous_top: Vec<(i16,i16,u8)>,
+    previous_bottom: Vec<(i16,i16,u8)>,
     left: usize,
     top: usize,
     visible_width: usize,
@@ -19,6 +21,7 @@ pub struct Picture {
     frame_bits: usize,
     poc_bits: usize,
     poc_delta: bool,
+    cycle: Option<(i64,i64,i64)>,
     direct8: bool,
     pending: usize,
     older_motion: Vec<(i16,i16,u8)>,
@@ -47,17 +50,19 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
         if s.ue()? != 1 || s.ue()? != 0 || s.ue()? != 0 || s.take(2)? != 0 { return None; }
     }
     let frame_bits = s.ue()? + 4;
+    let mut cycle = None;
     let (poc_bits, poc_delta) = match s.ue()? {
         0 => (s.ue()? + 4, false),
         1 => {
-            // Progressive I/P output stays in decode order. Consume the cycle
-            // offsets without building a display-order queue.
             let delta = s.take(1)? == 0;
-            s.se()?;
-            s.se()?;
-            let cycle = s.ue()?;
-            if cycle > 255 { return None; }
-            for _ in 0..cycle { s.se()?; }
+            let nonref = s.se()?;
+            let bottom = s.se()?;
+            let length = s.ue()?;
+            if length > 255 { return None; }
+            for _ in 0..length {
+                let step = s.se()?;
+                if length == 1 && step > 0 { cycle = Some((step,nonref,bottom)); }
+            }
             (0, delta)
         }
         2 => (0, false),
@@ -75,7 +80,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let factor = if interlaced { 2usize } else { 1usize };
     if width > 8192 || height*factor > 8192 { return None; }
     // Separate fields use one DPB entry per field. MBAFF stores full frames.
-    if interlaced && (profile != 77 || poc_bits == 0 || (fields && (refs == 0 || refs > 8))) {
+    if interlaced && (profile != 77 || (poc_bits == 0 && (mbaff || cycle.is_none())) || (fields && (refs == 0 || refs > 8))) {
         return None;
     }
     let direct8 = s.take(1)? != 0;
@@ -93,8 +98,9 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let height = if mbaff { height*2 } else { height };
     let top = if mbaff { top*2 } else { top };
     let buffer = super::dpb::new(width * height * 3 / 2, if fields { refs*2 } else { refs });
-    Some(Picture { width, height, fields, mbaff, mb_motion: Vec::new(), bottom: false, pending_field: Vec::new(), pending_b: false, left, top, visible_width, visible_height,
-                   frame_bits, poc_bits, poc_delta, profile, sps: id, max_refs: refs,
+    Some(Picture { width, height, fields, mbaff, mb_motion: Vec::new(), bottom: false, pending_field: Vec::new(), pending_b: false,
+                   previous_top: Vec::new(), previous_bottom: Vec::new(), left, top, visible_width, visible_height,
+                   frame_bits, poc_bits, poc_delta, cycle, profile, sps: id, max_refs: refs,
                    direct8, pending: 0, older_motion: Vec::new(), current_poc: 0,
                    displayed: 0, distances: [0usize;16], colocated: Vec::new(),
                    params, next_frame: None, buffer })
@@ -222,6 +228,25 @@ fn filter_settings(bits: &mut Bits, enabled: bool) -> Option<(usize, i64, i64)> 
 }
 
 impl Picture {
+    fn field_modulus(&self) -> usize {
+        if let Some((step,_,_)) = self.cycle { (1usize << self.frame_bits)*step as usize }
+        else { 1usize << self.poc_bits }
+    }
+
+    // For a one-entry type 1 cycle, frame_num wrap advances by exactly
+    // one modulus. Non-reference fields use the preceding reference number.
+    fn field_order(&self, bits: &mut Bits, frame: usize, bottom: bool) -> Option<usize> {
+        if let Some((step,nonref,offset)) = self.cycle {
+            let mut order = frame as i64*step;
+            if bits.non_reference { order += nonref-step; }
+            if bottom { order += offset; }
+            if self.poc_delta { order += bits.se()?; }
+            let modulus = self.field_modulus() as i64;
+            return Some(((order%modulus+modulus)%modulus) as usize);
+        }
+        bits.take(self.poc_bits)
+    }
+
     fn reorder(&self) -> bool {
         !self.fields && !self.mbaff && self.profile != 66 && self.poc_bits != 0 && self.max_refs >= 2
     }
@@ -332,22 +357,30 @@ impl Picture {
             super::deblock::slice(v,self.width/2,8,&quantizers,offset,a,b,&strengths,first,last,idc == 2);
         }
         if self.fields {
-            // A non-reference picture can precede the first pair in display
-            // order. Wait for a valid next anchor before releasing the pair.
+            // A pair can precede B fields from the previous interval in
+            // decoding order. Keep a second motion grid for each parity.
+            if !self.bottom {
+                let keep = if !h.idr && self.max_refs >= 3 && self.buffer.count() >= 4 { 1usize } else { 0usize };
+                self.drain_pairs(output,keep)?;
+                if self.pending != 0 {
+                    core::mem::swap(&mut self.previous_top,&mut self.colocated);
+                    core::mem::swap(&mut self.previous_bottom,&mut self.older_motion);
+                }
+            }
             let target = if self.bottom { &mut self.older_motion } else { &mut self.colocated };
             let motion = if cabac { grids.motion() } else { &vectors[..] };
-            super::paff::capture(target,motion,field && !self.bottom);
-            if !self.bottom && self.buffer.count() >= 2 { self.write_pair(output)?; }
+            super::paff::capture(target,motion,field && !self.bottom,field && self.buffer.count() > 1);
             // Track distance from the newest reference in field slots.
             // A frame contributes two fields with the same picture order.
-            let modulus = 1usize << self.poc_bits;
+            let modulus = self.field_modulus();
             let gap = (h.identity.2+modulus-self.current_poc)%modulus;
             let added = if whole { 2usize } else { 1usize };
             for i in 1..17-added { self.distances[16-i] = self.distances[16-i-added]+gap; }
             if whole { self.distances[1] = 0; }
-            self.displayed = if h.idr { modulus/2+1 } else if self.bottom { self.displayed+gap } else { gap };
+            self.displayed = if h.idr { modulus/2+1 } else { self.displayed+gap };
             self.current_poc = h.identity.2;
             self.bottom = field && !self.bottom;
+            if !self.bottom { self.pending += 1; }
         }
         self.next_frame = h.next_frame;
         if whole { self.buffer.insert_frame(&next,self.width,h.idr); }
@@ -405,8 +438,14 @@ impl Picture {
     }
 
     #[unconfined]
-    fn write_pair<W: Write + Drop>(&self, output: &mut W) -> Option<()> {
-        self.write_fields(output,self.buffer.get(1)?,self.buffer.get(0)?)
+    fn drain_pairs<W: Write + Drop>(&mut self, output: &mut W, keep: usize) -> Option<()> {
+        while self.pending > keep {
+            self.pending -= 1;
+            let slot = 2*self.pending;
+            self.write_fields(output,self.buffer.get(slot+1)?,self.buffer.get(slot)?)?;
+            self.displayed = self.distances[slot];
+        }
+        Some(())
     }
 
     #[unconfined]
@@ -430,7 +469,7 @@ impl Picture {
     #[unconfined]
     pub fn finish<W: Write + Drop>(&mut self, output: &mut W) -> Option<()> {
         if self.bottom || !self.pending_field.is_empty() { return None; }
-        if self.fields { return self.write_pair(output); }
+        if self.fields { return self.drain_pairs(output,0); }
         self.drain(output,0)
     }
 
@@ -459,12 +498,10 @@ impl Picture {
         Some(())
     }
 
-    // Non-reference PAFF pictures never enter the sliding reference window.
-    #[unconfined]
-    fn display_paff<W: Write + Drop>(&mut self, nal: &[u8], output: &mut W) -> Option<()> {
+    fn paff_slice(&self, nal: &[u8]) -> Option<(super::bidirectional::Slice,usize)> {
         if self.bottom || self.buffer.count() < 2 || nal[0] != 1 || !self.params.allow_inter { return None; }
         let mut bits = payload(nal)?;
-        if bits.ue()? != 0 { return None; }
+        let first = bits.ue()?;
         let kind = bits.ue()?;
         let is_b = matches!(kind,1 | 6);
         if is_b {
@@ -472,42 +509,75 @@ impl Picture {
         } else if !matches!(kind,0 | 5) || self.params.weighted || self.buffer.count() != 2 { return None; }
         if bits.ue()? != self.params.pps || Some(bits.take(self.frame_bits)?) != self.next_frame { return None; }
         let field = bits.take(1)? != 0;
-        if self.params.cabac && (!field || !is_b) { return None; }
+        if (!field && self.cycle.is_some()) || (self.params.cabac && (!field || !is_b)) { return None; }
         let bottom = field && bits.take(1)? != 0;
         if bottom != !self.pending_field.is_empty() || (bottom && self.pending_b != is_b) { return None; }
         if field { bits.bottom_field = Some(bottom); }
-        let poc = bits.take(self.poc_bits)?;
+        let poc = self.field_order(&mut bits,self.next_frame?,bottom)?;
         if !field && self.params.bottom_delta && bits.se()? != 0 { return None; }
-        let modulus = 1usize << self.poc_bits;
+        let modulus = self.field_modulus();
         let behind = (self.current_poc+modulus-poc)%modulus;
         if behind <= self.distances[1] || behind > modulus/2 || behind >= self.displayed { return None; }
-        if is_b && (behind >= self.distances[2] || bits.take(1)? != 0) { return None; }
+
+        let spatial = is_b && bits.take(1)? != 0;
+        if spatial && !field { return None; }
         let change = bits.take(1)? != 0;
         let active = if change { bits.ue()?+1 } else { self.params.default_refs };
         let backward = if !is_b { 0usize } else if change { bits.ue()?+1 } else { self.params.backward_refs };
-        let frames = if field { None } else { Some(self.buffer.woven(self.width)?) };
-        let source = if let Some(view) = &frames { view } else { &self.buffer };
-        if active > source.count() || backward > source.count() || bits.take(if is_b { 2 } else { 1 })? != 0 { return None; }
+        let count = if field { self.buffer.count() } else { self.buffer.count()/2 };
+        if active > count || backward > count || bits.take(if is_b { 2 } else { 1 })? != 0 { return None; }
         let init = if self.params.cabac { bits.ue()? } else { 0usize };
         if init > 2 { return None; }
         let qp = self.params.qp+bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let (idc,a,b) = filter_settings(&mut bits,self.params.filter_control)?;
+        let slice = super::bidirectional::Slice { first, kind: kind%5, bits, spatial,
+                     active: [active,backward], init, qp, idc, a, b };
+        Some((slice,behind))
+    }
+
+    // Non-reference PAFF pictures never enter the sliding reference window.
+    #[unconfined]
+    fn display_paff<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
+        let (mut slice,behind) = self.paff_slice(nals[0])?;
+        if slice.first != 0 { return None; }
+        let parity = slice.bits.bottom_field;
+        let bottom = parity == Some(true);
+        let field = parity.is_some();
+        let is_b = slice.kind == 1;
+        let future = if is_b && behind > self.distances[3] { 2usize } else { 1usize };
+        if is_b && (future > self.pending || self.buffer.count() <= 2*future ||
+                    behind >= self.distances[2*future] || (bottom && future != self.pending)) { return None; }
+        let frames = if field { None } else { Some(self.buffer.woven(self.width)?) };
+        let source = if let Some(view) = &frames { view } else { &self.buffer };
         let mut pixels = super::intra::zeros(source.latest().len());
         if is_b {
-            let paired = self.distances[1] != 0;
-            let src = if paired && bottom { &self.older_motion } else { &self.colocated };
-            let mapped = super::paff::colocated(src,paired,bits.bottom_field,self.buffer.count(),
-                                                 self.width/4,pixels.len()/24);
-            let scales = super::paff::scales(&self.distances,behind,source.count(),bits.bottom_field);
             let mut slices = Vec::new();
-            slices.push(super::bidirectional::Slice { first: 0, kind: 1, bits, spatial: false,
-                        active: [active,backward], init, qp, idc, a, b });
-            super::bidirectional::decode(&mut slices,source,&mut pixels,self.width,&mapped,1,
+            slices.push(slice);
+            for i in 1..nals.len() {
+                let (other,age) = self.paff_slice(nals[i])?;
+                if other.kind != 1 || age != behind || other.bits.bottom_field != parity ||
+                   other.first <= slices[i-1].first || other.first >= pixels.len()/384 { return None; }
+                slices.push(other);
+            }
+            let paired = self.distances[2*future-1] != self.distances[2*future-2];
+            if !paired {
+                for item in slices.iter() { if item.spatial { return None; } }
+            }
+            let src = if future == 2 {
+                if paired && bottom { &self.previous_bottom } else { &self.previous_top }
+            } else if paired && bottom { &self.older_motion } else { &self.colocated };
+            let mapped = super::paff::colocated(src,paired,parity,self.buffer.count(),
+                                                 self.width/4,pixels.len()/24,future);
+            let scales = super::paff::scales(&self.distances,behind,source.count(),parity,future);
+            super::bidirectional::decode(&mut slices,source,&mut pixels,self.width,&mapped,future,
                                          self.direct8,&scales,self.params.chroma_offset,self.params.cabac,&[],None)?;
         } else {
-            super::paff::predict(&mut bits,source,&mut pixels,self.width,active,qp,self.params.chroma_offset,idc,a,b)?;
+            if nals.len() != 1 { return None; }
+            super::paff::predict(&mut slice.bits,source,&mut pixels,self.width,slice.active[0],slice.qp,
+                                 self.params.chroma_offset,slice.idc,slice.a,slice.b)?;
         }
+        self.drain_pairs(output,future)?;
         self.displayed = behind;
         if !field { return self.write_pixels(output,&pixels); }
         if bottom {
@@ -561,7 +631,7 @@ impl Picture {
     #[unconfined]
     pub fn display_b<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
         if self.params.bipred == 2 && (self.fields || self.mbaff) { return None; }
-        if self.fields && nals.len() == 1 { return self.display_paff(nals[0],output); }
+        if self.fields { return self.display_paff(nals,output); }
         if self.mbaff && nals.len() == 1 { return self.display_mbaff(nals[0],output); }
         if !self.reorder() || self.buffer.count() < 2 || self.params.bipred == 1 ||
            !self.params.allow_inter { return None; }
@@ -683,7 +753,7 @@ impl Picture {
         if bits.ue()? != self.params.pps { return None; }
         let frame = bits.take(self.frame_bits)?;
         let whole = self.fields && bits.take(1)? == 0;
-        if whole && (self.bottom || self.params.cabac) { return None; }
+        if whole && (self.bottom || self.params.cabac || self.cycle.is_some()) { return None; }
         if self.fields && !whole {
             if (bits.take(1)? != 0) != self.bottom || (idr && self.bottom) {
                 return None;
@@ -699,13 +769,13 @@ impl Picture {
         let mut order = [0usize;16];
         let id = if idr { bits.ue()? } else { 0usize };
         if id > 65535 { return None; }
-        let poc = bits.take(self.poc_bits)?;
+        let poc = if self.fields { self.field_order(bits,frame,self.bottom)? } else { bits.take(self.poc_bits)? };
         if self.fields && !idr {
-            let modulus = 1usize << self.poc_bits;
+            let modulus = self.field_modulus();
             let distance = (poc+modulus-self.current_poc)%modulus;
             if distance == 0 || distance > modulus/2 { return None; }
         }
-        let delta = if self.poc_delta || ((self.mbaff || whole) && self.params.bottom_delta) { bits.se()? } else { 0i64 };
+        let delta = if (self.poc_delta && !self.fields) || ((self.mbaff || whole) && self.params.bottom_delta) { bits.se()? } else { 0i64 };
         if whole && delta != 0 { return None; }
         let marking = if !idr {
             if self.max_refs == 0 || !self.params.allow_inter || Some(frame) != self.next_frame { return None; }

@@ -161,7 +161,7 @@ fn vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y: usi
 // Both groups run from nearest to farthest in display order.
 pub fn slot(list: usize, index: usize, count: usize, future: usize, field: Option<bool>) -> usize {
     if let Some(bottom) = field {
-        let k = if list == 0 { (index+2)%count } else { index };
+        let k = 2*slot(list,index/2,count/2,future,None)+index%2;
         return if bottom { k } else { k^1 };
     }
     if list == 1 {

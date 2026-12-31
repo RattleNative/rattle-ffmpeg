@@ -111,6 +111,7 @@ def check_decode(folder):
     check_b_order(folder)
     check_fields(folder)
     check_field_boundaries(folder)
+    check_field_order_cycles(folder)
     check_paff_references(folder)
     check_paff_order(folder)
     check_mbaff_pairs(folder)
@@ -1386,12 +1387,14 @@ def check_paff_order(folder):
     header = ue(0)+ue(7)+ue(0)+'00010'+'0110'+'0'+se(0)+ue(1)+ue(25)
     anchor = nal(0x61, pack(header)+bytes([201])*384+pack(ue(25))+bytes([201])*384+b'\x80')
 
-    def skip(poc, bottom=None, spatial=0, leading=False):
+    def skip(poc, bottom=None, spatial=0, leading=False, first=0, run=None):
         mode = '0' if bottom is None else f'1{bottom}'
         frame = 1 if leading else 2
         flags = '00' if leading else f'{spatial}000'
-        header = ue(0)+ue(5 if leading else 6)+ue(0)+f'{frame:04b}{mode}{poc:04b}'
-        return nal(1, pack(header+flags+se(0)+ue(1)+ue(2 if bottom is None else 1)+'1'))
+        header = ue(first)+ue(5 if leading else 6)+ue(0)+f'{frame:04b}{mode}{poc:04b}'
+        if run is None:
+            run = 2 if bottom is None else 1
+        return nal(1, pack(header+flags+se(0)+ue(1)+ue(run)+'1'))
 
     lead = skip(12, 0, leading=True)+skip(13, 1, leading=True)+skip(14, leading=True)
     stream = prefix+lead+anchor+skip(2, 0)+skip(3, 1)+skip(4)
@@ -1408,6 +1411,11 @@ def check_paff_order(folder):
                          ('spatial direct', skip(4, spatial=1)), ('outside anchors', skip(8))]:
         reject_packet(folder, prefix+anchor, 'PAFF '+name, packet)
     reject_packet(folder, prefix+anchor+skip(2, 0), 'PAFF duplicate POC', skip(2, 1))
+    partial = prefix+anchor+skip(4, run=1)
+    compare_ordered_planes(folder / 'paff-slices.mp4', partial+skip(4, first=1, run=1),
+                         bytes([40])*768+bytes([121])*768+bytes([201])*768)
+    reject_packet(folder, partial, 'PAFF slice past end', skip(4, first=2, run=1))
+    reject_packet(folder, partial, 'PAFF inconsistent slice POC', skip(5, first=1, run=1))
     print('PAFF leading P pictures, temporal B averaging, and rejection checks passed')
 
 
@@ -1433,7 +1441,7 @@ def check_cabac_pcm(folder):
     print('CABAC PCM preserves the source planes and rejects invalid restarts')
 
 
-def compare_cabac_planes(path, stream, expected):
+def compare_ordered_planes(path, stream, expected):
     # Remux only the native input. Derive presentation order from Annex B.
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', path],
                    input=stream, check=True, timeout=10)
@@ -1442,7 +1450,7 @@ def compare_cabac_planes(path, stream, expected):
                                       input=stream, timeout=10)
     actual = subprocess.check_output(command(path), timeout=10)
     if decoded != expected or actual != expected:
-        raise AssertionError((path.name, 'CABAC plane mismatch', decoded[::256], actual[::256]))
+        raise AssertionError((path.name, 'decoded plane mismatch', decoded[::256], actual[::256]))
 
 
 def check_mixed_cabac_slices(folder):
@@ -1478,7 +1486,7 @@ def check_mixed_cabac_slices(folder):
         future = planes([200, 40, 200])
         between = planes([80, 40, 120])
         expected = first+between+future+(between if ref else future)
-        compare_cabac_planes(path, stream, expected)
+        compare_ordered_planes(path, stream, expected)
     partial = start+anchor+fragment(0, 2, 2, 2, 80)+fragment(1, 0, 2, 2)
     for name, packet in [
             ('uniform B declaration', fragment(2, 6, 2, 2)),
@@ -1515,7 +1523,46 @@ def check_cabac_fields(folder):
     for top, bottom in [(40, 60), (121, 141), (201, 221)]:
         for side in (16, 8, 8):
             expected += (bytes([top])*side+bytes([bottom])*side)*side
-    compare_cabac_planes(path, stream, expected)
+    compare_ordered_planes(path, stream, expected)
     reject_packet(folder, anchors, 'invalid field initialization', field(2, 0, 2, init=3))
     reject_packet(folder, anchors+field(2, 0, 2), 'truncated bottom field', field(2, 1, 3)[:-1])
     print('CABAC temporal B fields preserve parity and rounded averages')
+
+
+def check_field_order_cycles(folder):
+    # One PCM block per reference field. Alternate temporal and spatial
+    # direct prediction with distinct top and bottom sample values.
+    pps = pack(ue(0)*2+'00'+ue(0)*3+'000'+ue(0)*3+'1001')
+    for implicit in (False, True):
+        cycle = ue(1)+str(int(implicit))+se(-2)+se(1)+ue(1)+se(4)
+        sps = bytes([77, 0x40, 30])+pack(ue(0)*2+cycle+ue(3)+'0'+ue(0)*2+'001001')
+        stream = nal(0x67, sps)+nal(0x68, pps)
+        expected = bytearray()
+
+        def picture(level):
+            for side in (16, 8, 8):
+                expected.extend((bytes([level])*side+bytes([level+20])*side)*side)
+
+        def field(n, bottom, level=None, delta=0):
+            idr = n == 0 and not bottom
+            header = ue(0)+ue(6 if level is None else 7)+ue(0)+f'{n%16:04b}1{bottom}'
+            header += ue(0) if idr else ''
+            header += '' if implicit else se(delta)
+            if level is None:
+                return nal(1, pack(header+f'{n%2}000'+se(0)+ue(1)+ue(1)+'1'))
+            header += '00' if idr else '0'
+            return nal(0x65 if idr else 0x41, pack(header+se(0)+ue(1)+ue(25))+
+                       bytes([level+20*bottom])*384+b'\x80')
+
+        for n in range(18):
+            value = 30+n*7
+            stream += field(n, 0, value)+field(n, 1, value)
+            if n:
+                stream += field(n+1, 0)+field(n+1, 1)
+                picture(value-3)
+            picture(value)
+        compare_ordered_planes(folder / f'field-cycle-{implicit}.mp4', stream, expected)
+        if not implicit:
+            reject_packet(folder, stream+field(18, 0, 170), 'duplicate field order from delta',
+                          field(18, 1, 170, -1))
+    print('Type 1 field order matches known planes across frame number wrap')

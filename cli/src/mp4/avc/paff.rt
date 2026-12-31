@@ -30,42 +30,50 @@ pub fn predict(bits: &mut Bits, source: &Buffer, pixels: &mut [u8], width: usize
 
 // Store the physical reference slot after inserting the complete anchor pair.
 // A zero tag identifies an intra block.
-pub fn capture(dst: &mut Vec<(i16,i16,u8)>, vectors: &[(i64,i64,u8)], top: bool) {
+pub fn capture(dst: &mut Vec<(i16,i16,u8)>, vectors: &[(i64,i64,u8)], top: bool, odd_first: bool) {
     dst.clear();
     for i in 0..vectors.len() {
         let (x,y,tag) = vectors[i];
         let slot = if tag < 2 { 0u8 } else if top { tag } else { tag-1 };
-        dst.push((x as i16,y as i16,slot));
+        // Spatial direct prediction tests the original reference index
+        // before converting the colocated motion to the current list.
+        let first = if odd_first { 3u8 } else { 2u8 };
+        let still = tag == first && x >= -1 && x <= 1 && y >= -1 && y <= 1;
+        dst.push((x as i16,y as i16,if still { slot|128 } else { slot }));
     }
 }
 
 // Convert the colocated grid to the current picture's coordinates and list 0.
 pub fn colocated(src: &[(i16,i16,u8)], paired: bool, field: Option<bool>, count: usize,
-                 pitch: usize, blocks: usize) -> Vec<(i16,i16,u8)> {
+                 pitch: usize, blocks: usize, future: usize) -> Vec<(i16,i16,u8)> {
     let mut grid = Vec::new();
     if src.is_empty() { return grid; }
     for i in 0..blocks {
         let row = i/pitch;
         let y = if paired == field.is_some() { row } else if paired { row/2 } else { row*2 };
         let (dx,dy,tag) = src[y*pitch+i%pitch];
-        let s = tag as usize;
+        let s = (tag&127) as usize;
+        // The older anchor's tags predate insertion of the newest pair.
+        // An evicted target must not alias an entry in the future list.
+        let slot = if paired { s } else { 2*s };
         let index = if s == 0 { 0usize }
+                    else if slot+2*(future-1) >= count { 127 }
                     else if let Some(bottom) = field {
                         if !paired { 2*s-1 }
-                        else if s >= count { 127 }
-                        else { 1+((if bottom { s } else { s^1 })+count-2)%count }
+                        else if s == 1 { count-2*future+if bottom { 2 } else { 1 } }
+                        else { (if bottom { s } else { s^1 })-1 }
                     } else if paired { s/2 } else { s };
         let vertical = if paired == field.is_some() { dy } else if paired { dy*2 } else { dy/2 };
-        grid.push((dx,vertical,index as u8));
+        grid.push((dx,vertical,(index as u8)|(tag&128)));
     }
     grid
 }
 
-pub fn scales(ages: &[usize;16], behind: usize, count: usize, field: Option<bool>) -> [i64;17] {
+pub fn scales(ages: &[usize;16], behind: usize, count: usize, field: Option<bool>, pairs: usize) -> [i64;17] {
     let mut result = [0i64;17];
-    let future = ages[if field == Some(true) { 0 } else { 1 }] as i64;
+    let future = ages[2*(pairs-1)+if field == Some(true) { 0 } else { 1 }] as i64;
     for n in 0..count {
-        let slot = super::bidirectional::slot(0,n,count,1,field);
+        let slot = super::bidirectional::slot(0,n,count,pairs,field);
         let age = ages[if field.is_some() { slot } else { slot*2+1 }] as i64;
         let td = (age-future).clamp(-128,127);
         let tb = (age-behind as i64).clamp(-128,127);
