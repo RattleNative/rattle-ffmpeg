@@ -3,8 +3,9 @@ use std::io::{Read, Write};
 
 #[derive(Drop)]
 pub struct Spec {
-    pub width: usize,
-    pub height: usize,
+    width: usize,
+    height: usize,
+    half: bool,
 }
 
 pub fn parse() -> Option<(String, Spec, String)> {
@@ -20,12 +21,23 @@ pub fn parse() -> Option<(String, Spec, String)> {
        width % 2 != 0 || height % 2 != 0 || width * height > 67108864 { return None; }
     if args.next()?.as_str() != "-i" { return None; }
     let path = args.next()?;
-    for arg in ["-pix_fmt", "nv12", "-f", "rawvideo"].iter() {
+    let half = match args.next()?.as_str() {
+        "-pix_fmt" => false,
+        "-vf" => {
+            if width % 4 != 0 || height % 4 != 0 ||
+               args.next()?.as_str() != "scale=iw/2:ih/2:flags=area" ||
+               args.next()?.as_str() != "-pix_fmt" { return None; }
+            true
+        }
+        _ => return None,
+    };
+    let format = if half { "yuv420p" } else { "nv12" };
+    for arg in [format, "-f", "rawvideo"].iter() {
         if args.next()?.as_str() != *arg { return None; }
     }
     let dest = args.next()?;
     if args.next().is_some() { return None; }
-    Some((path, Spec { width, height }, dest))
+    Some((path, Spec { width, height, half }, dest))
 }
 
 fn interleave(u: &[u8], v: &[u8], uv: &mut [u8]) {
@@ -35,13 +47,28 @@ fn interleave(u: &[u8], v: &[u8], uv: &mut [u8]) {
     }
 }
 
+// Average each 2x2 block once, rounding ties up.
+fn downsample(src: &[u8], width: usize, dst: &mut [u8]) {
+    for row in 0..src.len() / (2 * width) {
+        let top = &src[row*2*width..];
+        let bottom = &top[width..];
+        let line = &mut dst[row*(width/2)..];
+        for x in 0..width/2 {
+            let i = x * 2;
+            let sum = top[i] as u16 + top[i+1] as u16 + bottom[i] as u16 + bottom[i+1] as u16;
+            line[x] = ((sum + 2) >> 2) as u8;
+        }
+    }
+}
+
 #[unconfined]
 pub fn convert<R: Read + Drop, W: Write + Drop>(mut input: R, mut output: W, spec: Spec) -> Option<()> {
     let pixels = spec.width * spec.height;
     let mut frame = Vec::new();
     frame.resize(pixels + pixels / 2, 0u8);
-    let mut uv = Vec::new();
-    uv.resize(pixels / 2, 0u8);
+    let mut result = Vec::new();
+    let size = if spec.half { frame.len() / 4 } else { pixels / 2 };
+    result.resize(size, 0u8);
     let mut any = false;
     loop {
         let n = input.read(&mut frame).ok()?;
@@ -49,9 +76,17 @@ pub fn convert<R: Read + Drop, W: Write + Drop>(mut input: R, mut output: W, spe
         if n < frame.len() { input.read_exact(&mut frame[n..]).ok()?; }
         let (y, chroma) = frame.split_at(pixels);
         let (u, v) = chroma.split_at(pixels / 4);
-        interleave(u, v, &mut uv);
-        output.write_all(y).ok()?;
-        output.write_all(&uv).ok()?;
+        if spec.half {
+            let (luma, chroma) = result.split_at_mut(pixels / 4);
+            let (cu, cv) = chroma.split_at_mut(pixels / 16);
+            downsample(y, spec.width, luma);
+            downsample(u, spec.width / 2, cu);
+            downsample(v, spec.width / 2, cv);
+        } else {
+            interleave(u, v, &mut result);
+            output.write_all(y).ok()?;
+        }
+        output.write_all(&result).ok()?;
         any = true;
     }
     if !any { return None; }

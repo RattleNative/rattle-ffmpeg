@@ -7,8 +7,9 @@ TOOL = Path(__file__).resolve().parents[1] / 'build/rffmpeg'
 
 
 def arguments(width, height, path='-', dest='-', mode='nv12'):
+    filters = ['-vf', 'scale=iw/2:ih/2:flags=area'] if mode == 'yuv420p' else []
     return ['-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', f'{width}x{height}',
-            '-i', path, '-pix_fmt', mode, '-f', 'rawvideo', dest]
+            '-i', path, *filters, '-pix_fmt', mode, '-f', 'rawvideo', dest]
 
 
 def compare_raw(w, h, mode):
@@ -23,6 +24,8 @@ def compare_raw(w, h, mode):
 def check_raw(folder):
     for w, h in [(2, 2), (14, 10), (32, 16), (66, 18), (640, 360)]:
         compare_raw(w, h, 'nv12')
+    for w, h in [(16, 16), (20, 12), (64, 36), (132, 68), (640, 360)]:
+        compare_raw(w, h, 'yuv420p')
     path = folder / 'frames.yuv'
     dest = folder / 'out.nv12'
     path.write_bytes(bytes(range(24)))
@@ -40,4 +43,4 @@ def check_raw(folder):
         result = subprocess.run([TOOL, *arguments(w, h)], input=b'', capture_output=True)
         if result.returncode != 2:
             raise AssertionError((w, h))
-    print('raw NV12 matches FFmpeg for 5 frame sizes')
+    print('raw NV12 and half-size YUV420p match FFmpeg for 5 frame sizes each')
