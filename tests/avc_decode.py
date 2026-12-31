@@ -439,6 +439,14 @@ def check_motion(folder):
             stream += motion_idr(1, 42)
             stream += p_slice(1, inter_block(dx, dy))
     compare_motion(folder / 'phases.mp4', stream, 128*384)
+    # Force full-width interior reads as well as edge replication. Four
+    # skipped neighbors give the center macroblock a zero MV predictor.
+    stream = bytearray(motion_stream(3, 3))
+    for dy in range(-4, 4):
+        for dx in range(-4, 4):
+            stream.extend(motion_idr(9, 17 + dx + 8*dy))
+            stream.extend(p_slice(1, inter_block(dx, dy, skip=4) + ue(4)))
+    compare_motion(folder / 'interior-phases.mp4', stream, 128*9*384)
     stream = motion_stream(3, 2) + motion_idr(6, 31)
     blocks = ''.join(inter_block(x, y) for x, y in
                      [(8, -4), (2, 1), (-12, 6), (5, 2), (1, -3), (7, 9)])
