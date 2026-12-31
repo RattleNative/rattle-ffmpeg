@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 #[derive(Clone, Copy, Drop)]
 enum Mode { Nv12, Half, HalfNv12, Bt709 }
 
-#[derive(Drop)]
+#[derive(Clone, Copy, Drop)]
 pub struct Spec {
     width: usize,
     height: usize,
@@ -77,12 +77,12 @@ fn average16(top: &[u8], bottom: &[u8]) -> u16x16 {
 }
 
 // Average each 2x2 block once, rounding ties up.
-fn downsample(src: &[u8], width: usize, dst: &mut [u8]) {
-    for row in 0..src.len() / (2 * width) {
+fn downsample(src: &[u8], width: usize, dst: &mut [u8], single_row: bool) {
+    for row in 0..dst.len() / (width / 2) {
         let top = &src[row*2*width..];
         let bottom = &top[width..];
         // FFmpeg n9.1 samples the lower row when chroma shrinks to a single row.
-        let top = if src.len() == 2 * width { bottom } else { top };
+        let top = if single_row { bottom } else { top };
         if width == 2 {
             // The same single-output rule selects the right column.
             dst[row] = ((top[1] as u16 + bottom[1] as u16 + 1) >> 1) as u8;
@@ -104,12 +104,12 @@ fn downsample(src: &[u8], width: usize, dst: &mut [u8]) {
 }
 
 // Interleave the averaged U and V lanes directly into the output frame.
-fn half_uv(u: &[u8], v: &[u8], width: usize, dst: &mut [u8]) {
-    if width == 2 || u.len() == 2 * width {
+fn half_uv(u: &[u8], v: &[u8], width: usize, dst: &mut [u8], single_row: bool) {
+    if width == 2 || single_row {
         // Preserve the single-output sampling rule on either axis.
         for x in 0..dst.len()/2 {
-            let i = if u.len() == 4 { 3 } else if width == 2 { x * 4 + 1 } else { width + x * 2 };
-            let step = if width == 2 && u.len() == 4 { 0 } else if width == 2 { 2 } else { 1 };
+            let i = if width == 2 && single_row { 3 } else if width == 2 { x * 4 + 1 } else { width + x * 2 };
+            let step = if width == 2 && single_row { 0 } else if width == 2 { 2 } else { 1 };
             dst[2*x] = ((u[i] as u16 + u[i+step] as u16 + 1) >> 1) as u8;
             dst[2*x+1] = ((v[i] as u16 + v[i+step] as u16 + 1) >> 1) as u8;
         }
@@ -153,6 +153,44 @@ fn bt709(rgb: &[u8], y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
     }
 }
 
+// Each band covers whole input rows. For half-size 4:2:0 it spans a
+// multiple of four rows so every chroma block belongs to one band.
+fn band(spec: Spec, frame: &[u8], row: usize, a: &mut [u8], b: &mut [u8], c: &mut [u8]) {
+    let w = spec.width;
+    let offset = row * w;
+    if matches!(spec.mode, Mode::Bt709) {
+        bt709(&frame[offset*3..], a, b, c);
+        return;
+    }
+    let pixels = w * spec.height;
+    let u = &frame[pixels + offset/4..];
+    let v = &frame[pixels + pixels/4 + offset/4..];
+    if matches!(spec.mode, Mode::Nv12) {
+        interleave(&u[..a.len()/2], v, a);
+        return;
+    }
+    downsample(&frame[offset..], w, a, false);
+    if matches!(spec.mode, Mode::HalfNv12) {
+        half_uv(u, v, w/2, b, spec.height == 4);
+    } else {
+        downsample(u, w/2, b, spec.height == 4);
+        downsample(v, w/2, c, spec.height == 4);
+    }
+}
+
+fn transform(spec: Spec, frame: &[u8], result: &mut [u8]) {
+    let pixels = spec.width * spec.height;
+    let (first, second) = match spec.mode {
+        Mode::Bt709 => (pixels, pixels),
+        Mode::Nv12 => (pixels/2, 0),
+        Mode::HalfNv12 => (pixels/4, pixels/8),
+        Mode::Half => (pixels/4, pixels/16),
+    };
+    let (a, rest) = result.split_at_mut(first);
+    let (b, c) = rest.split_at_mut(second);
+    band(spec, frame, 0, a, b, c);
+}
+
 #[unconfined]
 pub fn convert<R: Read + Drop, W: Write + Drop>(mut input: R, mut output: W, spec: Spec) -> Option<()> {
     let pixels = spec.width * spec.height;
@@ -171,28 +209,8 @@ pub fn convert<R: Read + Drop, W: Write + Drop>(mut input: R, mut output: W, spe
         let n = input.read(&mut frame).ok()?;
         if n == 0 { break; }
         if n < frame.len() { input.read_exact(&mut frame[n..]).ok()?; }
-        if rgb {
-            let (y, uv) = result.split_at_mut(pixels);
-            let (u, v) = uv.split_at_mut(pixels);
-            bt709(&frame, y, u, v);
-        } else {
-            let (y, chroma) = frame.split_at(pixels);
-            let (u, v) = chroma.split_at(pixels / 4);
-            if matches!(spec.mode, Mode::Half | Mode::HalfNv12) {
-                let (luma, chroma) = result.split_at_mut(pixels / 4);
-                downsample(y, spec.width, luma);
-                if matches!(spec.mode, Mode::HalfNv12) {
-                    half_uv(u, v, spec.width / 2, chroma);
-                } else {
-                    let (cu, cv) = chroma.split_at_mut(pixels / 16);
-                    downsample(u, spec.width / 2, cu);
-                    downsample(v, spec.width / 2, cv);
-                }
-            } else {
-                interleave(u, v, &mut result);
-                output.write_all(y).ok()?;
-            }
-        }
+        transform(spec, &frame, &mut result);
+        if matches!(spec.mode, Mode::Nv12) { output.write_all(&frame[..pixels]).ok()?; }
         output.write_all(&result).ok()?;
         any = true;
     }
