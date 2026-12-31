@@ -12,7 +12,7 @@ def published(folder):
 
 
 @contextmanager
-def event_process(args, folder, interval, ready_timeout=60, finish_timeout=300):
+def event_process(args, folder, interval, ready_timeout=60, finish_timeout=300, stop_timeout=2):
     process = subprocess.Popen(args)
     try:
         deadline = time.monotonic() + ready_timeout
@@ -25,15 +25,18 @@ def event_process(args, folder, interval, ready_timeout=60, finish_timeout=300):
             if time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(args, ready_timeout)
             time.sleep(interval)
+        # Playback runs concurrently with packaging. Its time counts
+        # against the completion budget even when the player is slow.
+        deadline = time.monotonic() + finish_timeout
         yield
-        status = process.wait(timeout=finish_timeout)
+        status = process.wait(timeout=max(0, deadline - time.monotonic()))
         if status:
             raise subprocess.CalledProcessError(status, args)
     finally:
         if process.poll() is None:
             process.terminate()
             try:
-                process.wait(timeout=2)
+                process.wait(timeout=stop_timeout)
             except subprocess.TimeoutExpired:
                 process.kill()
-                process.wait()
+                process.wait(timeout=stop_timeout)

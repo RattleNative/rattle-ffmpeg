@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,23 @@ class EventTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'playback'), self.stalled():
             raise RuntimeError('playback')
         self.assertIsNotNone(self.child.returncode)
+
+    def test_worker_ignoring_termination_is_killed_and_reaped(self):
+        args = [sys.executable, '-c', """
+import os, signal, sys, time
+from pathlib import Path
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+folder = Path(sys.argv[1])
+(folder / 's0.m4s').write_bytes(b'fragment')
+(folder / 'pid').write_text(str(os.getpid()))
+(folder / 'index.m3u8').touch()
+time.sleep(30)
+""", str(self.folder)]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            with event_process(args, self.folder, 0.001, 2, 0.05, 0.2):
+                pid = int((self.folder / 'pid').read_text())
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
 
     def test_exit_without_segment(self):
         (self.folder / 'index.m3u8').touch()
