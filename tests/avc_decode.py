@@ -119,6 +119,7 @@ def check_decode(folder):
     check_mbaff_x264(folder)
     check_mbaff_inter(folder)
     check_mbaff_order(folder)
+    check_mbaff_initial_fields(folder)
     check_reference_window(folder)
     check_multi(folder)
     check_reference_limit(folder)
@@ -1356,6 +1357,38 @@ def check_mbaff_inter(folder):
         if len(actual) != 16*width*height*3//2 or actual != reference(path):
             raise AssertionError(('MBAFF inter mismatch', path))
     print('MBAFF P and spatial B pictures match FFmpeg for both field orders')
+
+
+def check_mbaff_initial_fields(folder):
+    # Weave two independent PCM fields, then reuse the frame with a P skip run.
+    sps = bytes([77, 0x40, 30])+pack(ue(0)*4+ue(2)+'0'+ue(0)*2+'011001')
+    pps = pack(ue(0)*2+'01'+ue(0)*3+'000'+ue(0)*3+'1001')
+    prefix = nal(0x67, sps)+nal(0x68, pps)
+
+    def field(bottom, poc, idr=False, frame=0):
+        header = ue(0)+ue(7)+ue(0)+f'{frame:04b}1{bottom}'
+        header += (ue(0) if idr else '')+f'{poc:04b}'+('00' if idr else '0')
+        header += se(0)+ue(1)+ue(25)
+        pixels = b''.join(bytes([value+bottom*80])*size for value, size in
+                          [(30, 256), (60, 64), (90, 64)])
+        return nal(0x65 if idr else 0x41, pack(header)+pixels+b'\x80')
+
+    expected = b''.join((bytes([value])*side+bytes([value+80])*side)*side
+                        for value, side in [(30, 16), (60, 8), (90, 8)])
+    for bottom in (0, 1):
+        first = field(bottom, 0, True)
+        second = field(1-bottom, 1)
+        header = ue(0)+ue(5)+ue(0)+f'00010{2+bottom:04b}'+se(1-2*bottom)
+        skip = nal(0x41, pack(header+'000'+se(0)+ue(1)+ue(2)+'1'))
+        compare_ordered_planes(folder / f'mbaff-weave-{bottom}.mp4',
+                               prefix+first+second+skip, expected*2)
+        reject_packet(folder, prefix, 'missing complementary field', first)
+        for name, packet in [
+                ('repeated parity', field(bottom, 1)),
+                ('frame before complement', skip),
+                ('mismatched frame number', field(1-bottom, 1, frame=1)),
+                ('backward field order', field(1-bottom, 15))]:
+            reject_packet(folder, prefix+first, 'MBAFF '+name, packet)
 
 
 def check_mbaff_order(folder):

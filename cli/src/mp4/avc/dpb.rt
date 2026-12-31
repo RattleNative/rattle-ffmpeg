@@ -120,6 +120,13 @@ impl Buffer {
 // PAFF stores references as fields in reverse decode order. A frame slice
 // needs a view with the rows of each complete pair interleaved per plane.
 impl Buffer {
+    pub fn complete_pair(&mut self, second: &[u8], width: usize, first_bottom: bool) {
+        let mut pixels = super::intra::zeros(second.len()*2);
+        rows(&mut pixels,self.latest(),width,if first_bottom { 1 } else { 0 });
+        rows(&mut pixels,second,width,if first_bottom { 0 } else { 1 });
+        self.replace_idr(pixels);
+    }
+
     pub fn woven(&self, width: usize) -> Option<Buffer> {
         if self.count%2 != 0 { return None; }
         let mut frames = new(0,self.limit/2);
