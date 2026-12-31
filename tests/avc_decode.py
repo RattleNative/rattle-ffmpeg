@@ -165,17 +165,18 @@ def check_residuals(folder):
 
 
 def check_texture(folder):
-    sources = [('testsrc2', 12), ('gradients=seed=42', 24), ('smptebars', 36)]
-    for i, (source, qp) in enumerate(sources):
+    sources = [('testsrc2', 12, 128, 96), ('gradients=seed=42', 24, 128, 96),
+               ('smptebars', 36, 128, 96), ('testsrc2', 24, 1920, 1080)]
+    for i, (source, qp, w, h) in enumerate(sources):
         path = folder / f'texture-{i}.mp4'
         separator = ':' if '=' in source else '='
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
-                        f'{source}{separator}s=128x96:r=3:d=1', '-pix_fmt', 'yuv420p',
+                        f'{source}{separator}s={w}x{h}:r=3:d=1', '-pix_fmt', 'yuv420p',
                         '-c:v', 'libx264', '-profile:v', 'baseline', '-qp', str(qp),
                         '-x264-params', 'threads=1:keyint=1:no-deblock=1', path],
                        check=True, timeout=10)
         actual = subprocess.check_output(command(path), timeout=10)
-        if len(actual) != 3 * 128 * 96 * 3 // 2 or actual != reference(path):
+        if len(actual) != 3 * w * h * 3 // 2 or actual != reference(path):
             raise AssertionError(('intra texture mismatch', source, qp))
     print('Textured pictures, gradients, and color bars match FFmpeg')
 
