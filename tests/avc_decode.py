@@ -81,6 +81,7 @@ def check_decode(folder):
     check_texture(folder)
     check_deblocking(folder)
     check_filter_control(folder)
+    check_invalid_filters(folder)
     check_quantizers(folder)
     check_mixed_pcm(folder)
     check_rejections(folder)
@@ -283,3 +284,23 @@ def check_filter_control(folder):
     if results[0] != results[1] or results[1] != results[2] or results[2] == results[3]:
         raise AssertionError('Unexpected filtering across slice control modes')
     print('Implicit and explicit filter controls match FFmpeg on mixed PCM edges')
+
+
+def check_invalid_filters(folder):
+    # Replace equal-length fields in a valid MP4 so packet offsets stay intact.
+    valid = ue(0) + ue(11) + ue(12)
+    cases = [(ue(2)+'11', ue(3)),
+             (valid, ue(0) + ue(13) + ue(12)),
+             (valid, ue(0) + ue(11) + ue(14))]
+    for i, (control, invalid) in enumerate(cases):
+        path, header, prefix = filter_fixture(folder, f'bad-{i}', control)
+        data = path.read_bytes()
+        at = data.index(b'\x65' + prefix) + 1
+        replacement = pack(header + invalid + ue(25))
+        assert len(control) == len(invalid) and len(prefix) == len(replacement)
+        path.write_bytes(data[:at] + replacement + data[at+len(prefix):])
+        dest = folder / 'invalid-filter.yuv'
+        result = subprocess.run(command(path, dest), capture_output=True, timeout=5)
+        if result.returncode != 1 or dest.exists() or result.stdout:
+            raise AssertionError(('invalid filter control accepted', i))
+    print('Rejected reserved filter mode and out-of-range alpha and beta offsets')
