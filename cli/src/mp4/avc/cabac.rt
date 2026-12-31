@@ -74,7 +74,26 @@ pub fn start_inter(bits: &mut Bits, qp: i64, init: usize) -> Option<Decoder> {
     Some(dec)
 }
 
+// MBAFF shares the arithmetic cursor but uses independent significance
+// contexts for field and frame macroblocks.
+pub fn field_bank(qp: i64, table: usize) -> [usize;146] {
+    let mut bank = [0usize;146];
+    for i in 0..146 {
+        let (m,n) = if i < 122 { super::probability::FIELD[table][i] }
+                    else { super::probability::FIELD8[table][i-122] };
+        bank[i] = state(m,n,qp);
+    }
+    bank
+}
+
 impl Decoder {
+    pub fn swap_bank(&mut self, bank: &mut [usize;146]) {
+        for i in 0..146 {
+            let slot = if i < 122 { 105+i } else { 279+i-122 };
+            core::mem::swap(&mut self.states[slot],&mut bank[i]);
+        }
+    }
+
     // I_PCM restarts the arithmetic engine without resetting context states.
     pub fn restart(&mut self, bits: &mut Bits) -> Option<()> {
         self.range = 510;

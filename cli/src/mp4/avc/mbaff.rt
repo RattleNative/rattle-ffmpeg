@@ -1,6 +1,6 @@
 // MBAFF slices visit vertically adjacent macroblocks as a pair.
 // Pixel rows use display order, while CAVLC counts and modes use coding order.
-use super::{bidirectional, deblock, intra, motion, picture};
+use super::{arithmetic, cabac, bidirectional, deblock, intra, motion, picture};
 use super::dpb::Buffer;
 use super::bits::Bits;
 
@@ -121,6 +121,46 @@ impl Block {
         }
     }
 
+    fn load_cabac(&self, fields: &[u8], src: &arithmetic::History, tile: &mut arithmetic::History) {
+        self.load_grid(fields,&src.kinds,&mut tile.kinds,4,0);
+        self.load_grid(fields,&src.patterns,&mut tile.patterns,4,0);
+        self.load_grid(fields,&src.transforms,&mut tile.transforms,4,0);
+        self.load_grid(fields,&src.chroma_modes,&mut tile.chroma_modes,4,0);
+        self.load_grid(fields,&src.yd,&mut tile.yd,4,0);
+        self.load_grid(fields,&src.ud,&mut tile.ud,4,0);
+        self.load_grid(fields,&src.vd,&mut tile.vd,4,0);
+        self.load_grid(fields,&src.ya,&mut tile.ya,16,0);
+        self.load_grid(fields,&src.ua,&mut tile.ua,8,0);
+        self.load_grid(fields,&src.va,&mut tile.va,8,0);
+        self.load_grid(fields,&src.grid,&mut tile.grid,16,2);
+        // The left 8x8 groups may belong to different macroblocks.
+        let (x,y,step) = self.origin(16);
+        let (u,v,pitch) = self.local(1);
+        if u != 0 {
+            let pos = v*pitch+u-1;
+            for half in 0..2 {
+                let at = grid_index(fields,self.cols,16,x-1,y+half*8*step);
+                let bit = (src.patterns[at/16] >> (1+(at%16)/8*2))&1;
+                let dst = 1+2*half;
+                tile.patterns[pos] = (tile.patterns[pos] & !(1u8<<dst)) | (bit<<dst);
+            }
+        }
+    }
+
+    fn save_cabac(&self, dst: &mut arithmetic::History, tile: &arithmetic::History) {
+        self.save_grid(&mut dst.kinds,&tile.kinds,1);
+        self.save_grid(&mut dst.patterns,&tile.patterns,1);
+        self.save_grid(&mut dst.transforms,&tile.transforms,1);
+        self.save_grid(&mut dst.chroma_modes,&tile.chroma_modes,1);
+        self.save_grid(&mut dst.yd,&tile.yd,1);
+        self.save_grid(&mut dst.ud,&tile.ud,1);
+        self.save_grid(&mut dst.vd,&tile.vd,1);
+        self.save_grid(&mut dst.ya,&tile.ya,4);
+        self.save_grid(&mut dst.ua,&tile.ua,2);
+        self.save_grid(&mut dst.va,&tile.va,2);
+        self.save_grid(&mut dst.grid,&tile.grid,4);
+    }
+
     fn read_motion(&self, bits: &mut Bits, kind: usize, skip: bool, active: &[usize;2],
                    fields: &[u8], vectors: &[Vec<(i64,i64,u8)>;2], tiles: &mut [Vec<(i64,i64,u8)>;2],
                    colocated: &[u8], still: &mut [(i16,i16,u8)]) -> Option<bool> {
@@ -207,7 +247,7 @@ impl Block {
 
 pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
               offset: i64, filter: bool, a: i64, b: i64, buffer: Option<&Buffer>,
-              active: [usize;2], colocated: &mut Vec<u8>, anchor_delta: Option<i64>) -> Option<()> {
+              active: [usize;2], colocated: &mut Vec<u8>, anchor_delta: Option<i64>, init: Option<usize>) -> Option<()> {
     let size = pixels.len()/3*2;
     let (y,chroma) = pixels.split_at_mut(size);
     let (u,v) = chroma.split_at_mut(size/4);
@@ -232,14 +272,30 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
         if anchor_delta.is_some() { colocated.resize(size/16,0u8); }
     }
     let cols = width/16;
-    let mut run = if inter { bits.ue()? } else { 0usize };
+    let mut decoder = if let Some(idc) = init {
+        if inter { return None; }
+        Some(cabac::start(bits,qp)?)
+    } else { None };
+    let mut bank = cabac::field_bank(qp,if inter { init.unwrap_or(0)+1 } else { 0 });
+    let mut field_mode = false;
+    let mut entropy = arithmetic::history(if init.is_some() { size/256 } else { 0 },false);
+    let mut local = arithmetic::history(6,false);
+    let mut prev = 0usize;
+    let mut run = if inter && init.is_none() { bits.ue()? } else { 0usize };
     for pair in 0..fields.len() {
         // A skipped first member takes the second member's flag. Two skips
         // inherit the left pair's mode, then the pair above, then frame mode.
-        fields[pair] = if run < 2 { bits.take(1)? as u8 }
+        fields[pair] = if let Some(dec) = &mut decoder {
+            let left = if pair%cols > 0 { fields[pair-1] } else { 0u8 };
+            let top = if pair >= cols { fields[pair-cols] } else { 0u8 };
+            dec.bin(bits,70+(left+top) as usize)? as u8
+        } else if run < 2 { bits.take(1)? as u8 }
                        else if pair%cols > 0 { fields[pair-1] }
                        else if pair >= cols { fields[pair-cols] } else { 0 };
         let field = fields[pair] != 0;
+        if let Some(dec) = &mut decoder {
+            if field != field_mode { dec.swap_bank(&mut bank); field_mode = field; }
+        }
         for member in 0..2 {
             let block = Block { pair, member, cols, field };
             bits.bottom_field = if field { Some(member == 1) } else { None };
@@ -254,10 +310,19 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
             let index = pair*2+member;
             if run > size/256-index { return None; }
             let skip = run > 0;
-            let kind = if skip { run -= 1; 0usize } else { bits.ue()? };
+            let kind = if init.is_some() { 0usize } else if skip { run -= 1; 0usize } else { bits.ue()? };
             let base = if !inter { 0usize } else if lists == 1 { 5usize } else { 23usize };
             let (tx,ty,pitch) = block.local(4);
-            if kind >= base {
+            if let Some(dec) = &mut decoder {
+                block.load_cabac(&fields,&entropy,&mut local);
+                let at = (top/16)*(stride/16)+x/16;
+                let result = arithmetic::residual(dec,bits,&mut local,&mut luma,&mut cb,&mut cr,stride,
+                                                  at,0,false,0,qp,prev,offset,false)?;
+                qp = result.0;
+                prev = result.1;
+                quantizers.push(result.2);
+                block.save_cabac(&mut entropy,&local);
+            } else if kind >= base {
                 quantizers.push(picture::intra_block(bits,kind-base,&mut luma,&mut cb,&mut cr,stride,
                                                       x/16,top/16,&mut qp,offset,&mut ctx)?);
                 if inter {
@@ -296,11 +361,15 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
             block.save_grid(&mut history.u,&ctx.u,2);
             block.save_grid(&mut history.v,&ctx.v,2);
         }
+        if let Some(dec) = &mut decoder {
+            if dec.terminate(bits)? != (pair+1 == fields.len()) { return None; }
+        }
     }
-    bits.finish()?;
+    if init.is_some() { bits.cabac_finish()?; } else { bits.finish()?; }
     if filter {
         // Each saved macroblock occupies four contiguous rows of four counts.
-        if bits.transform_mode { history.merge_counts(4,&quantizers,0,quantizers.len()); }
+        if init.is_some() { history.y = entropy.ya; }
+        else if bits.transform_mode { history.merge_counts(4,&quantizers,0,quantizers.len()); }
         if let Some(source) = buffer {
             // Convert list indices to frame slots and absolute field parity.
             for list in 0..lists {

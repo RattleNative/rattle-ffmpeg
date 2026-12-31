@@ -138,7 +138,7 @@ fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool, mbaff: bo
     if pps > 255 || p.ue()? != id { return None; }
     let cabac = p.take(1)? == 1;
     let bottom_delta = p.take(1)? != 0;
-    if cabac && ((profile != 77 && profile != 100) || mbaff) { return None; }
+    if cabac && ((profile != 77 && profile != 100) || (mbaff && profile != 100)) { return None; }
     if (bottom_delta && !interlaced) || p.ue()? != 0 { return None; }
     let default_refs = p.ue()? + 1;
     let backward_refs = p.ue()?+1;
@@ -637,12 +637,14 @@ impl Picture {
         let backward = if !is_b { 0usize } else if change { bits.ue()?+1 } else { self.params.backward_refs };
         if forward > self.buffer.count() || backward > self.buffer.count() ||
            bits.take(if is_b { 2 } else { 1 })? != 0 { return None; }
+        let init = if self.params.cabac { bits.ue()? } else { 0usize };
+        if init > 2 { return None; }
         let qp = self.params.qp+bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let (idc,a,b) = filter_settings(&mut bits,self.params.filter_control)?;
         let mut pixels = super::intra::zeros(self.buffer.latest().len());
         super::mbaff::decode(&mut bits,&mut pixels,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
-                             Some(&self.buffer),[forward,backward],&mut self.mb_motion,None)?;
+                             Some(&self.buffer),[forward,backward],&mut self.mb_motion,None,if self.params.cabac { Some(init) } else { None })?;
         self.displayed = behind;
         self.write_pixels(output,&pixels)
     }
@@ -890,7 +892,7 @@ impl Picture {
             if inter {
                 let mut next = super::intra::zeros(size*3/2);
                 super::mbaff::decode(&mut bits,&mut next,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
-                                     Some(&self.buffer),[active,0],&mut self.mb_motion,Some(h.identity.3))?;
+                                     Some(&self.buffer),[active,0],&mut self.mb_motion,Some(h.identity.3),if self.params.cabac { Some(init) } else { None })?;
                 self.buffer.advance(Some(next),0);
                 return Some(());
             }
@@ -944,7 +946,7 @@ impl Picture {
         };
         if self.mbaff {
             super::mbaff::decode(&mut bits,pixels,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
-                                 None,[0,0],&mut self.mb_motion,None)?;
+                                 None,[0,0],&mut self.mb_motion,None,if self.params.cabac { Some(init) } else { None })?;
             if !idr { self.buffer.advance(Some(next),0); }
             return Some(());
         }
