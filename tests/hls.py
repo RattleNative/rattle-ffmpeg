@@ -72,6 +72,18 @@ def reject_hls(src, interval, code):
 
 
 def check_layouts(src):
+    # 100 frames take 3.336666... seconds. Rounding up must not cut early.
+    fractional = src.with_name('fractional.mp4')
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=16x16:r=30000/1001',
+                    '-frames:v', '201', '-c:v', 'libx264', '-threads', '1', '-bf', '0',
+                    '-g', '100', fractional], check=True, timeout=10)
+    for interval, first in [('3.336666', 100), ('3.336667', 200)]:
+        dest = src.parent / f'fractional-{interval}'
+        subprocess.run(command(fractional, dest, interval), check=True, timeout=10)
+        single = dest / 'first.mp4'
+        single.write_bytes((dest / 'init.mp4').read_bytes() + (dest / 's0.m4s').read_bytes())
+        assert len(frames(single)) == first
+
     # Three hours of 1 fps video at a 1 GHz clock. The final timestamp
     # fits in microseconds even though multiplying all ticks first overflows.
     long_clip = src.with_name('long-clock.mp4')

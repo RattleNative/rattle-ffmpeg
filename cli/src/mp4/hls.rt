@@ -119,6 +119,15 @@ struct Segment {
     length: i64,
 }
 
+// Compare nonnegative elapsed ticks and target microseconds exactly.
+// The fractional products are bounded by a 32-bit clock times one million.
+fn reached(ticks: i64, scale: i64, target: i64) -> bool {
+    let whole = ticks / scale;
+    let seconds = target / 1000000;
+    if whole != seconds { return whole > seconds; }
+    (ticks % scale)*1000000 >= (target % 1000000)*scale
+}
+
 fn plan(video: &[Packet], audio: &[Packet], vs: i64, rate: i64, target: i64)
     -> Option<Vec<Segment>> {
     let mut segments = Vec::new();
@@ -130,7 +139,7 @@ fn plan(video: &[Packet], audio: &[Packet], vs: i64, rate: i64, target: i64)
     let mut a = 0usize;
     for (i, p) in video.iter().enumerate() {
         if p.pts < start { return None; }
-        if p.key && micros(p.pts - start, vs)? >= target {
+        if p.key && reached(p.pts - start, vs, target) {
             // stts measures decode intervals. After B-frame reordering a gap
             // before the next GOP need not equal the last sample's delta.
             if latest_pts >= p.pts || segments.len() >= 16383 { return None; }
