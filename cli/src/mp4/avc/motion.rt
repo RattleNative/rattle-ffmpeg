@@ -76,7 +76,7 @@ fn median(a: i64, b: i64, c: i64) -> i64 {
 }
 
 // One entry per luma 4x4 block. The last field distinguishes unavailable
-// candidates (0), intra blocks (1), and list 0 references (2).
+// candidates (0), intra blocks (1), and list 0 references (2 + index).
 fn fill(grid: &mut [(i64,i64,u8)], pitch: usize, x: usize, y: usize,
         w: usize, h: usize, value: (i64,i64,u8)) {
     for row in y..y+h {
@@ -85,7 +85,7 @@ fn fill(grid: &mut [(i64,i64,u8)], pitch: usize, x: usize, y: usize,
 }
 
 fn predictor(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usize,
-             w: usize, h: usize, skip: bool) -> (i64,i64) {
+             w: usize, h: usize, skip: bool, tag: u8) -> (i64,i64) {
     let i = y*pitch+x;
     let empty = (0i64,0i64,0u8);
     let a = if x > 0 { grid[i-1] } else { empty };
@@ -98,29 +98,29 @@ fn predictor(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usize,
     // Special predictors for 16x8 and 8x16 partitions (section 8.4.1.3).
     if w == 4 && h == 2 {
         let preferred = if y%4 == 0 { b } else { a };
-        if preferred.2 == 2 { return (preferred.0,preferred.1); }
+        if preferred.2 == tag { return (preferred.0,preferred.1); }
     }
     if w == 2 && h == 4 {
         let preferred = if x%4 == 0 { a } else { c };
-        if preferred.2 == 2 { return (preferred.0,preferred.1); }
+        if preferred.2 == tag { return (preferred.0,preferred.1); }
     }
-    if a.2 == 2 && b.2 != 2 && c.2 != 2 { return (a.0,a.1); }
-    if b.2 == 2 && a.2 != 2 && c.2 != 2 { return (b.0,b.1); }
-    if c.2 == 2 && a.2 != 2 && b.2 != 2 { return (c.0,c.1); }
+    if a.2 == tag && b.2 != tag && c.2 != tag { return (a.0,a.1); }
+    if b.2 == tag && a.2 != tag && c.2 != tag { return (b.0,b.1); }
+    if c.2 == tag && a.2 != tag && b.2 != tag { return (c.0,c.1); }
     (median(a.0,b.0,c.0), median(a.1,b.1,c.1))
 }
 
 fn partition(bits: &mut super::bits::Bits, src: &[u8], y: &mut [u8], u: &mut [u8],
              v: &mut [u8], width: usize, vectors: &mut [(i64,i64,u8)], x: usize,
-             top: usize, bw: usize, bh: usize, skip: bool) -> Option<()> {
-    let (px,py) = predictor(vectors, width/4, x, top, bw, bh, skip);
+             top: usize, bw: usize, bh: usize, skip: bool, tag: u8) -> Option<()> {
+    let (px,py) = predictor(vectors, width/4, x, top, bw, bh, skip, tag);
     let (mx,my) = if skip { (px,py) } else {
         let dx = bits.se()?;
         let dy = bits.se()?;
         if dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767 { return None; }
         (((px+dx+32768) & 65535)-32768, ((py+dy+32768) & 65535)-32768)
     };
-    fill(vectors, width/4, x, top, bw, bh, (mx,my,2));
+    fill(vectors, width/4, x, top, bw, bh, (mx,my,tag));
     let size = y.len();
     predict(&src[..size], y, width, x, top, bw, bh, 4, mx, my);
     predict(&src[size..size+size/4], u, width/2, x, top, bw, bh, 2, mx, my);
@@ -128,9 +128,10 @@ fn partition(bits: &mut super::bits::Bits, src: &[u8], y: &mut [u8], u: &mut [u8
     Some(())
 }
 
-pub fn decode(bits: &mut super::bits::Bits, src: &[u8], dst: &mut [u8], width: usize,
+pub fn decode(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, active: usize,
+              dst: &mut [u8], width: usize,
               mut run: usize, mut qp: i64, offset: i64, filter: bool, a: i64, b: i64) -> Option<()> {
-    let size = src.len()/3*2;
+    let size = dst.len()/3*2;
     let count = size/256;
     let cols = width/16;
     let mut context = super::intra::context(size);
@@ -153,7 +154,6 @@ pub fn decode(bits: &mut super::bits::Bits, src: &[u8], dst: &mut [u8], width: u
             continue;
         }
         // P_8x8 and P_8x8ref0 signal all four split modes before any vectors.
-        // With one active reference neither form carries reference indices.
         let mut modes = [0usize;4];
         let groups = if kind >= 3 { 4usize } else { 1usize };
         if groups == 4 {
@@ -162,6 +162,17 @@ pub fn decode(bits: &mut super::bits::Bits, src: &[u8], dst: &mut [u8], width: u
                 if modes[k] > 3 { return None; }
             }
         } else { modes[0] = kind; }
+        // One reference per macroblock partition, shared by its subpartitions.
+        // P-skip and P_8x8ref0 always use the first list entry.
+        let mut refs = [0usize;4];
+        if !skip && kind != 4 && active > 1 {
+            let partitions = if kind == 0 { 1usize } else if kind == 3 { 4usize } else { 2usize };
+            for k in 0..partitions {
+                // Truncated Exp-Golomb uses an inverted bit for two entries.
+                refs[k] = if active == 2 { 1-bits.take(1)? } else { bits.ue()? };
+                if refs[k] >= active { return None; }
+            }
+        }
         let span = if groups == 4 { 2usize } else { 4usize };
         for k in 0..groups {
             let bw = if modes[k] & 2 != 0 { span/2 } else { span };
@@ -169,7 +180,9 @@ pub fn decode(bits: &mut super::bits::Bits, src: &[u8], dst: &mut [u8], width: u
             for part in 0..(span*span)/(bw*bh) {
                 let x = col*4+(k%2)*2+part*bw%span;
                 let top = row*4+(k/2)*2+(part*bw/span)*bh;
-                partition(bits, src, y, u, v, width, &mut vectors, x, top, bw, bh, skip)?;
+                let index = if groups == 4 { refs[k] } else { refs[part] };
+                partition(bits, buffer.get(index)?, y, u, v, width, &mut vectors,
+                          x, top, bw, bh, skip, 2+index as u8)?;
             }
         }
         if !skip {

@@ -91,6 +91,7 @@ def check_decode(folder):
     check_skip(folder)
     check_motion(folder)
     check_reference_window(folder)
+    check_multi(folder)
     check_inter_residuals(folder)
     check_mixed_motion(folder)
     check_p_filter(folder)
@@ -377,8 +378,10 @@ def motion_idr(count, seed):
     return nal(0x65, data + b'\x80')
 
 
-def p_slice(frame, blocks, filtered=False):
-    header = ue(0) + ue(5) + ue(0) + f'{frame%16:04b}' + '000' + se(0)
+def p_slice(frame, blocks, filtered=False, active=None):
+    header = ue(0) + ue(5) + ue(0) + f'{frame%16:04b}'
+    header += '0' if active is None else '1' + ue(active-1)
+    header += '00' + se(0)
     header += '111' if filtered else ue(1)
     return nal(0x41, pack(header + blocks + '1'))
 
@@ -569,3 +572,27 @@ def check_reference_window(folder):
             stream += p_slice(frame, blocks)
     compare_motion(folder / 'reference-window.mp4', stream, 40*384)
     print('Short-term reference window matches FFmpeg across skips, wraparound, and IDR resets')
+
+
+def check_multi(folder):
+    stream = motion_stream(3, 2, refs=4) + motion_idr(6, 143)
+    rng = random.Random(9)
+    for frame in range(1, 22):
+        active = min(frame, 4)
+        blocks = ''
+        for i in range(6):
+            kind = (frame+i)%5
+            blocks += ue(0) + ue(kind)
+            modes = [3, 0, 1, 2] if kind >= 3 else [0]*(1 if kind == 0 else 2)
+            if kind >= 3:
+                blocks += ''.join(map(ue, modes))
+            if active > 1 and kind != 4:
+                for k in range(len(modes)):
+                    index = (frame+i+k)%active
+                    blocks += str(1-index) if active == 2 else ue(index)
+            for mode in modes:
+                blocks += ''.join(se(rng.randint(-8, 8)) for _ in range((2, 4, 4, 8)[mode]))
+            blocks += ue(0)
+        stream += p_slice(frame, blocks, filtered=True, active=active)
+    compare_motion(folder / 'multi.mp4', stream, 22*6*384)
+    print('Per-partition reference selection matches FFmpeg across four pictures and frame wrap')
