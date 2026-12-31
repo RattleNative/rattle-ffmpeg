@@ -7,7 +7,7 @@ import struct
 import subprocess
 import tempfile
 from time import perf_counter_ns
-from clip import check_clip
+from clip import check_clip, reject_clip
 
 ROOT = Path(__file__).resolve().parents[1]
 FIELDS = 'stream=index,time_base,codec_type,codec_tag_string,width,height:format=size,duration'
@@ -126,6 +126,10 @@ def check(folder, rounds):
     compare(av)
     extract(av)
     remux(av)
+    for start, length in [("-1", "1"), ("0", "0"), ("x", "1"), ("1", "0.0000001"),
+                          ("", "1"), ("1", "9223372036854775808")]:
+        reject_clip(av, start, length, 2)
+    reject_clip(av, "3", "1", 1)
     check_clip(av, "0.799999", "0.000002", 0, 48)
     check_clip(av, "0.95", "0.5", 24, 48)
     extract(av, video=True)
@@ -148,6 +152,8 @@ def check(folder, rounds):
     check_clip(folder / "video.mp4", "0", "0.8", 0, 24)
     check_clip(folder / "signed.mp4", "0.8", "1.6", 24, 72)
     check_clip(folder / "fast.mp4", "2.56", "10", 72, 90)
+    reject_clip(folder / 'audio.m4a', "0", "1", 1)
+    reject_clip(folder / 'fragmented.mp4', "0", "1", 1)
     extract(folder / 'audio.m4a')
     extract(folder / 'fast.mp4')
     extract(folder / 'video.mp4', valid=False)
@@ -268,6 +274,7 @@ def check(folder, rounds):
         modified = bytearray(data)
         struct.pack_into('>I', modified, data.index(tag, moov) + offset, value)
         broken.write_bytes(modified)
+        reject_clip(broken, "0", "1", 1)
         reject(broken, '-show_packets')
         reject_remux(broken)
     print('rejected 18 invalid sample tables')

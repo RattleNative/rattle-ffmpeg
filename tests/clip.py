@@ -48,3 +48,9 @@ def check_clip(path, start, length, first, stop):
     subprocess.run(['ffmpeg', '-v', 'error', '-xerror', '-i', output, '-f', 'null', '-'],
                    timeout=10, check=True)
     print('clip matches source', path.name, first, stop)
+
+
+def reject_clip(path, start, length, status):
+    result = subprocess.run(command(path, start, length), capture_output=True, timeout=5)
+    if result.returncode != status or result.stdout:
+        raise AssertionError((path, start, length, result.returncode, len(result.stdout)))
