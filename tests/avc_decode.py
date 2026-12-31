@@ -111,6 +111,7 @@ def check_decode(folder):
     check_mbaff_pairs(folder)
     check_mbaff_x264(folder)
     check_mbaff_inter(folder)
+    check_mbaff_order(folder)
     check_reference_window(folder)
     check_multi(folder)
     check_reference_limit(folder)
@@ -1261,3 +1262,64 @@ def check_mbaff_inter(folder):
         if len(actual) != 16*width*height*3//2 or actual != reference(path):
             raise AssertionError(('MBAFF inter mismatch', path))
     print('MBAFF P and spatial B pictures match FFmpeg for both field orders')
+
+
+def check_mbaff_order(folder):
+    # One macroblock pair per picture. Decode the IDR before two leading P
+    # pictures, then decode a second anchor before the intervening B picture.
+    sps = bytes([77, 0x40, 30])+pack(ue(0)*4+ue(3)+'0'+ue(0)*2+'011001')
+    pps = pack(ue(0)*2+'01'+ue(0)*3+'000'+ue(0)*3+'1001')
+    prefix = nal(0x67, sps)+nal(0x68, pps)
+    idr = ue(0)+ue(7)+ue(0)+'00000'+ue(0)+'0000'+se(1)+'00'+se(0)+ue(1)
+    first = nal(0x65, pack(idr+'0'+ue(25))+bytes([40])*384+
+                pack(ue(25))+bytes([40])*384+b'\x80')
+
+    def p_header(poc, reference=False):
+        marking = '0' if reference else ''
+        return ue(0)+ue(5)+ue(0)+f'00010{poc:04b}'+se(1)+'00'+marking+se(0)+ue(1)
+
+    def leading(poc, value):
+        return nal(1, pack(p_header(poc)+ue(0)+'0'+ue(30))+bytes([value])*384+
+                   pack(ue(0)+ue(30))+bytes([value])*384+b'\x80')
+
+    # The skipped top member inherits field coding from the coded bottom member.
+    anchor = nal(0x41, pack(p_header(4, True)+ue(1)+'1'+ue(30))+bytes([200])*384+b'\x80')
+
+    def b_skip(poc=2, spatial=1, run=2):
+        header = ue(0)+ue(6)+ue(0)+f'00100{poc:04b}'+se(1)+f'{spatial}000'+se(0)+ue(1)
+        return nal(1, pack(header+ue(run)+'1'))
+
+    middle = b_skip()
+    stream = prefix+first+leading(12, 12)+leading(14, 24)+anchor+middle+nal(11, b'')
+    expected = bytes([12])*768+bytes([24])*768+bytes([40])*768
+    for value in (120, 200):
+        for side in (16, 8, 8):
+            expected += (bytes([40])*side+bytes([value])*side)*side
+    path = folder / 'mbaff-order.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', path],
+                   input=stream, check=True, timeout=10)
+    decoded = subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', '-f', 'h264',
+                                       '-i', '-', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'],
+                                      input=stream, timeout=10)
+    if decoded != expected or subprocess.check_output(command(path), timeout=10) != expected:
+        raise AssertionError(('MBAFF order or parity mismatch', decoded[::384]))
+    reject_packet(folder, prefix+first+anchor, 'oversized MBAFF skip run', b_skip(run=3))
+    original = path.read_bytes()
+    dest = folder / 'mbaff-invalid.yuv'
+    for name, packet, replacement in [
+            ('duplicate leading POC', leading(14, 24), leading(12, 24)),
+            ('leading POC after IDR', leading(12, 12), leading(2, 12)),
+            ('B outside anchors', middle, b_skip(poc=6)),
+            ('temporal direct', middle, b_skip(spatial=0)),
+            ('invalid end marker payload', middle, bytes(4)+b'\x0b'+middle[5:])]:
+        target = packet[4:]
+        if original.count(target) != 1 or len(replacement) != len(packet) or target == replacement[4:]:
+            raise AssertionError(('invalid MBAFF fixture', name))
+        path.write_bytes(original.replace(target, replacement[4:]))
+        result = subprocess.run(command(path, dest), capture_output=True, timeout=5)
+        if result.returncode != 1 or result.stdout or dest.exists():
+            raise AssertionError(('bad MBAFF inter sample accepted', name))
+        pipe = subprocess.run(command(path), capture_output=True, timeout=5)
+        if pipe.returncode != 1 or len(pipe.stdout)%768 or not expected.startswith(pipe.stdout):
+            raise AssertionError(('MBAFF rejection emitted incorrect prefix', name))
+    print('MBAFF leading P pictures, mixed skips, B averaging, and rejection checks passed')
