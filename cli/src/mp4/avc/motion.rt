@@ -39,8 +39,8 @@ fn quarter(src: &[u8], w: i64, h: i64, x: i64, y: i64, fx: i64, fy: i64) -> i64 
     (a+b+1) >> 1
 }
 
-fn predict(src: &[u8], dst: &mut [u8], stride: usize, col: usize, row: usize,
-            bw: usize, bh: usize, unit: usize, mx: i64, my: i64) {
+pub fn predict(src: &[u8], dst: &mut [u8], stride: usize, col: usize, row: usize,
+            bw: usize, bh: usize, unit: usize, mx: i64, my: i64, average: bool) {
     let span = bw*unit;
     let w = stride as i64;
     let h = (src.len()/stride) as i64;
@@ -52,7 +52,7 @@ fn predict(src: &[u8], dst: &mut [u8], stride: usize, col: usize, row: usize,
     for j in 0..bh*unit {
         let at = (row*unit+j)*stride + col*unit;
         let y = (row*unit+j) as i64 + (my >> shift);
-        if fx == 0 && fy == 0 && left >= 0 && left+span as i64 <= w {
+        if !average && fx == 0 && fy == 0 && left >= 0 && left+span as i64 <= w {
             let start = (y.max(0).min(h-1)*w+left) as usize;
             dst[at..at+span].copy_from_slice(&src[start..start+span]);
             continue;
@@ -66,7 +66,8 @@ fn predict(src: &[u8], dst: &mut [u8], stride: usize, col: usize, row: usize,
                 let b = (8-fx)*sample(src,w,h,x,y+1) + fx*sample(src,w,h,x+1,y+1);
                 ((8-fy)*a+fy*b+32) >> 6
             };
-            dst[at+i] = value as u8;
+            dst[at+i] = if average { ((dst[at+i] as i64+value+1) >> 1) as u8 }
+                        else { value as u8 };
         }
     }
 }
@@ -84,7 +85,7 @@ pub fn fill(grid: &mut [(i64,i64,u8)], pitch: usize, x: usize, y: usize,
     }
 }
 
-fn predictor(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usize,
+pub fn predictor(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usize,
              w: usize, h: usize, skip: bool, tag: u8, first: usize) -> (i64,i64) {
     let i = y*pitch+x;
     let empty = (0i64,0i64,0u8);
@@ -122,9 +123,9 @@ pub fn partition(dx: i64, dy: i64, src: &[u8], weights: &super::weight::Table, y
     };
     fill(vectors, width/4, x, top, bw, bh, (mx,my,tag));
     let size = y.len();
-    predict(&src[..size], y, width, x, top, bw, bh, 4, mx, my);
-    predict(&src[size..size+size/4], u, width/2, x, top, bw, bh, 2, mx, my);
-    predict(&src[size+size/4..], v, width/2, x, top, bw, bh, 2, mx, my);
+    predict(&src[..size], y, width, x, top, bw, bh, 4, mx, my, false);
+    predict(&src[size..size+size/4], u, width/2, x, top, bw, bh, 2, mx, my, false);
+    predict(&src[size+size/4..], v, width/2, x, top, bw, bh, 2, mx, my, false);
     let index = (tag-2) as usize;
     weights.apply(index, 0, y, width, x*4, top*4, bw*4, bh*4);
     weights.apply(index, 1, u, width/2, x*2, top*2, bw*2, bh*2);
