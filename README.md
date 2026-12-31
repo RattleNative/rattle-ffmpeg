@@ -114,6 +114,12 @@ The middle command runs entirely in Rattle. Use `-` instead of `decoded.yuv` to 
 - Progressive CAVLC and CABAC I, P, and B pictures may contain multiple slices of the same type in raster order. Progressive CABAC also supports mixed I/P anchors and mixed pictures containing B slices. Each slice can start mid-row. The decoder resets prediction and entropy state at each boundary, then filters the complete picture. Only reference pictures enter the reference buffer.
 - Arbitrary slice ordering and flexible macroblock ordering remain unsupported. An error after a valid picture can leave earlier frames on stdout. Named outputs follow the cleanup behavior above.
 
+### Parallel decoding
+
+The decoder automatically pipelines eligible progressive CABAC streams with one slice per frame, IDR and reference P pictures, and a fixed parameter set. Workers wait for the required rows of earlier frames to finish deblocking. Output stays in picture order. Up to 16 frames can run concurrently, including two groups of up to eight when a suitable IDR boundary is available.
+
+The fast path preflights up to 2,048 video samples and 32 MiB of compressed video. It requires a coded height of at least 128 and at most 4,096 × 2,160 coded pixels in total. Larger inputs and other supported layouts use the sequential decoder. The [throughput and memory comparison](docs/decode-bench.md#concurrent-cabac-decoding) includes the slowest of 20 runs and the CPU cost.
+
 ### High profile subset
 
 The decoder supports progressive 8-bit 4:2:0 High profile I, P and non-reference B pictures with 4x4 and 8x8 luma transforms. Both CAVLC and CABAC support all nine Intra8x8 prediction modes. The frame scan and CABAC initialization follow [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264/en), Tables 8-14, 9-16 and 9-24.

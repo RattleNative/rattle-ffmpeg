@@ -1,5 +1,31 @@
 # High profile H.264 decode benchmark
 
+## Concurrent CABAC decoding
+
+On the Ryzen AI MAX+ 395 Linux host, all 20 runs of 46a678b exceeded 921 fps on the 120-frame 1080p I/P clip. Rattle finished ahead of FFmpeg automatic in 18 of the 20 rounds. The 720p clip includes B pictures and uses the sequential path. Both clips matched the complete YUV hashes below before and after timing.
+
+| Clip | Decoder | Median wall ms | Median CPU ms | Median fps | Slowest fps |
+|---|---|---:|---:|---:|---:|
+| [1080p I/P, 20 rounds](parallel-1080.csv) | Rattle 0dcda71 | 732.22 | 729.21 | 163.88 | 149.63 |
+| 1080p I/P | Rattle 46a678b | 117.87 | 981.90 | 1018.03 | 934.33 |
+| 1080p I/P | FFmpeg 1 thread | 356.11 | 386.84 | 336.97 | 308.92 |
+| 1080p I/P | FFmpeg automatic | 126.64 | 488.97 | 947.57 | 843.04 |
+| [720p I/P/B, 4 rounds](parallel-720.csv) | Rattle 0dcda71 | 249.11 | 246.99 | 240.86 | 237.38 |
+| 720p I/P/B | Rattle 46a678b | 229.67 | 228.78 | 261.24 | 258.65 |
+| 720p I/P/B | FFmpeg 1 thread | 112.93 | 117.39 | 531.30 | 513.66 |
+| 720p I/P/B | FFmpeg automatic | 55.93 | 152.14 | 1072.85 | 1006.72 |
+
+The 1080p median throughput increased 6.21× over the previous Rattle build. It used 2.01× the CPU time of FFmpeg automatic. In five separate runs of the same commands, median peak RSS from Linux wait4 was 327.4 MiB for Rattle and 180.7 MiB for FFmpeg automatic. The 921 fps check only covers this short cached fixture on this host. Throughput can vary with CPU load, motion, frame dependencies and output bandwidth.
+
+Each worker decodes one frame and publishes immutable filtered rows to later frames. Two independent groups can overlap when an IDR provides a split and the deferred output fits a 192 MiB budget. This budget covers only the later group's saved pixels. It excludes reference windows, working memory, input and thread stacks.
+
+Generate the clips below and save a build of 0dcda71 as `build/pre-overall`. To compare only against FFmpeg, omit `--prior build/pre-overall`. The threshold applies to every timed Rattle run before rounding. Individual results are written even when the threshold fails.
+
+```sh
+python3 tests/decode_bench.py build/hi1080.mp4 --prior build/pre-overall --rounds 20 --min-fps 921 --csv build/parallel-1080.csv
+python3 tests/decode_bench.py build/hi720.mp4 --prior build/pre-overall --rounds 4 --csv build/parallel-720.csv
+```
+
 ## SIMD and B picture batching
 
 On the same machine, a fresh comparison against 93bdd42 showed 31% higher throughput for 1080p I/P and 34% higher throughput for 720p I/P/B. CPU time fell by 23% and 25% respectively. Absolute timings vary between runs, so both revisions were measured together. The two output hashes below matched for all four programs.
@@ -34,9 +60,9 @@ On a Ryzen AI MAX+ 395 running Linux x86-64, the two optimizations in 236b4db an
 
 [Benchmark script](../tests/decode_bench.py) and [decoder verification](verification.md)
 
-The script first compares SHA-256 hashes for the full decoded YUV420p output. It then rotates the execution order and reports medians of four warm runs to /dev/null. Timing includes CLI startup, MP4 demuxing, decoding and raw output. Rattle uses one thread. FFmpeg's input thread option controls the decoder. Both FFmpeg commands use one raw output thread. CPU time includes all child threads. These short synthetic clips do not measure real lecture throughput, HLS delivery or re-encoding costs.
+The script first compares SHA-256 hashes for the full decoded YUV420p output. It then rotates the execution order and reports medians of warm runs to /dev/null. Timing includes CLI startup, MP4 demuxing, decoding and raw output. The earlier Rattle builds through 0dcda71 used one thread. FFmpeg's input thread option controls the decoder. Both FFmpeg commands use one raw output thread. CPU time includes all child threads. These short synthetic clips do not measure real lecture throughput, HLS delivery or re-encoding costs.
 
-## Reproduce
+## Generate fixtures and reproduce earlier comparisons
 
 Build 93bdd42 for the SIMD comparison or a6412f2 for the earlier comparison in a separate checkout and save its binary as `build/initial8`. Omit `--prior` to compare the current build with FFmpeg alone. Use the [build instructions](../README.md#build-and-run) for both. The recorded build used Rattle e63b872a8.
 
