@@ -23,6 +23,20 @@ def packet_commands(path):
              '-of', 'json', path]]
 
 
+def extract(path, valid=True):
+    args = ['-i', path, '-vn', '-c:a', 'copy', '-f', 'adts', '-']
+    result = subprocess.run([ROOT / 'build/rffmpeg', *args], capture_output=True, timeout=10)
+    if not valid:
+        if result.returncode != 1 or result.stdout:
+            raise AssertionError((path, result.returncode, len(result.stdout)))
+        return
+    result.check_returncode()
+    ref = subprocess.check_output(['ffmpeg', '-v', 'error', *args], timeout=10)
+    if not ref or result.stdout != ref:
+        raise AssertionError((path, len(result.stdout), len(ref)))
+    print('AAC byte match', path.name, len(ref))
+
+
 def compare(path):
     ours, ref = [json.loads(subprocess.check_output(cmd, timeout=10)) for cmd in commands(path)]
     if ours != ref:
@@ -73,6 +87,7 @@ def check(folder, rounds):
                          '-f', 'lavfi', '-i', 'sine=d=3', '-c:v', 'libx264',
                          '-g', '24', '-threads', '2', '-c:a', 'aac', av], check=True)
     compare(av)
+    extract(av)
     for name, flags in [('audio.m4a', ['-vn']), ('video.mp4', ['-an']),
                         ('signed.mp4', ['-an', '-movflags', '+negative_cts_offsets']),
                         ('fast.mp4', ['-movflags', '+faststart']),
@@ -84,6 +99,13 @@ def check(folder, rounds):
         else:
             compare(path)
 
+    extract(folder / 'audio.m4a')
+    extract(folder / 'fast.mp4')
+    extract(folder / 'video.mp4', valid=False)
+    stereo = folder / 'stereo.m4a'
+    subprocess.run(ff + ['-f', 'lavfi', '-i', 'sine=d=1:r=48000', '-ac', '2',
+                         '-c:a', 'aac', stereo], check=True)
+    extract(stereo)
     delayed = folder / 'delayed.mp4'
     subprocess.run(ff + ['-i', av, '-itsoffset', '0.25', '-i', av, '-map', '0:v',
                          '-map', '1:a', '-movie_timescale', '1000', '-c', 'copy', delayed],

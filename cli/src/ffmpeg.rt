@@ -1,0 +1,34 @@
+#![targets("x86_64-linux")]
+mod mp4;
+
+fn input() -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    if args.next()?.as_str() != "-i" { return None; }
+    let path = args.next()?;
+    for arg in ["-vn", "-c:a", "copy", "-f", "adts", "-"].iter() {
+        if args.next()?.as_str() != *arg { return None; }
+    }
+    if args.next().is_some() { return None; }
+    Some(path)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let Some(path) = input() else {
+        eprintln!("Usage: rffmpeg -i FILE.mp4 -vn -c:a copy -f adts -");
+        return 2;
+    };
+    let Ok(mut file) = std::fs::File::open(&path) else {
+        eprintln!("Cannot open {}", path);
+        return 1;
+    };
+    let Some(movie) = mp4::probe(&mut file) else {
+        eprintln!("Invalid or unsupported MP4: {}", path);
+        return 1;
+    };
+    if mp4::aac::extract(&mut file, &movie).is_none() {
+        eprintln!("AAC copy failed. Check the output and the single AAC-LC track.");
+        return 1;
+    }
+    0
+}

@@ -1,0 +1,84 @@
+// Copy MPEG-4 AAC-LC access units to MPEG-4 ADTS with no CRC.
+use super::{Track, Movie, child, read, packets};
+use std::fs::File;
+use std::io::{self, Write};
+
+// ISO/IEC 14496-1 descriptor sizes use up to four seven-bit groups.
+fn descriptor<'a>(bytes: &'a [u8], tag: u8) -> Option<&'a [u8]> {
+    if bytes.len() < 2 || bytes[0] != tag { return None; }
+    let mut size = 0usize;
+    for i in 1..5 {
+        if i >= bytes.len() { return None; }
+        let b = bytes[i];
+        size = size * 128 + (b & 127) as usize;
+        if b < 128 {
+            if size > bytes.len() - i - 1 { return None; }
+            return Some(&bytes[i+1..i+1+size]);
+        }
+    }
+    None
+}
+
+#[unconfined]
+fn config(file: &mut File, track: &Track) -> Option<(u8, u8)> {
+    if &track.tag[..] != b"mp4a" { return None; }
+    let mut entry = track.entry;
+    let mut prefix = [0u8; 28];
+    read(file, entry, &mut prefix)?;
+    if prefix[8] != 0 || prefix[9] != 0 { return None; }
+    entry.start += 28;
+    let area = child(file, entry, b"esds")?;
+    let mut buf = [0u8; 4096];
+    let len = (area.end - area.start) as usize;
+    if len < 4 || len > buf.len() { return None; }
+    read(file, area, &mut buf[..len])?;
+    if super::word(&buf) != 0 { return None; }
+    let es = descriptor(&buf[4..len], 3)?;
+    if es.len() < 3 || es[2] & 0xe0 != 0 { return None; }
+    let decoder = descriptor(&es[3..], 4)?;
+    if decoder.len() < 13 || decoder[0] != 0x40 || decoder[1] >> 2 != 5 { return None; }
+    let asc = descriptor(&decoder[13..], 5)?;
+    if asc.len() < 2 || asc[0] >> 3 != 2 || asc[1] & 7 != 0 { return None; }
+    let rate = ((asc[0] & 7) << 1) | (asc[1] >> 7);
+    let channels = (asc[1] >> 3) & 15;
+    if rate > 12 || channels == 0 || channels > 7 { return None; }
+    Some((rate, channels))
+}
+
+#[unconfined]
+pub fn extract(file: &mut File, movie: &Movie) -> Option<()> {
+    let mut selected = None;
+    for (i, track) in movie.tracks.iter().enumerate() {
+        if !track.video {
+            if selected.is_some() { return None; }
+            selected = Some(i);
+        }
+    }
+    let stream = selected?;
+    let (rate, channels) = config(file, &movie.tracks[stream])?;
+    let index = packets::index(file, movie)?;
+    // The index is ordered by file position. Reject out-of-order AAC before writing.
+    let mut previous = i64::MIN;
+    for p in index.iter() {
+        if p.stream == stream {
+            if p.size > 8184 || p.dts <= previous { return None; }
+            previous = p.dts;
+        }
+    }
+    let mut out = io::BufWriter::new(io::stdout());
+    let mut frame = [0u8; 8191];
+    frame[0] = 255;
+    frame[1] = 0xf1;
+    frame[2] = 0x40 | (rate << 2) | (channels >> 2);
+    frame[6] = 0xfc;
+    for p in index.iter() {
+        if p.stream != stream { continue; }
+        let len = p.size as usize + 7;
+        frame[3] = ((channels & 3) << 6) | ((len >> 11) as u8);
+        frame[4] = ((len >> 3) & 255) as u8;
+        frame[5] = (((len & 7) as u8) << 5) | 31;
+        read(file, super::Region { start: p.pos, end: p.pos + p.size }, &mut frame[7..len])?;
+        out.write_all(&frame[..len]).ok()?;
+    }
+    out.flush().ok()
+}
