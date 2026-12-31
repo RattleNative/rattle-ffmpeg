@@ -1,6 +1,7 @@
 mod pipeline;
 // Read length-prefixed avc1 samples for stream copy or native decoding.
 mod bits;
+mod scaling;
 mod bidirectional;
 mod probability;
 mod cabac;

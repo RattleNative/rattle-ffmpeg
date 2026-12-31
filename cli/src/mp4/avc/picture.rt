@@ -33,6 +33,8 @@ pub struct Picture {
     profile: usize,
     sps: usize,
     max_refs: usize,
+    sequence: [[u8;64];8],
+    has_sequence: bool,
     params: Parameters,
     next_frame: Option<usize>,
     buffer: super::dpb::Buffer,
@@ -45,9 +47,13 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     if profile != 66 && profile != 77 && profile != 88 && profile != 100 { return None; }
     s.take(16)?; // Constraint flags and level.
     let id = s.ue()?;
+    let mut sequence = [[16u8;64];8];
+    let mut has_sequence = false;
     if profile == 100 {
-        // 8-bit 4:2:0, no transform bypass or sequence scaling lists.
-        if s.ue()? != 1 || s.ue()? != 0 || s.ue()? != 0 || s.take(2)? != 0 { return None; }
+        // Progressive 8-bit 4:2:0 without transform bypass.
+        if s.ue()? != 1 || s.ue()? != 0 || s.ue()? != 0 || s.take(1)? != 0 { return None; }
+        has_sequence = s.take(1)? != 0;
+        if has_sequence { super::scaling::read(&mut s,&mut sequence,8,false)?; }
     }
     let frame_bits = s.ue()? + 4;
     let mut cycle = None;
@@ -94,7 +100,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     if visible_width != expected_width || visible_height != expected_height { return None; }
     if s.take(1)? == 0 { s.finish()?; } // VUI does not affect raw sample values.
 
-    let params = parameters(&sets[1], profile, id, interlaced, mbaff)?;
+    let params = parameters(&sets[1], profile, id, interlaced, mbaff,&sequence,has_sequence)?;
     let height = if mbaff { height*2 } else { height };
     let top = if mbaff { top*2 } else { top };
     let buffer = super::dpb::new(width * height * 3 / 2, if fields { refs*2 } else { refs });
@@ -103,11 +109,12 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
                    frame_bits, poc_bits, poc_delta, cycle, profile, sps: id, max_refs: refs,
                    direct8, pending: 0, older_motion: Vec::new(), current_poc: 0,
                    displayed: 0, distances: [0usize;16], colocated: Vec::new(),
-                   params, next_frame: None, buffer })
+                   sequence, has_sequence, params, next_frame: None, buffer })
 }
 
 #[derive(Drop)]
 struct Parameters {
+    scaling: [[u8;64];8],
     pps: usize,
     qp: i64,
     chroma_offset: i64,
@@ -122,7 +129,9 @@ struct Parameters {
     weighted: bool,
 }
 
-fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool, mbaff: bool) -> Option<Parameters> {
+fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool, mbaff: bool,
+              sequence: &[[u8;64];8], has_sequence: bool) -> Option<Parameters> {
+    let mut scaling = *sequence;
     let mut p = payload(nal)?;
     let pps = p.ue()?;
     if pps > 255 || p.ue()? != id { return None; }
@@ -148,10 +157,13 @@ fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool, mbaff: bo
     if profile == 100 && !p.trailing() {
         // The current reconstruction and filter share a single chroma offset.
         transform_mode = p.take(1)? != 0;
-        if p.take(1)? != 0 || p.se()? != chroma_offset { return None; }
+        if p.take(1)? != 0 {
+            super::scaling::read(&mut p,&mut scaling,if transform_mode { 8 } else { 6 },has_sequence)?;
+        }
+        if p.se()? != chroma_offset { return None; }
     }
     p.finish()?;
-    Some(Parameters { pps, transform_mode, qp, chroma_offset, filter_control, bottom_delta, cabac, default_refs, backward_refs, bipred,
+    Some(Parameters { scaling, pps, transform_mode, qp, chroma_offset, filter_control, bottom_delta, cabac, default_refs, backward_refs, bipred,
                       weighted: weighted != 0, allow_inter: constrained == 0 })
 }
 
@@ -392,7 +404,8 @@ impl Picture {
     // A replacement PPS takes effect before the next slice. Its sequence and
     // picture parameter set IDs must still identify the configured stream.
     pub fn replace_pps(&mut self, nal: &[u8]) -> Option<()> {
-        let params = parameters(nal, self.profile, self.sps, self.fields || self.mbaff, self.mbaff)?;
+        let params = parameters(nal, self.profile, self.sps, self.fields || self.mbaff, self.mbaff,
+                                &self.sequence,self.has_sequence)?;
         if params.pps != self.params.pps { return None; }
         self.params = params;
         Some(())
@@ -630,6 +643,7 @@ impl Picture {
         if self.pending != 1 || nal[0] != 1 || self.params.cabac || !self.params.allow_inter { return None; }
         let mut bits = payload(nal)?;
         bits.transform_mode = self.params.transform_mode;
+        bits.scaling = self.params.scaling;
         if bits.ue()? != 0 || !matches!(bits.ue()?,0 | 5) || bits.ue()? != self.params.pps ||
            Some(bits.take(self.frame_bits)?) != self.next_frame { return None; }
         let modulus = 1usize << self.poc_bits;
@@ -674,6 +688,7 @@ impl Picture {
             if nal[0]&31 != 1 || (nal[0]&96 != 0) != reference { return None; }
             let mut bits = payload(nal)?;
             bits.transform_mode = self.params.transform_mode;
+            bits.scaling = self.params.scaling;
             let first = bits.ue()?;
             if first >= self.capacity() || (slices.is_empty() && first != 0) ||
                (!slices.is_empty() && first <= last) { return None; }
@@ -781,6 +796,7 @@ impl Picture {
         let first = bits.ue()?;
         let slice = bits.ue()?;
         bits.transform_mode = self.params.transform_mode;
+        bits.scaling = self.params.scaling;
         if bits.ue()? != self.params.pps { return None; }
         let frame = bits.take(self.frame_bits)?;
         let whole = self.fields && bits.take(1)? == 0;

@@ -1,0 +1,52 @@
+// H.264 Tables 7-2 through 7-4. Defaults are specified in scan order.
+use super::bits::Bits;
+
+const SMALL: [[u8;16];2] = [
+    [6,13,13,20,20,20,28,28,28,28,32,32,32,37,37,42],
+    [10,14,14,20,20,20,24,24,24,24,27,27,27,30,30,34],
+];
+
+const LARGE: [[u8;64];2] = [
+    [6,10,10,13,11,13,16,16,16,16,18,18,18,18,18,23,
+     23,23,23,23,23,25,25,25,25,25,25,25,27,27,27,27,
+     27,27,27,27,29,29,29,29,29,29,29,31,31,31,31,31,
+     31,33,33,33,33,33,36,36,36,36,38,38,38,40,40,42],
+    [9,13,13,15,13,15,17,17,17,17,19,19,19,19,19,21,
+     21,21,21,21,21,22,22,22,22,22,22,22,24,24,24,24,
+     24,24,24,24,25,25,25,25,25,25,25,27,27,27,27,27,
+     27,28,28,28,28,28,30,30,30,30,32,32,32,33,33,35],
+];
+
+pub fn read(bits: &mut Bits, matrices: &mut [[u8;64];8], count: usize, inherit: bool) -> Option<()> {
+    let scan = bits.scan();
+    for list in 0..count {
+        let present = bits.take(1)? != 0;
+        if !present {
+            // Chroma inherits the preceding component. Luma inherits the
+            // sequence matrix only if the SPS signaled scaling lists.
+            if list < 6 && list%3 != 0 {
+                matrices[list] = matrices[list-1];
+                continue;
+            }
+            if inherit { continue; }
+        }
+        let size = if list < 6 { 16usize } else { 64usize };
+        let mut last = 8i64;
+        let mut next = if present { 8i64 } else { 0i64 };
+        let mut default_list = !present;
+        for i in 0..size {
+            if next != 0 {
+                let delta = bits.se()?;
+                if delta < -128 || delta > 127 { return None; }
+                next = (last+delta+256)%256;
+                if i == 0 && next == 0 { default_list = true; }
+            }
+            if next != 0 { last = next; }
+            let pos = if list < 6 { scan[i] } else { super::transform::SCAN8[i] };
+            matrices[list][pos] = if !default_list { last as u8 }
+                                  else if list < 6 { SMALL[list/3][i] }
+                                  else { LARGE[list-6][i] };
+        }
+    }
+    Some(())
+}
