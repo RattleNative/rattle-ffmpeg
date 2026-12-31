@@ -91,6 +91,7 @@ def check_decode(folder):
     check_skip(folder)
     check_motion(folder)
     check_inter_residuals(folder)
+    check_motion_rejections(folder)
 
 
 def encode(path, color, qp, size='64x48'):
@@ -434,3 +435,28 @@ def check_inter_residuals(folder):
     if len(actual) != len(frames) or actual != reference(path):
         raise AssertionError('P-frame residual mismatch')
     print('Moving x264 texture with luma and chroma residuals matches FFmpeg')
+
+
+def check_motion_rejections(folder):
+    path = folder / 'bad-motion.mp4'
+    dest = folder / 'bad-motion.yuv'
+    first = motion_stream(1, 1) + motion_idr(1, 32)
+    prefix = ue(0) + ue(0) + se(0) + se(0)
+    for name, packet in [
+        ('frame gap', p_slice(2, ue(1))),
+        ('skip overflow', p_slice(1, ue(2))),
+        ('trailing blocks', p_slice(1, ue(1) + ue(1))),
+        ('split partition', p_slice(1, ue(0) + ue(1) + '11111')),
+        ('truncated vector', p_slice(1, ue(0) + ue(0))),
+        ('invalid pattern', p_slice(1, prefix + ue(48))),
+        ('invalid QP delta', p_slice(1, prefix + ue(1) + se(26))),
+        ('missing residual', p_slice(1, prefix + ue(1) + se(0))),
+    ]:
+        subprocess.run(['ffmpeg', '-v', 'fatal', '-y', '-f', 'h264', '-i', '-',
+                        '-c', 'copy', path], input=first+packet, check=True, timeout=5)
+        if packet[4:] not in path.read_bytes():
+            raise AssertionError(('missing corrupt sample', name))
+        result = subprocess.run(command(path, dest), capture_output=True, timeout=5)
+        if result.returncode != 1 or dest.exists() or result.stdout:
+            raise AssertionError(('unexpected P-slice rejection behavior', name))
+    print('Rejected invalid P-slice references, skip runs, partitions, vectors, and residuals')
