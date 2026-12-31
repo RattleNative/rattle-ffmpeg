@@ -63,6 +63,11 @@ def reject_hls(src, interval, code):
 
 
 def check_layouts(src):
+    # HLS builds a new init segment and can ignore top-level user metadata.
+    tagged = src.with_name('uuid.mp4')
+    tagged.write_bytes(src.read_bytes() + (28).to_bytes(4, 'big') + b'uuid' + bytes(range(16)) + b'test')
+    check_hls(tagged, '0.8', [24, 24, 24, 18])
+
     # A valid input may put audio first even though fragment data starts with video.
     reverse = src.with_name('audio-first.mp4')
     subprocess.run(['ffmpeg', '-v', 'error', '-i', src, '-map', '0:a', '-map', '0:v',

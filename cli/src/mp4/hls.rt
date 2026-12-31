@@ -1,5 +1,5 @@
 // Fragment an indexed AVC/AAC movie without decoding either stream.
-use super::{Movie, Track, Region, child, packets, remux, aac, avc};
+use super::{Movie, Track, child, packets, remux, aac, avc};
 use super::boxes::{put, begin, finish, inherit, duration};
 use super::packets::Packet;
 use std::fs::{self, File};
@@ -41,13 +41,13 @@ fn init_track(file: &mut File, buf: &mut Vec<u8>, t: &Track, id: u32) -> Option<
 }
 
 #[unconfined]
-fn init(file: &mut File, movie: &Movie, area: Region) -> Option<Vec<u8>> {
+fn init(file: &mut File, movie: &Movie) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     let ftyp = begin(&mut buf, b"ftyp");
     buf.extend_from_slice(b"iso6\x00\x00\x00\x01iso6mp41");
     finish(&mut buf, ftyp);
     let moov = begin(&mut buf, b"moov");
-    let mvhd = inherit(file, &mut buf, area, b"mvhd")?;
+    let mvhd = inherit(file, &mut buf, movie.moov, b"mvhd")?;
     duration(&mut buf, mvhd, false, 0)?;
     for (i, t) in movie.tracks.iter().enumerate() {
         init_track(file, &mut buf, t, (i + 1) as u32)?;
@@ -219,8 +219,7 @@ pub fn package(file: &mut File, dir: &str, time: i64) -> Option<()> {
         aac::config(file, t)?;
         rate = t.scale as i64;
     }
-    let (_, area) = remux::headers(file, movie.size)?;
-    let header = init(file, &movie, area)?;
+    let header = init(file, &movie)?;
     let (index, split) = packets::tracks(file, &movie)?;
     let (video, audio) = if id == 0 { (&index[..split], &index[split..]) }
                          else { (&index[split..], &index[..split]) };
