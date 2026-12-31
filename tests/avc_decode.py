@@ -1,4 +1,4 @@
-"""Create independent Baseline IDR fixtures and verify raw YUV420p decoding."""
+"""Verify native H.264 decoding with handcrafted streams and x264 fixtures."""
 from pathlib import Path
 import subprocess
 import random
@@ -101,6 +101,7 @@ def check_decode(folder):
     check_weights(folder)
     check_weighted_fade(folder)
     check_poc_cycle(folder)
+    check_b_frames(folder)
     check_reference_window(folder)
     check_multi(folder)
     check_reference_limit(folder)
@@ -922,3 +923,28 @@ def check_invalid_slices(folder):
         if pipe.returncode != 1 or pipe.stdout:
             raise AssertionError(('partial picture emitted', name))
     print('Rejected malformed slice layouts and incomplete pictures without output')
+
+
+def check_b_frames(folder):
+    for size, run, refs, frames in [('128x96', 1, 1, 48), ('320x180', 2, 3, 48),
+                                    ('50x54', 3, 2, 48), ('1920x1080', 2, 3, 8)]:
+        path = folder / f'spatial-{size}.mp4'
+        params = (f'threads=1:ref={refs}:bframes={run}:b-pyramid=none:b-adapt=0:'
+                  'direct=spatial:weightb=0:weightp=0:scenecut=0:cabac=0')
+        if run == 2:
+            params += ':keyint=16'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                        f'testsrc2=s={size}:r={frames}:d=1', '-c:v', 'libx264',
+                        '-profile:v', 'main', '-crf', '23', '-x264-params', params, path],
+                       check=True, timeout=15)
+        types = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
+                                         'frame=pict_type', '-of', 'default=nw=1:nk=1', path],
+                                        text=True, timeout=10).split()
+        if len(types) != frames or 'B'*run not in ''.join(types) or (frames == 48 and
+                run == 2 and types.count('I') != 3):
+            raise AssertionError(('unexpected x264 picture types', size, types))
+        width, height = map(int, size.split('x'))
+        actual = subprocess.check_output(command(path), timeout=20)
+        if len(actual) != width*height*3//2*frames or actual != reference(path):
+            raise AssertionError(('spatial B picture mismatch', size, run, refs))
+    print('CAVLC B pictures match FFmpeg across cropping, IDR boundaries, and consecutive B runs')
