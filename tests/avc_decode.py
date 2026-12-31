@@ -81,6 +81,7 @@ def check_decode(folder):
     check_intra(folder)
     check_cabac(folder)
     check_cabac_pcm(folder)
+    check_mixed_cabac_slices(folder)
     check_cabac_rejections(folder)
     check_cabac_skip(folder)
     check_cabac_texture(folder)
@@ -1404,3 +1405,47 @@ def check_cabac_pcm(folder):
         reject_packet(folder, sets+packet, 'CABAC PCM '+name, nal(0x65, payload))
     reject_packet(folder, sets+packet, 'end of sequence payload', nal(10, b'\x80'))
     print('CABAC PCM preserves the source planes and rejects invalid restarts')
+
+
+def check_mixed_cabac_slices(folder):
+    # Three independently coded macroblocks per picture at QP 12.
+    sps = bytes([77, 0x40, 30])+pack(ue(0)*4+ue(4)+'0'+ue(0)+ue(2)+'11001')
+    pps = pack(ue(0)*2+'10'+ue(0)*3+'000'+se(-14)+se(0)*2+'1001')
+    prefix = nal(0x67, sps)+nal(0x68, pps)
+
+    def fragment(first, kind, frame, poc, value=0, reference=True):
+        idr = frame == 0
+        mode = kind%5
+        header = ue(first)+ue(kind)+ue(0)+f'{frame:04b}'+(ue(0) if idr else '')+f'{poc:04b}'
+        header += ('00', '0000', '')[mode]
+        header += '00' if idr else '0' if reference else ''
+        header += (ue(0) if mode != 2 else '')+se(0)+ue(1)
+        header += '1'*(-len(header)%8)
+        # P-skip and temporal B-skip each terminate after one macroblock.
+        body = (bytes.fromhex('fef0'), bytes.fromhex('c1c0'),
+                bytes.fromhex('fefc')+bytes([value])*384+bytes.fromhex('fec0'))[mode]
+        return nal(0x65 if idr else 0x41 if reference else 1, pack(header)+body)
+
+    def planes(values):
+        return b''.join(bytes([v])*size for size in (256, 64, 64) for v in values)
+
+    start = prefix+b''.join(fragment(i, 2, 0, 0, 40) for i in range(3))
+    anchor = b''.join(fragment(i, kind, 1, 4, 200) for i, kind in enumerate((2, 0, 2)))
+    for ref in (False, True):
+        middle = b''.join(fragment(i, kind, 2, 2, 80, ref) for i, kind in enumerate((2, 0, 1)))
+        last = b''.join(fragment(i, 0, 2+int(ref), 6) for i in range(3))
+        stream = start+anchor+middle+last
+        path = folder / f'mixed-cabac-{ref}.mp4'
+        first = planes([40]*3)
+        future = planes([200, 40, 200])
+        between = planes([80, 40, 120])
+        expected = first+between+future+(between if ref else future)
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', path],
+                       input=stream, check=True, timeout=10)
+        decoded = subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', '-f', 'h264',
+                                           '-i', '-', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'],
+                                          input=stream, timeout=10)
+        actual = subprocess.check_output(command(path), timeout=10)
+        if decoded != expected or actual != expected:
+            raise AssertionError(('wrong mixed CABAC reference', ref, decoded[::256], actual[::256]))
+    print('Mixed CABAC slice types preserve display order and reference marking')

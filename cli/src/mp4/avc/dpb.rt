@@ -33,6 +33,21 @@ impl Buffer {
         &self.frames[self.slots[0]]
     }
 
+    // Map descending picture order to the slots kept in decoding order.
+    // A retained B picture can be older than either pending anchor.
+    pub fn presentation(&self, ages: &[usize;16]) -> [usize;16] {
+        let mut slots = [0usize;16];
+        for i in 0..self.count {
+            let mut j = i;
+            while j > 0 && ages[slots[j-1]] > ages[i] {
+                slots[j] = slots[j-1];
+                j -= 1;
+            }
+            slots[j] = i;
+        }
+        slots
+    }
+
     pub fn count(&self) -> usize { self.count }
 
     pub fn get(&self, index: usize) -> Option<&[u8]> {

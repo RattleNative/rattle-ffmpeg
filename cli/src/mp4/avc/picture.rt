@@ -228,6 +228,7 @@ impl Picture {
         for i in 1..16 {
             self.distances[16-i] = if h.idr { 0 } else { self.distances[15-i]+gap };
         }
+        self.distances[0] = 0;
     }
 
     pub fn capacity(&self) -> usize { self.width*self.height/256 * (if self.fields { 2 } else { 1 }) }
@@ -352,8 +353,9 @@ impl Picture {
     fn drain<W: Write + Drop>(&mut self, output: &mut W, keep: usize) -> Option<()> {
         while self.pending > keep {
             self.pending -= 1;
-            self.write_pixels(output,self.buffer.get(self.pending)?)?;
-            self.displayed = self.distances[self.pending];
+            let slot = self.buffer.presentation(&self.distances)[self.pending];
+            self.write_pixels(output,self.buffer.get(slot)?)?;
+            self.displayed = self.distances[slot];
         }
         Some(())
     }
@@ -364,11 +366,22 @@ impl Picture {
             if !self.pending_field.is_empty() { return None; }
             return self.assemble(slices,output);
         }
+        // Detect mixed reference pictures before draining pending anchors.
+        if self.reorder() && self.params.cabac && slices.len() > 1 && slices[0][0]&31 == 1 {
+            for nal in slices.iter() {
+                let mut bits = payload(nal)?;
+                bits.ue()?;
+                if bits.ue()? == 1 { return self.display_b(slices,output); }
+            }
+        }
         // A leading P or B picture can precede an MBAFF IDR in display order.
         // Keep that IDR pending until another reference sample or end of input.
         let delay = self.mbaff || (self.reorder() && slices[0][0] & 31 != 5);
         let keep = if !self.mbaff && delay && self.max_refs >= 3 { 1usize } else { 0usize };
         self.drain(output,keep)?;
+        if keep != 0 && self.pending != 0 && self.buffer.presentation(&self.distances)[0]+1 >= self.max_refs {
+            return None;
+        }
         self.assemble(slices,output)?;
         self.pending += 1;
         if !delay { self.drain(output,0)?; }
@@ -467,7 +480,7 @@ impl Picture {
             slices.push(super::bidirectional::Slice { first: 0, kind: 1, bits, spatial: false,
                         active: [active,backward], init: 0, qp, idc, a, b });
             super::bidirectional::decode(&mut slices,source,&mut pixels,self.width,&mapped,1,
-                                         self.direct8,&scales,self.params.chroma_offset,false)?;
+                                         self.direct8,&scales,self.params.chroma_offset,false,&[])?;
         } else {
             super::paff::predict(&mut bits,source,&mut pixels,self.width,active,qp,self.params.chroma_offset,idc,a,b)?;
         }
@@ -530,11 +543,12 @@ impl Picture {
         let mut slices = Vec::new();
         let mut poc = 0usize;
         let mut last = 0usize;
+        let reference = nals[0][0]&96 != 0;
         let mut has_b = false;
         let mut mixed = false;
         let mut uniform = false;
         for nal in nals.iter() {
-            if nal[0] != 1 { return None; }
+            if nal[0]&31 != 1 || (nal[0]&96 != 0) != reference { return None; }
             let mut bits = payload(nal)?;
             let first = bits.ue()?;
             if first >= self.capacity() || (slices.is_empty() && first != 0) ||
@@ -563,6 +577,7 @@ impl Picture {
                 if active[0] > self.buffer.count() || active[1] > self.buffer.count() ||
                    bits.take(kind+1)? != 0 { return None; }
             }
+            if reference && bits.take(1)? != 0 { return None; } // Sliding-window marking only.
             let init = if self.params.cabac && kind != 2 { bits.ue()? } else { 0usize };
             if init > 2 { return None; }
             let qp = self.params.qp+bits.se()?;
@@ -570,34 +585,66 @@ impl Picture {
             let (idc, a, b) = filter_settings(&mut bits, self.params.filter_control)?;
             slices.push(super::bidirectional::Slice { first, kind, bits, spatial, active, init, qp, idc, a, b });
         }
-        if !has_b { return None; }
+        if !has_b || (reference && !mixed) { return None; }
         let modulus = 1usize << self.poc_bits;
         let behind = (self.current_poc+modulus-poc)%modulus;
         if behind == 0 || behind > modulus/2 || behind >= self.displayed { return None; }
-        let future = if behind > self.distances[1] { 2usize } else { 1usize };
+        let slots = self.buffer.presentation(&self.distances);
+        let mut ages = [0usize;16];
+        for i in 0..self.buffer.count() { ages[i] = self.distances[slots[i]]; }
+        let future = if behind > ages[1] { 2usize } else { 1usize };
         if future > self.pending || future >= self.buffer.count() ||
-           behind >= self.distances[future] { return None; }
+           behind >= ages[future] { return None; }
         // Only forward-moving anchor intervals have an unambiguous order.
         for i in 0..future {
-            let gap = self.distances[i+1]-self.distances[i];
+            let gap = ages[i+1]-ages[i];
             if gap == 0 || gap > modulus/2 { return None; }
         }
+        // Do not evict a reference that is still waiting for display.
+        let evict = reference && slots[future-1]+1 >= self.max_refs;
+        if evict && behind != ages[future-1]+1 { return None; }
         self.drain(output,future)?;
         let mut scales = [0i64;16];
         for slot in future..self.buffer.count() {
-            let distance = self.distances[slot];
-            let td = (distance-self.distances[future-1]).min(127) as i64;
+            let distance = ages[slot];
+            let td = (distance-ages[future-1]).min(127) as i64;
             let tb = (distance-behind).min(127) as i64;
             let tx = (16384+td/2)/td;
             scales[slot-future+1] = ((tb*tx+32)>>6).clamp(-1024,1023);
         }
         let mut pixels = super::intra::zeros(self.buffer.latest().len());
         let motion = if future == 1 { &self.colocated } else { &self.older_motion };
+        // The colocated tag counts slots back from the future anchor in
+        // decoding order. Temporal direct prediction needs a list 0 index.
+        let mut mapped = Vec::new();
+        let mut reordered = false;
+        for i in 0..self.buffer.count() { reordered = reordered || slots[i] != i; }
+        if reordered {
+            let mut indices = [127u8;32];
+            for i in future..self.buffer.count() { indices[slots[i]] = (i-future+1) as u8; }
+            for i in 0..motion.len() {
+                let (x,y,tag) = motion[i];
+                let distance = (tag&127) as usize;
+                let index = if distance == 0 { 0u8 } else { indices[slots[future-1]+distance] };
+                mapped.push((x,y,index|(tag&128)));
+            }
+        }
+        let grid = if reordered { &mapped } else { motion };
         super::bidirectional::decode(&mut slices, &self.buffer, &mut pixels, self.width,
-                                     motion, future, self.direct8, &scales, self.params.chroma_offset,
-                                     self.params.cabac)?;
+                                     grid, future, self.direct8, &scales, self.params.chroma_offset,
+                                     self.params.cabac,&slots)?;
         self.displayed = behind;
-        self.write_pixels(output,&pixels)
+        self.write_pixels(output,&pixels)?;
+        if reference {
+            if evict { self.drain(output,future-1)?; }
+            // This picture has already been displayed. Keep both forward
+            // anchors and their motion grids in place for the next B slice.
+            for i in 1..16 { self.distances[16-i] = self.distances[15-i]; }
+            self.distances[0] = behind;
+            self.next_frame = Some((self.next_frame?+1)%(1usize << self.frame_bits));
+            self.buffer.advance(Some(pixels),0);
+        }
+        Some(())
     }
 
     fn header(&self, nal: &[u8], bits: &mut Bits) -> Option<Header> {

@@ -181,8 +181,15 @@ pub struct Slice {
 
 pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usize,
               colocated: &[(i16,i16,u8)], future: usize, direct8: bool,
-              scales: &[i64], offset: i64, cabac: bool) -> Option<()> {
+              scales: &[i64], offset: i64, cabac: bool, presentation: &[usize]) -> Option<()> {
     let field = slices[0].bits.bottom_field;
+    let mut lists = [[0usize;16];2];
+    for list in 0..2 {
+        for n in 0..buffer.count() {
+            let rank = slot(list,n,buffer.count(),future,field);
+            lists[list][n] = if presentation.is_empty() { rank } else { presentation[rank] };
+        }
+    }
     let refs = if field.is_some() { buffer.count()+1 } else { buffer.count()+1-future };
     let size = dst.len()/3*2;
     let count = size/256;
@@ -256,7 +263,7 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                             if tag == 255 { continue; }
                             if tag < 2 || (tag-2) as usize >= buffer.count() { return None; }
                             let n = (tag-2) as usize;
-                            let slot = slot(list,n,buffer.count(),future,field);
+                            let slot = lists[list][n];
                             let src = buffer.get(slot)?;
                             motion::predict(&src[..size],y,width,bx,by,1,1,4,mx,my,average);
                             let my = if n%2 == 0 { my } else if let Some(bottom) = field {
@@ -288,7 +295,7 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
         for list in 0..2 {
             for item in grids[list].iter_mut() {
                 if item.2 >= 2 && item.2 != 255 {
-                    item.2 = 2+slot(list,(item.2-2) as usize,buffer.count(),future,field) as u8;
+                    item.2 = 2+lists[list][(item.2-2) as usize] as u8;
                 }
             }
         }
