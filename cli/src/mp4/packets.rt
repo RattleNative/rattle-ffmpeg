@@ -240,3 +240,28 @@ pub fn index(file: &mut File, movie: &Movie) -> Option<Vec<Packet>> {
     }
     Some(packets)
 }
+
+pub fn select(movie: &Movie, video: bool) -> Option<usize> {
+    let mut selected = None;
+    for (i, track) in movie.tracks.iter().enumerate() {
+        if track.video == video {
+            if selected.is_some() { return None; }
+            selected = Some(i);
+        }
+    }
+    selected
+}
+
+#[unconfined]
+pub fn ordered(file: &mut File, movie: &Movie, stream: usize, limit: u64) -> Option<Vec<Packet>> {
+    let index = index(file, movie)?;
+    // The index is ordered by file position. Reject out-of-order samples before writing.
+    let mut previous = i64::MIN;
+    for p in index.iter() {
+        if p.stream == stream {
+            if p.size > limit || p.dts <= previous { return None; }
+            previous = p.dts;
+        }
+    }
+    Some(index)
+}

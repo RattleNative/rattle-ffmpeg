@@ -47,24 +47,9 @@ fn config(file: &mut File, track: &Track) -> Option<(u8, u8)> {
 
 #[unconfined]
 pub fn extract(file: &mut File, movie: &Movie) -> Option<()> {
-    let mut selected = None;
-    for (i, track) in movie.tracks.iter().enumerate() {
-        if !track.video {
-            if selected.is_some() { return None; }
-            selected = Some(i);
-        }
-    }
-    let stream = selected?;
+    let stream = packets::select(movie, false)?;
     let (rate, channels) = config(file, &movie.tracks[stream])?;
-    let index = packets::index(file, movie)?;
-    // The index is ordered by file position. Reject out-of-order AAC before writing.
-    let mut previous = i64::MIN;
-    for p in index.iter() {
-        if p.stream == stream {
-            if p.size > 8184 || p.dts <= previous { return None; }
-            previous = p.dts;
-        }
-    }
+    let index = packets::ordered(file, movie, stream, 8184)?;
     let mut input = io::BufReader::new(file);
     let mut next = None;
     let mut out = io::BufWriter::new(io::stdout());
