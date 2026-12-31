@@ -3,7 +3,7 @@ mod mp4;
 mod raw;
 
 #[derive(Drop)]
-enum Output { Decode, Adts, AnnexB, Mp4, Clip(i64, i64), Raw(raw::Spec) }
+enum Output { Hls(i64), Decode, Adts, AnnexB, Mp4, Clip(i64, i64), Raw(raw::Spec) }
 
 fn micros(text: &str) -> Option<i64> {
     let mut value = 0i64;
@@ -64,7 +64,18 @@ fn input() -> Option<(String, Output, String)> {
     if args.next()?.as_str() != "copy" { return None; }
     let name = args.next()?;
     let dest = if name.as_str() == "-f" {
-        if args.next()?.as_str() != format { return None; }
+        let kind = args.next()?;
+        if kind.as_str() == "hls" && matches!(output, Output::Mp4) {
+            if args.next()?.as_str() != "-hls_time" { return None; }
+            let time = micros(args.next()?.as_str())?;
+            if time == 0 || args.next()?.as_str() != "-hls_segment_type" ||
+                args.next()?.as_str() != "fmp4" { return None; }
+            let playlist = args.next()?;
+            let dir = playlist.as_str().strip_suffix("/index.m3u8")?;
+            if dir.is_empty() || args.next().is_some() { return None; }
+            return Some((path, Output::Hls(time), dir.to_string()));
+        }
+        if kind.as_str() != format { return None; }
         args.next()?
     } else {
         let suffix = match format {
@@ -107,7 +118,9 @@ fn main() -> u8 {
         };
         Some(file)
     };
-    let result = if dest.as_str() == "-" {
+    let result = if let Output::Hls(time) = output {
+        mp4::hls::package(source.as_mut().unwrap(), dest.as_str(), time)
+    } else if dest.as_str() == "-" {
         process(std::io::stdout(), &mut source, output)
     } else {
         let Ok(target) = std::fs::File::create_new(&dest) else {
@@ -143,6 +156,7 @@ fn process<W: std::io::Write + Drop>(sink: W, input: &mut Option<std::fs::File>,
     };
     let movie = &metadata;
     match output {
+        Output::Hls(_) => None,
         Output::Raw(_) => None,
         Output::Decode => {
             let result = mp4::avc::decode(sink, file, movie);
@@ -162,6 +176,7 @@ fn help() {
     println!("       rffmpeg -i FILE.mp4 -an -pix_fmt yuv420p -f rawvideo OUTPUT");
     println!("       rffmpeg -i FILE.mp4 -an -c:v copy [ -f h264 ] OUTPUT.h264");
     println!("       rffmpeg -i FILE.mp4 -c copy [ -f mp4 ] OUTPUT.mp4");
+    println!("       rffmpeg -i FILE.mp4 -c copy -f hls -hls_time SECONDS -hls_segment_type fmp4 NEW_DIR/index.m3u8");
     println!("       rffmpeg -ss START -i FILE.mp4 -t LENGTH -c copy [ -f mp4 ] OUTPUT.mp4");
     println!("       rffmpeg -f rawvideo -pix_fmt yuv420p -s WxH -i INPUT -pix_fmt nv12 -f rawvideo OUTPUT");
     println!("For half-size output, use -vf scale=iw/2:ih/2:flags=area before -pix_fmt yuv420p or -pix_fmt nv12.");

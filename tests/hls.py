@@ -1,0 +1,62 @@
+"""Check fMP4 EVENT playlists, sample identity and the shared A/V clock."""
+from fractions import Fraction
+import subprocess
+
+from clip import TOOL, frames, packets
+
+
+def command(src, dest, interval):
+    return [TOOL, '-i', src, '-c', 'copy', '-f', 'hls', '-hls_time', interval,
+            '-hls_segment_type', 'fmp4', dest / 'index.m3u8']
+
+
+def check_hls(src, interval, lengths):
+    dest = src.with_suffix('.hls')
+    cmd = command(src, dest, interval)
+    subprocess.run(cmd, check=True, timeout=10)
+    playlist = dest / 'index.m3u8'
+    data = playlist.read_text()
+    lines = data.splitlines()
+    assert lines[:3] == ['#EXTM3U', '#EXT-X-VERSION:7', '#EXT-X-PLAYLIST-TYPE:EVENT']
+    assert lines[3] == '#EXT-X-TARGETDURATION:' + str(max(1, (max(lengths) + 29) // 30))
+    assert lines[4] == '#EXT-X-MAP:URI="init.mp4"'
+    assert lines[-1] == '#EXT-X-ENDLIST'
+    assert len(lines) == 6 + 2 * len(lengths)
+    init = (dest / 'init.mp4').read_bytes()
+    combined = dest / 'combined.mp4'
+    with combined.open('wb') as out:
+        out.write(init)
+        for i, count in enumerate(lengths):
+            assert lines[5 + 2*i] == f'#EXTINF:{count / 30:.6f},'
+            assert lines[6 + 2*i] == f's{i}.m4s'
+            segment = (dest / f's{i}.m4s').read_bytes()
+            out.write(segment)
+            single = dest / 'single.mp4'
+            single.write_bytes(init + segment)
+            assert len(frames(single)) == count
+    before, after = packets(src), packets(combined)
+    assert before['streams'] == after['streams']
+    shifts = []
+    for i, stream in enumerate(before['streams']):
+        a, b = [[p for p in x['packets'] if p['stream_index'] == i] for x in (before, after)]
+        assert len(a) == len(b)
+        shift = b[0]['dts'] - a[0]['dts']
+        shifts.append(shift * Fraction(stream['time_base']))
+        for original, copy in zip(a, b):
+            assert original['data_hash'] == copy['data_hash']
+            assert ('K' in original['flags']) == ('K' in copy['flags'])
+            for key in ('pts', 'dts'):
+                assert copy[key] - original[key] == shift
+    assert max(shifts) - min(shifts) < Fraction(1, 10000)
+    assert frames(playlist) == frames(src)
+    subprocess.run(['ffmpeg', '-v', 'error', '-xerror', '-i', playlist, '-f', 'null', '-'],
+                   check=True, timeout=10)
+    assert subprocess.run(cmd, capture_output=True, timeout=5).returncode == 1
+    assert playlist.read_text() == data
+    print('HLS match', src.name, len(lengths), 'segments')
+
+
+def reject_hls(src, interval, code):
+    dest = src.with_suffix('.rejected')
+    result = subprocess.run(command(src, dest, interval), capture_output=True, timeout=5)
+    assert result.returncode == code and not dest.exists(), result

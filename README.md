@@ -1,6 +1,6 @@
 # rattle-ffmpeg
 
-Two native Rattle tools for local MP4, M4A, and raw video. `rffprobe` reports metadata and packet indexes as JSON. `rffmpeg` cuts and repacks MP4 files and extracts H.264 video or AAC-LC audio. It also converts and scales raw frames and includes an experimental H.264 decoder for subsets of Baseline, Main, and Extended profiles. Both run without FFmpeg libraries or subprocesses. Stream copy preserves compressed samples without decoding or re-encoding them.
+Two native Rattle tools for local MP4, M4A, and raw video. `rffprobe` reports metadata and packet indexes as JSON. `rffmpeg` cuts and repacks MP4 files, writes fMP4 HLS previews, and extracts H.264 video or AAC-LC audio. It also converts and scales raw frames and includes an experimental H.264 decoder for subsets of Baseline, Main, and Extended profiles. Both run without FFmpeg libraries or subprocesses. Stream copy preserves compressed samples without decoding or re-encoding them.
 
 ## Build and run
 
@@ -79,6 +79,17 @@ Audio samples that overlap the selected interval remain intact. The edit list ac
 The MP4 writer places ftyp and moov before a single mdat so players can read the index first. It preserves tracks, timing tables, edits, and moov metadata. It packs referenced samples in file order, rewrites stco or co64, and drops free, skip, wide, and unreferenced media bytes.
 
 Use unencrypted files with complete indexes. The writer reuses the original moov structure. It limits ftyp payloads to 64 KiB and moov payloads to 64 MiB. It rejects unsupported top-level boxes and offsets that would require upgrading stco to co64.
+
+## Native HLS preview
+
+```sh
+./build/rffmpeg -i video.mp4 -c copy -f hls -hls_time 2 -hls_segment_type fmp4 preview/index.m3u8
+```
+
+Use a **new directory** under an existing parent and the exact playlist name `index.m3u8`. The writer creates `init.mp4` and numbered `s0.m4s`, `s1.m4s`, … files. It atomically replaces the EVENT playlist after each complete fragment and adds ENDLIST on success. A failure can leave an incomplete directory. Use a separate destination for each job.
+
+Use a trusted, complete, nonfragmented MP4 with one avc1 track starting at presentation time zero and optional AAC-LC ending within 100 ms of video. Use closed GOPs and accurate sync flags. Each segment starts on a sync sample at least the requested interval from the previous cut. The last segment may be shorter. The writer indexes the entire source before publishing, retains compressed samples including AAC priming, and shifts both clocks together to avoid negative decode times. It does not apply edit-list trimming. Limits are 16,384 segments and 256 MiB of media per fragment.
+
 
 ## Experimental H.264 decoding
 

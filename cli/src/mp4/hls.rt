@@ -1,0 +1,252 @@
+// Fragment an indexed AVC/AAC movie without decoding either stream.
+use super::{Movie, Track, Region, child, packets, remux, aac, avc};
+use super::boxes::{put, begin, finish, inherit, duration};
+use super::packets::Packet;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
+
+fn fields(buf: &mut Vec<u8>, name: &[u8], values: &[u32]) {
+    let start = begin(buf, name);
+    for value in values.iter() { put(buf, *value); }
+    finish(buf, start);
+}
+
+#[unconfined]
+fn init_track(file: &mut File, buf: &mut Vec<u8>, t: &Track, id: u32) -> Option<()> {
+    let trak = begin(buf, b"trak");
+    let base = inherit(file, buf, t.container, b"tkhd")?;
+    let pos = duration(buf, base, true, 0)? - 4;
+    buf[pos..pos+4].copy_from_slice(&id.to_be_bytes());
+    let media = child(file, t.container, b"mdia")?;
+    let info = child(file, media, b"minf")?;
+    let mdia = begin(buf, b"mdia");
+    let mdhd = inherit(file, buf, media, b"mdhd")?;
+    duration(buf, mdhd, false, 0)?;
+    inherit(file, buf, media, b"hdlr")?;
+    let minf = begin(buf, b"minf");
+    if t.video { inherit(file, buf, info, b"vmhd")?; }
+    else { inherit(file, buf, info, b"smhd")?; }
+    inherit(file, buf, info, b"dinf")?;
+    let stbl = begin(buf, b"stbl");
+    inherit(file, buf, t.table, b"stsd")?;
+    fields(buf, b"stts", &[0, 0]);
+    fields(buf, b"stsc", &[0, 0]);
+    fields(buf, b"stsz", &[0, 0, 0]);
+    fields(buf, b"stco", &[0, 0]);
+    finish(buf, stbl);
+    finish(buf, minf);
+    finish(buf, mdia);
+    finish(buf, trak);
+    Some(())
+}
+
+#[unconfined]
+fn init(file: &mut File, movie: &Movie, area: Region) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    let ftyp = begin(&mut buf, b"ftyp");
+    buf.extend_from_slice(b"iso6\x00\x00\x00\x01iso6mp41");
+    finish(&mut buf, ftyp);
+    let moov = begin(&mut buf, b"moov");
+    let mvhd = inherit(file, &mut buf, area, b"mvhd")?;
+    duration(&mut buf, mvhd, false, 0)?;
+    for (i, t) in movie.tracks.iter().enumerate() {
+        init_track(file, &mut buf, t, (i + 1) as u32)?;
+    }
+    let mvex = begin(&mut buf, b"mvex");
+    for i in 0..movie.tracks.len() {
+        fields(&mut buf, b"trex", &[0, (i + 1) as u32, 1, 0, 0, 0]);
+    }
+    finish(&mut buf, mvex);
+    finish(&mut buf, moov);
+    Some(buf)
+}
+
+// Use a shared time shift for both tracks, including AAC priming and B-frame
+// reorder delay. tfdt is unsigned and the init segment has no edit list.
+fn micros(value: i64, scale: i64) -> Option<i64> {
+    Some(value.checked_mul(1000000)?.checked_add(scale / 2)? / scale)
+}
+
+#[derive(Drop)]
+struct Segment {
+    video_end: usize,
+    audio_end: usize,
+    length: i64,
+}
+
+fn plan(video: &[Packet], audio: &[Packet], vs: i64, rate: i64, target: i64)
+    -> Option<Vec<Segment>> {
+    let mut segments = Vec::new();
+    let first = video.first()?;
+    if !first.key || first.pts != 0 { return None; }
+    let mut start = 0i64;
+    let mut last = 0i64;
+    let mut latest_pts = -1i64;
+    let mut a = 0usize;
+    for (i, p) in video.iter().enumerate() {
+        if p.pts < start { return None; }
+        if p.key && micros(p.pts - start, vs)? >= target {
+            // stts measures decode intervals. After B-frame reordering a gap
+            // before the next GOP need not equal the last sample's delta.
+            if latest_pts >= p.pts || segments.len() >= 16383 { return None; }
+            let end = micros(p.pts, vs)?;
+            while a < audio.len() && micros(audio[a].pts, rate)? < end { a += 1; }
+            segments.push(Segment { video_end: i, audio_end: a, length: end - micros(start, vs)? });
+            start = p.pts;
+            last = start;
+        }
+        latest_pts = latest_pts.max(p.pts);
+        last = last.max(p.pts.checked_add(p.duration as i64)?);
+    }
+    let end = micros(last, vs)?;
+    if let Some(p) = audio.last() {
+        let audio_end = micros(p.pts.checked_add(p.duration as i64)?, rate)?;
+        if audio_end < end - 100000 || audio_end > end + 100000 { return None; }
+    }
+    segments.push(Segment { video_end: video.len(), audio_end: audio.len(),
+                            length: end - micros(start, vs)? });
+    Some(segments)
+}
+
+fn traf(buf: &mut Vec<u8>, samples: &[Packet], shift: i64, size: &mut u64) -> Option<usize> {
+    let first = samples.first()?;
+    if !first.key { return None; }
+    let start = begin(buf, b"traf");
+    fields(buf, b"tfhd", &[0x020000, (first.stream + 1) as u32]);
+    let base = first.dts.checked_add(shift)?;
+    if base < 0 { return None; }
+    fields(buf, b"tfdt", &[0x01000000, (base >> 32) as u32, base as u32]);
+    let run = begin(buf, b"trun");
+    // data offset, sample duration, size, flags and composition offset
+    put(buf, 0x000f01);
+    put(buf, samples.len() as u32);
+    let patch = buf.len();
+    put(buf, 0);
+    for p in samples.iter() {
+        let offset = p.pts.checked_sub(p.dts)?;
+        if offset < 0 || offset > 2147483647 { return None; }
+        put(buf, p.duration);
+        put(buf, p.size as u32);
+        put(buf, if p.key { 0x02000000 } else { 0x01010000 });
+        put(buf, offset as u32);
+        *size += p.size;
+        if *size > 268435456 { return None; }
+    }
+    finish(buf, run);
+    finish(buf, start);
+    Some(patch)
+}
+
+#[unconfined]
+fn payload(file: &mut File, buf: &mut Vec<u8>, samples: &[Packet]) -> Option<()> {
+    let mut i = 0usize;
+    while i < samples.len() {
+        let pos = samples[i].pos;
+        let mut end = pos + samples[i].size;
+        i += 1;
+        while i < samples.len() && samples[i].pos == end {
+            end += samples[i].size;
+            i += 1;
+        }
+        let at = buf.len();
+        buf.resize(at + (end - pos) as usize, 0u8);
+        file.seek(SeekFrom::Start(pos)).ok()?;
+        file.read_exact(&mut buf[at..]).ok()?;
+    }
+    Some(())
+}
+
+#[unconfined]
+fn fragment(file: &mut File, buf: &mut Vec<u8>, number: u32, video: &[Packet],
+            audio: &[Packet], vshift: i64, ashift: i64) -> Option<()> {
+    buf.clear();
+    let moof = begin(buf, b"moof");
+    fields(buf, b"mfhd", &[0, number]);
+    let mut size = 0u64;
+    let v = traf(buf, video, vshift, &mut size)?;
+    let vbytes = size as u32;
+    let a = if audio.is_empty() { None } else { Some(traf(buf, audio, ashift, &mut size)?) };
+    finish(buf, moof);
+    let offset = buf.len() as u32 + 8;
+    buf[v..v+4].copy_from_slice(&offset.to_be_bytes());
+    if let Some(at) = a {
+        buf[at..at+4].copy_from_slice(&(offset + vbytes).to_be_bytes());
+    }
+    put(buf, size as u32 + 8);
+    buf.extend_from_slice(b"mdat");
+    payload(file, buf, video)?;
+    payload(file, buf, audio)
+}
+
+#[unconfined]
+fn publish(file: &mut File, dir: &str, header: &[u8], segments: &[Segment],
+           video: &[Packet], audio: &[Packet], vs: i64, rate: i64) -> Option<()> {
+    let mut longest = 0i64;
+    for s in segments.iter() {
+        if s.length <= 0 { return None; }
+        longest = longest.max(s.length);
+    }
+    let mut shift = micros(0i64.checked_sub(video[0].dts)?.max(0), vs)?;
+    if let Some(p) = audio.first() {
+        shift = shift.max(micros(0i64.checked_sub(p.dts)?.max(0), rate)?);
+    }
+    // Round the common origin up for clocks finer than a microsecond.
+    if vs > 1000000 || rate > 1000000 { shift += 1; }
+    let vshift = shift.checked_mul(vs)?.checked_add(500000)? / 1000000;
+    let ashift = shift.checked_mul(rate)?.checked_add(500000)? / 1000000;
+    let name = format!("{}/init.mp4", dir);
+    File::create_new(&name).ok()?.write_all(header).ok()?;
+    let mut list = format!("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-TARGETDURATION:{}\n#EXT-X-MAP:URI=\"init.mp4\"\n", (longest + 999999) / 1000000);
+    let tmp = format!("{}/index.tmp", dir);
+    let dest = format!("{}/index.m3u8", dir);
+    let mut buf = Vec::new();
+    let mut v = 0usize;
+    let mut a = 0usize;
+    for (i, s) in segments.iter().enumerate() {
+        fragment(file, &mut buf, (i + 1) as u32, &video[v..s.video_end],
+                 &audio[a..s.audio_end], vshift, ashift)?;
+        let path = format!("{}/s{}.m4s", dir, i);
+        File::create_new(&path).ok()?.write_all(&buf).ok()?;
+        let line = format!("#EXTINF:{}.{:06},\ns{}.m4s\n", s.length / 1000000, s.length % 1000000, i);
+        list.push_str(line.as_str());
+        if i + 1 == segments.len() { list.push_str("#EXT-X-ENDLIST\n"); }
+        File::create_new(&tmp).ok()?.write_all(list.as_bytes()).ok()?;
+        fs::rename(&tmp, &dest).ok()?;
+        v = s.video_end;
+        a = s.audio_end;
+    }
+    Some(())
+}
+
+#[unconfined]
+pub fn package(file: &mut File, dir: &str, time: i64) -> Option<()> {
+    let movie = super::probe(file)?;
+    if movie.tracks.len() > 2 { return None; }
+    let id = packets::select(&movie, true)?;
+    let vs = movie.tracks[id].scale as i64;
+    avc::config(file, &movie.tracks[id])?;
+    let mut rate = 1i64;
+    if movie.tracks.len() == 2 {
+        let t = &movie.tracks[1 - id];
+        aac::config(file, t)?;
+        rate = t.scale as i64;
+    }
+    let (_, area) = remux::headers(file, movie.size)?;
+    let header = init(file, &movie, area)?;
+    let mut video: Vec<Packet> = Vec::new();
+    let mut audio: Vec<Packet> = Vec::new();
+    for p in packets::index(file, &movie)? {
+        if p.duration == 0 { return None; }
+        let track = if p.stream == id { &mut video } else { &mut audio };
+        if let Some(prev) = track.last() {
+            if prev.dts.checked_add(prev.duration as i64)? != p.dts { return None; }
+        }
+        track.push(p);
+    }
+    let segments = plan(&video, &audio, vs, rate, time)?;
+    if fs::create_dir(dir).is_err() {
+        eprintln!("HLS requires a new directory: {}", dir);
+        return None;
+    }
+    publish(file, dir, &header, &segments, &video, &audio, vs, rate)
+}

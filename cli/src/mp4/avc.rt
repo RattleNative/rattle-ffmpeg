@@ -23,7 +23,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 #[unconfined]
-fn config(file: &mut File, track: &Track) -> Option<(usize, Vec<Vec<u8>>)> {
+pub(super) fn config(file: &mut File, track: &Track) -> Option<(usize, Vec<Vec<u8>>)> {
     if &track.tag[..] != b"avc1" { return None; }
     let mut entry = track.entry;
     if entry.end - entry.start < 78 { return None; }

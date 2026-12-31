@@ -20,7 +20,7 @@ fn descriptor<'a>(bytes: &'a [u8], tag: u8) -> Option<&'a [u8]> {
 }
 
 #[unconfined]
-fn config(file: &mut File, track: &Track) -> Option<(u8, u8)> {
+pub(super) fn config(file: &mut File, track: &Track) -> Option<(u8, u8)> {
     if &track.tag[..] != b"mp4a" { return None; }
     let mut entry = track.entry;
     let mut prefix = [0u8; 28];

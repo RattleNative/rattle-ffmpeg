@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from time import perf_counter_ns
 from clip import check_clip, reject_clip
+from hls import check_hls, reject_hls
 from outputs import check_outputs
 from raw import check_raw
 from avc_decode import check_decode
@@ -169,6 +170,8 @@ def check(folder, rounds):
     reject_clip(av, "3", "1", 1)
     check_clip(av, "0.799999", "0.000002", 0, 48)
     check_clip(av, "0.95", "0.5", 24, 48)
+    check_hls(av, "0.8", [24, 24, 24, 18])
+    reject_hls(av, "0", 2)
     extract(av, video=True)
     for name, flags in [('audio.m4a', ['-vn']), ('video.mp4', ['-an']),
                         ('signed.mp4', ['-an', '-movflags', '+negative_cts_offsets']),
@@ -187,6 +190,11 @@ def check(folder, rounds):
         extract(folder / name, video=True)
     extract(folder / 'audio.m4a', valid=False, video=True)
     check_clip(folder / "video.mp4", "0", "0.8", 0, 24)
+    check_hls(folder / "video.mp4", "1", [48, 42])
+    check_hls(folder / "fast.mp4", "4", [90])
+    check_hls(folder / "signed.mp4", "0.8", [24, 24, 24, 18])
+    reject_hls(folder / "audio.m4a", "2", 1)
+    reject_hls(folder / "fragmented.mp4", "2", 1)
     check_clip(folder / "signed.mp4", "0.8", "1.6", 24, 72)
     check_clip(folder / "fast.mp4", "2.56", "10", 72, 90)
     reject_clip(folder / 'audio.m4a', "0", "1", 1)
