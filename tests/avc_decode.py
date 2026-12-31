@@ -80,6 +80,7 @@ def check_decode(folder):
     check_residuals(folder)
     check_texture(folder)
     check_deblocking(folder)
+    check_filter_control(folder)
     check_quantizers(folder)
     check_mixed_pcm(folder)
     check_rejections(folder)
@@ -252,3 +253,33 @@ def check_deblocking(folder):
         if actual != expected:
             raise AssertionError(('deblocking mismatch', size, offsets))
     print('Filtered IDR pictures match FFmpeg across QP modes and slice offsets')
+
+
+def filter_fixture(folder, name, control):
+    # The first block has QP 0 for filtering. Its neighbors use the slice QP of 44.
+    sps = bytes([66, 0xc0, 30]) + pack(ue(0)*2 + ue(2) + ue(1) + '0' + ue(1)*2 + '11001')
+    flag = '0' if control is None else '1'
+    pps = pack(ue(0)*2 + '00' + ue(0)*3 + '000' + ue(0)*3 + flag + '001')
+    header = ue(0) + ue(7) + ue(0) + '0000' + ue(0) + '00' + ue(35)
+    prefix = pack(header + (control or '') + ue(25))
+    pcm = bytes(124 + (i % 4) for i in range(384))
+    mb = ue(3) + ue(0) + ue(0)
+    tail = pack((mb + '000011')*2 + mb + '11')
+    stream = nal(0x67, sps) + nal(0x68, pps) + nal(0x65, prefix + pcm + tail)
+    path = folder / f'control-{name}.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', path],
+                   input=stream, check=True, timeout=10)
+    return path, header, prefix
+
+
+def check_filter_control(folder):
+    results = []
+    for i, control in enumerate([None, ue(0)+'11', ue(2)+'11', ue(1)]):
+        path, _, _ = filter_fixture(folder, i, control)
+        raw = subprocess.check_output(command(path), timeout=5)
+        if len(raw) != 1536 or raw != reference(path):
+            raise AssertionError(('mixed PCM deblocking mismatch', control))
+        results.append(raw)
+    if results[0] != results[1] or results[1] != results[2] or results[2] == results[3]:
+        raise AssertionError('Unexpected filtering across slice control modes')
+    print('Implicit and explicit filter controls match FFmpeg on mixed PCM edges')
