@@ -1,5 +1,6 @@
 #![targets("x86_64-linux")]
 mod mp4;
+use std::io::{self, Write};
 
 #[unconfined]
 fn print_json(movie: &mp4::Movie) {
@@ -17,6 +18,18 @@ fn print_json(movie: &mp4::Movie) {
         }
     }
     println!("],\"format\":{{\"size\":\"{}\",\"duration\":\"{}.{:06}\"}}}}", movie.size, seconds + us / 1000000, us % 1000000);
+}
+
+#[unconfined]
+fn print_packets(index: &[mp4::packets::Packet]) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout());
+    writeln!(out, "{{\"packets\":[")?;
+    for (i, p) in index.iter().enumerate() {
+        let comma = if i == 0 { "" } else { "," };
+        writeln!(out, "{}{{\"stream_index\":{},\"pos\":\"{}\",\"size\":\"{}\"}}", comma, p.stream, p.pos, p.size)?;
+    }
+    writeln!(out, "]}}")?;
+    out.flush()
 }
 
 #[unconfined]
@@ -53,12 +66,7 @@ fn main() -> u8 {
             eprintln!("Invalid or unsupported MP4 sample tables: {}", path);
             return 1;
         };
-        println!("{{\"packets\":[");
-        for (i, p) in index.iter().enumerate() {
-            let comma = if i == 0 { "" } else { "," };
-            println!("{}{{\"stream_index\":{},\"pos\":\"{}\",\"size\":\"{}\"}}", comma, p.stream, p.pos, p.size);
-        }
-        println!("]}}");
+        if print_packets(&index).is_err() { return 1; }
     } else {
         print_json(&movie);
     }
