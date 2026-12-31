@@ -136,8 +136,7 @@ fn residual(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize
 }
 
 fn chroma(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
-          grid: &mut [u8], qp: usize, mode: usize, ac: bool, dc: &[i64;16]) -> Option<()> {
-    predict8(plane, stride, x, y, mode)?;
+          grid: &mut [u8], qp: usize, ac: bool, dc: &[i64;16]) -> Option<()> {
     for i in 0..4 {
         residual(bits, plane, stride, x+4*(i%2), y+4*(i/2), grid, qp, Some(dc[i]), ac)?;
     }
@@ -199,7 +198,35 @@ impl Context {
             } else { Some(dc[by*4+bx]) };
             residual(bits, luma, stride, px, py, &mut self.y, q, value, mask & (1usize << (i/4)) != 0)?;
         }
-        let cq = chroma_qp(*qp + offset);
+        predict8(u, stride/2, x/2, y/2, mode)?;
+        predict8(v, stride/2, x/2, y/2, mode)?;
+        self.chroma_blocks(bits, u, v, stride, x, y, *qp + offset, cbp)
+    }
+
+    pub fn inter(&mut self, bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
+                 stride: usize, x: usize, y: usize, qp: &mut i64, offset: i64) -> Option<()> {
+        // Inter coded block pattern, H.264 Table 9-4.
+        let patterns = [0usize,16,1,2,4,8,32,3,5,10,12,15,47,7,11,13,
+                        14,6,9,31,35,37,42,44,33,34,36,40,39,43,45,46,
+                        17,18,20,24,19,21,26,28,23,27,29,30,22,25,38,41];
+        let pattern = *patterns.get(bits.ue()?)?;
+        if pattern == 0 { return Some(()); }
+        let delta = bits.se()?;
+        if delta < -26 || delta > 25 { return None; }
+        *qp = (*qp + delta + 52) % 52;
+        for i in 0..16 {
+            if pattern & (1usize << (i/4)) == 0 { continue; }
+            let (bx,by) = small::position(i);
+            residual(bits, luma, stride, x+4*bx, y+4*by, &mut self.y, *qp as usize, None, true)?;
+        }
+        if pattern < 16 { return Some(()); }
+        // The motion-compensated planes already contain the chroma prediction.
+        self.chroma_blocks(bits, u, v, stride, x, y, *qp + offset, pattern/16)
+    }
+
+    fn chroma_blocks(&mut self, bits: &mut Bits, u: &mut [u8], v: &mut [u8], stride: usize,
+                     x: usize, y: usize, quantizer: i64, cbp: usize) -> Option<()> {
+        let cq = chroma_qp(quantizer);
         let mut du = [0i64;16];
         let mut dv = [0i64;16];
         if cbp != 0 {
@@ -208,7 +235,7 @@ impl Context {
             transform::chroma_dc(&mut du, cq);
             transform::chroma_dc(&mut dv, cq);
         }
-        chroma(bits, u, stride/2, x/2, y/2, &mut self.u, cq, mode, cbp == 2, &du)?;
-        chroma(bits, v, stride/2, x/2, y/2, &mut self.v, cq, mode, cbp == 2, &dv)
+        chroma(bits, u, stride/2, x/2, y/2, &mut self.u, cq, cbp == 2, &du)?;
+        chroma(bits, v, stride/2, x/2, y/2, &mut self.v, cq, cbp == 2, &dv)
     }
 }

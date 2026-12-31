@@ -90,6 +90,7 @@ def check_decode(folder):
     check_rejections(folder)
     check_skip(folder)
     check_motion(folder)
+    check_inter_residuals(folder)
 
 
 def encode(path, color, qp, size='64x48'):
@@ -404,3 +405,32 @@ def check_motion(folder):
     stream += p_slice(3, ue(6))
     compare_motion(folder / 'vectors.mp4', stream, 4*6*384)
     print('All 64 chroma phases, luma interpolation, vector prediction, and skip runs match FFmpeg')
+
+
+def check_inter_residuals(folder):
+    # Move a textured image by two luma samples per frame and perturb all planes.
+    rng = random.Random(123)
+    planes = [bytes(rng.randrange(32, 224) for _ in range(w*h))
+              for w, h in [(64, 48), (32, 24), (32, 24)]]
+    frames = bytearray()
+    for frame in range(6):
+        for plane, w in zip(planes, (64, 32, 32)):
+            shift = frame * (w//32)
+            for i in range(len(plane)):
+                source = i - min(i%w, shift)
+                frames.append(plane[source] + rng.randrange(-8, 9))
+    path = folder / 'inter-residuals.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'rawvideo', '-s', '64x48',
+                    '-pix_fmt', 'yuv420p', '-i', '-', '-c:v', 'libx264',
+                    '-profile:v', 'baseline', '-qp', '18', '-x264-params',
+                    'threads=1:ref=1:scenecut=0:partitions=none:no-deblock=1', path],
+                   input=frames, check=True, timeout=10)
+    actual = subprocess.check_output(command(path), timeout=5)
+    types = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
+                                     'frame=pict_type', '-of', 'default=nw=1:nk=1', path],
+                                    text=True, timeout=5).split()
+    if types != ['I'] + ['P']*5:
+        raise AssertionError(('unexpected picture types', types))
+    if len(actual) != len(frames) or actual != reference(path):
+        raise AssertionError('P-frame residual mismatch')
+    print('Moving x264 texture with luma and chroma residuals matches FFmpeg')

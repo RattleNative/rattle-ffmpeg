@@ -87,16 +87,18 @@ fn predictor(vectors: &[(i64,i64)], cols: usize, skip: bool) -> (i64,i64) {
 }
 
 pub fn decode(bits: &mut super::bits::Bits, src: &[u8], dst: &mut [u8], width: usize,
-              mut run: usize) -> Option<()> {
+              mut run: usize, mut qp: i64, offset: i64) -> Option<()> {
     let size = src.len()/3*2;
     let count = size/256;
     let cols = width/16;
+    let mut context = super::intra::context(size);
     let mut vectors = Vec::new();
     let (y, chroma) = dst.split_at_mut(size);
     let (u,v) = chroma.split_at_mut(size/4);
     for i in 0..count {
         if run > count-i { return None; }
-        let (px,py) = predictor(&vectors, cols, run != 0);
+        let skip = run != 0;
+        let (px,py) = predictor(&vectors, cols, skip);
         let (mx,my) = if run != 0 {
             run -= 1;
             (px,py)
@@ -105,8 +107,6 @@ pub fn decode(bits: &mut super::bits::Bits, src: &[u8], dst: &mut [u8], width: u
             let dx = bits.se()?;
             let dy = bits.se()?;
             if dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767 { return None; }
-            if bits.ue()? != 0 { return None; }
-            if i+1 < count { run = bits.ue()?; }
             (((px+dx+32768) & 65535)-32768, ((py+dy+32768) & 65535)-32768)
         };
         vectors.push((mx,my));
@@ -115,6 +115,10 @@ pub fn decode(bits: &mut super::bits::Bits, src: &[u8], dst: &mut [u8], width: u
         predict(&src[..size], y, width, col, row, 16, mx, my);
         predict(&src[size..size+size/4], u, width/2, col, row, 8, mx, my);
         predict(&src[size+size/4..], v, width/2, col, row, 8, mx, my);
+        if !skip {
+            context.inter(bits, y, u, v, width, col*16, row*16, &mut qp, offset)?;
+            if i+1 < count { run = bits.ue()?; }
+        }
     }
     bits.finish()
 }

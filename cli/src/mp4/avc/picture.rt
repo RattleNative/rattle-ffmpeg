@@ -141,7 +141,7 @@ impl Picture {
             if run > size/256 || idc != 1 { return None; }
             let mut next = Vec::new();
             next.resize(self.pixels.len(), 0u8);
-            super::motion::decode(&mut bits, &self.pixels, &mut next, self.width, run)?;
+            super::motion::decode(&mut bits, &self.pixels, &mut next, self.width, run, qp, self.chroma_offset)?;
             self.pixels = next;
             return Some(());
         }
