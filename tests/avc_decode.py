@@ -82,6 +82,7 @@ def check_decode(folder):
     check_cabac(folder)
     check_cabac_pcm(folder)
     check_mixed_cabac_slices(folder)
+    check_cabac_fields(folder)
     check_cabac_rejections(folder)
     check_cabac_skip(folder)
     check_cabac_texture(folder)
@@ -1407,6 +1408,18 @@ def check_cabac_pcm(folder):
     print('CABAC PCM preserves the source planes and rejects invalid restarts')
 
 
+def compare_cabac_planes(path, stream, expected):
+    # Remux only the native input. Derive presentation order from Annex B.
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', path],
+                   input=stream, check=True, timeout=10)
+    decoded = subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', '-f', 'h264',
+                                       '-i', '-', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'],
+                                      input=stream, timeout=10)
+    actual = subprocess.check_output(command(path), timeout=10)
+    if decoded != expected or actual != expected:
+        raise AssertionError((path.name, 'CABAC plane mismatch', decoded[::256], actual[::256]))
+
+
 def check_mixed_cabac_slices(folder):
     # Three independently coded macroblocks per picture at QP 12.
     sps = bytes([77, 0x40, 30])+pack(ue(0)*4+ue(4)+'0'+ue(0)+ue(2)+'11001')
@@ -1440,12 +1453,44 @@ def check_mixed_cabac_slices(folder):
         future = planes([200, 40, 200])
         between = planes([80, 40, 120])
         expected = first+between+future+(between if ref else future)
-        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', path],
-                       input=stream, check=True, timeout=10)
-        decoded = subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', '-f', 'h264',
-                                           '-i', '-', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'],
-                                          input=stream, timeout=10)
-        actual = subprocess.check_output(command(path), timeout=10)
-        if decoded != expected or actual != expected:
-            raise AssertionError(('wrong mixed CABAC reference', ref, decoded[::256], actual[::256]))
+        compare_cabac_planes(path, stream, expected)
+    partial = start+anchor+fragment(0, 2, 2, 2, 80)+fragment(1, 0, 2, 2)
+    for name, packet in [
+            ('uniform B declaration', fragment(2, 6, 2, 2)),
+            ('inconsistent reference status', fragment(2, 1, 2, 2, reference=False)),
+            ('inconsistent picture order', fragment(2, 1, 2, 3)),
+            ('truncated B slice', fragment(2, 1, 2, 2)[:-1])]:
+        reject_packet(folder, partial, name, packet)
+    reject_packet(folder, start+fragment(0, 7, 1, 4, 200),
+                  'uniform I declaration', fragment(1, 0, 1, 4))
     print('Mixed CABAC slice types preserve display order and reference marking')
+
+
+def check_cabac_fields(folder):
+    sps = bytes([77, 0x40, 30])+pack(ue(0)*4+ue(2)+'0'+ue(0)*2+'001001')
+    pps = pack(ue(0)*2+'10'+ue(0)*3+'000'+se(-14)+se(0)*2+'1001')
+    prefix = nal(0x67, sps)+nal(0x68, pps)
+
+    def field(frame, bottom, poc, value=None, init=0):
+        idr = frame == 0 and not bottom
+        header = ue(0)+ue(6 if value is None else 7)+ue(0)+f'{frame:04b}1{bottom}'
+        header += (ue(0) if idr else '')+f'{poc:04b}'
+        header += '0000'+ue(init) if value is None else '00' if idr else '0'
+        header += se(0)+ue(1)
+        header += '1'*(-len(header)%8)
+        body = bytes.fromhex('c1c0') if value is None else (
+            bytes.fromhex('fefc')+bytes([value])*384+bytes.fromhex('fec0'))
+        return nal(1 if value is None else 0x65 if idr else 0x41, pack(header)+body)
+
+    anchors = prefix+field(0, 0, 0, 40)+field(0, 1, 1, 60)
+    anchors += field(1, 0, 4, 201)+field(1, 1, 5, 221)
+    stream = anchors+field(2, 0, 2)+field(2, 1, 3)
+    path = folder / 'cabac-fields.mp4'
+    expected = bytearray()
+    for top, bottom in [(40, 60), (121, 141), (201, 221)]:
+        for side in (16, 8, 8):
+            expected += (bytes([top])*side+bytes([bottom])*side)*side
+    compare_cabac_planes(path, stream, expected)
+    reject_packet(folder, anchors, 'invalid field initialization', field(2, 0, 2, init=3))
+    reject_packet(folder, anchors+field(2, 0, 2), 'truncated bottom field', field(2, 1, 3)[:-1])
+    print('CABAC temporal B fields preserve parity and rounded averages')
