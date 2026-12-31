@@ -108,6 +108,7 @@ def check_decode(folder):
     for direct in ('spatial', 'temporal'):
         for cabac in (0, 1):
             check_b_frames(folder, direct, cabac)
+    check_baseline_non_reference(folder)
     check_b_order(folder)
     check_fields(folder)
     check_field_boundaries(folder)
@@ -979,6 +980,35 @@ def check_b_frames(folder, direct, cabac):
             check_bad_b_slices(path, actual[:width*height*3//2])
     entropy = 'CABAC' if cabac else 'CAVLC'
     print(f'{entropy} {direct} B pictures match FFmpeg across cropping, IDR boundaries, and consecutive B runs')
+
+
+def check_baseline_non_reference(folder):
+    # In decode order, only the I pictures advance frame_num and enter the DPB.
+    sps = bytes([66, 0x80, 30])+pack(ue(0)*4+ue(2)+'0'+ue(0)*2+'11001')
+    pps = pack(ue(0)*2+'00'+ue(0)*3+'000'+se(0)*3+'1001')
+    stream = nal(0x67, sps)+nal(0x68, pps)
+
+    def anchor(frame, poc, level):
+        header = ue(0)+ue(7)+ue(0)+f'{frame:04b}'
+        header += ue(0)+'000000' if frame == 0 else f'{poc:04b}0'
+        return nal(0x65 if frame == 0 else 0x61, pack(header+se(0)+ue(1)+ue(25))
+                   + bytes([level])*384 + b'\x80')
+
+    def skip(poc, frame=3, refs='00'):
+        header = ue(0)+ue(5)+ue(0)+f'{frame:04b}{poc:04b}'+refs
+        return nal(1, pack(header+se(0)+ue(1)+ue(1)+'1'))
+
+    stream += anchor(0, 0, 40)+anchor(1, 6, 90)+anchor(2, 12, 155)
+    # Select the older reference, then use the default list across a POC wrap.
+    older = skip(14, refs='01'+ue(0)+ue(1)+ue(3))
+    data = stream+older+skip(0, refs='1'+ue(1)+'0')+anchor(3, 2, 201)+skip(4, 4)
+    compare_ordered_planes(folder / 'baseline-nonref.mp4', data,
+                           b''.join(bytes([v])*384 for v in (40, 90, 155, 90, 155, 201, 201)))
+    for name, packet in [
+            ('duplicate POC', skip(14)), ('backward POC', skip(13)),
+            ('frame gap', skip(0, 4)), ('unavailable reference', skip(0, refs='1'+ue(2)+'0')),
+            ('out-of-order anchor', anchor(3, 13, 201))]:
+        reject_packet(folder, stream+older, 'Baseline non-reference P '+name, packet)
 
 
 def check_b_order(folder):

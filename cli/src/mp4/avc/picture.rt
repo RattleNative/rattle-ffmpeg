@@ -27,6 +27,8 @@ pub struct Picture {
     pending: usize,
     older_motion: Vec<(i16,i16,u8)>,
     current_poc: usize,
+    // Baseline pictures follow the anchor in display order without replacing it.
+    baseline_gap: usize,
     // Distance from the latest anchor back to the last displayed picture.
     displayed: usize,
     distances: [usize;16],
@@ -108,7 +110,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     Some(Picture { width, height, fields, mbaff, mb_motion: Vec::new(), bottom: false, pending_field: Vec::new(), pending_b: false,
                    paired: [false;2], previous_top: Vec::new(), previous_bottom: Vec::new(), left, top, visible_width, visible_height,
                    frame_bits, poc_bits, poc_delta, cycle, profile, sps: id, max_refs: refs,
-                   direct8, pending: 0, older_motion: Vec::new(), current_poc: 0,
+                   direct8, pending: 0, older_motion: Vec::new(), current_poc: 0, baseline_gap: 0,
                    displayed: 0, distances: [0usize;16], colocated: Vec::new(),
                    sequence, has_sequence, params, next_frame: None, buffer })
 }
@@ -265,6 +267,7 @@ impl Picture {
     }
 
     fn anchor(&mut self, h: &Header) {
+        self.baseline_gap = 0;
         let previous = self.current_poc;
         self.current_poc = h.identity.2;
         if self.max_refs >= 3 {
@@ -650,28 +653,37 @@ impl Picture {
     }
 
     #[unconfined]
-    fn leading_p<W: Write + Drop>(&mut self, nal: &[u8], output: &mut W) -> Option<()> {
-        if self.pending != 1 || nal[0] != 1 || self.params.cabac || !self.params.allow_inter { return None; }
+    fn display_p<W: Write + Drop>(&mut self, nal: &[u8], output: &mut W) -> Option<()> {
+        let baseline = self.profile == 66;
+        if self.poc_bits == 0 || self.buffer.count() == 0 || (!baseline && self.pending != 1) ||
+           nal[0] != 1 || self.params.cabac || !self.params.allow_inter { return None; }
         let mut bits = payload(nal)?;
         bits.transform_mode = self.params.transform_mode;
         bits.scaling = self.params.scaling;
         if bits.ue()? != 0 || !matches!(bits.ue()?,0 | 5) || bits.ue()? != self.params.pps ||
            Some(bits.take(self.frame_bits)?) != self.next_frame { return None; }
         let modulus = 1usize << self.poc_bits;
-        let behind = (self.current_poc+modulus-bits.take(self.poc_bits)?)%modulus;
-        if behind == 0 || behind > modulus/2 || behind >= self.displayed { return None; }
+        let poc = bits.take(self.poc_bits)?;
+        let distance = if baseline { (poc+modulus-self.current_poc)%modulus }
+                       else { (self.current_poc+modulus-poc)%modulus };
+        if distance == 0 || distance > modulus/2 { return None; }
+        if baseline {
+            if distance <= self.baseline_gap { return None; }
+        } else if distance >= self.displayed { return None; }
         let active = if bits.take(1)? != 0 { bits.ue()?+1 } else { self.params.default_refs };
-        if active != 1 || bits.take(1)? != 0 { return None; }
+        if active > self.buffer.count() { return None; }
+        let mut order = [0usize;16];
+        self.buffer.list(&mut bits,&mut order[..active],1usize << self.frame_bits)?;
         let mut weights = super::weight::identity();
-        if self.params.weighted { weights.read(&mut bits,1)?; }
+        if self.params.weighted { weights.read(&mut bits,active)?; }
         let qp = self.params.qp+bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let (idc,a,b) = filter_settings(&mut bits,self.params.filter_control)?;
         let run = bits.ue()?;
         let mut pixels = super::intra::zeros(self.buffer.latest().len());
-        super::motion::decode(&mut bits,&self.buffer,&[0usize],&weights,&mut pixels,self.width,run,qp,
+        super::motion::decode(&mut bits,&self.buffer,&order[..active],&weights,&mut pixels,self.width,run,qp,
                               self.params.chroma_offset,idc != 1,a,b,&mut [])?;
-        self.displayed = behind;
+        if baseline { self.baseline_gap = distance; } else { self.displayed = distance; }
         self.write_pixels(output,&pixels)
     }
 
@@ -683,8 +695,8 @@ impl Picture {
         if self.params.bipred == 2 && (self.fields || self.mbaff) { return None; }
         if self.fields { return self.display_paff(nals,output); }
         if self.mbaff && nals.len() == 1 { return self.display_mbaff(nals[0],output); }
-        if self.reorder() && self.buffer.count() == 1 && nals.len() == 1 {
-            return self.leading_p(nals[0],output);
+        if nals.len() == 1 && (self.profile == 66 || (self.reorder() && self.buffer.count() == 1)) {
+            return self.display_p(nals[0],output);
         }
         if !self.reorder() || self.buffer.count() < 2 ||
            !self.params.allow_inter { return None; }
@@ -828,6 +840,11 @@ impl Picture {
         let id = if idr { bits.ue()? } else { 0usize };
         if id > 65535 { return None; }
         let poc = if self.fields { self.field_order(bits,frame,self.bottom)? } else { bits.take(self.poc_bits)? };
+        if self.baseline_gap != 0 && !idr {
+            let modulus = 1usize << self.poc_bits;
+            let gap = (poc+modulus-self.current_poc)%modulus;
+            if gap <= self.baseline_gap || gap > modulus/2 { return None; }
+        }
         if self.fields && !idr {
             let modulus = self.field_modulus();
             let distance = (poc+modulus-self.current_poc)%modulus;
