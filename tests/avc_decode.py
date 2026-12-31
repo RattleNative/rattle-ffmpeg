@@ -96,6 +96,7 @@ def check_decode(folder):
     check_skip(folder)
     check_motion(folder)
     check_weights(folder)
+    check_poc_cycle(folder)
     check_reference_window(folder)
     check_multi(folder)
     check_reference_limit(folder)
@@ -457,9 +458,19 @@ def check_inter_residuals(folder):
     print('Moving x264 texture with luma and chroma residuals matches FFmpeg')
 
 
-def check_motion_rejections(folder):
+def reject_packet(folder, first, name, packet):
     path = folder / 'bad-motion.mp4'
     dest = folder / 'bad-motion.yuv'
+    subprocess.run(['ffmpeg', '-v', 'fatal', '-y', '-f', 'h264', '-i', '-',
+                    '-c', 'copy', path], input=first+packet, check=True, timeout=5)
+    if packet[4:] not in path.read_bytes():
+        raise AssertionError(('missing corrupt sample', name))
+    result = subprocess.run(command(path, dest), capture_output=True, timeout=5)
+    if result.returncode != 1 or dest.exists() or result.stdout:
+        raise AssertionError(('unexpected P-slice rejection behavior', name))
+
+
+def check_motion_rejections(folder):
     first = motion_stream(1, 1) + motion_idr(1, 32)
     prefix = ue(0) + ue(0) + se(0) + se(0)
     for name, packet in [
@@ -482,13 +493,7 @@ def check_motion_rejections(folder):
         ('invalid QP delta', p_slice(1, prefix + ue(1) + se(26))),
         ('missing residual', p_slice(1, prefix + ue(1) + se(0))),
     ]:
-        subprocess.run(['ffmpeg', '-v', 'fatal', '-y', '-f', 'h264', '-i', '-',
-                        '-c', 'copy', path], input=first+packet, check=True, timeout=5)
-        if packet[4:] not in path.read_bytes():
-            raise AssertionError(('missing corrupt sample', name))
-        result = subprocess.run(command(path, dest), capture_output=True, timeout=5)
-        if result.returncode != 1 or dest.exists() or result.stdout:
-            raise AssertionError(('unexpected P-slice rejection behavior', name))
+        reject_packet(folder, first, name, packet)
     print('Rejected invalid P-slice references, skip runs, partitions, vectors, and residuals')
 
 
@@ -795,4 +800,29 @@ def check_weights(folder):
     expected += bytes(max(0, (v+1)//2-5) for v in data[320:384])
     if data[384:1152] != expected*2:
         raise AssertionError('Unexpected weighted skip or default weights')
+    for name, invalid in [('luma denominator', ue(8)+ue(0)+'00'),
+                          ('chroma denominator', ue(0)+ue(8)+'00'),
+                          ('luma scale', ue(0)*2+'1'+se(128)+se(0)+'0'),
+                          ('chroma offset', ue(0)*2+'01'+se(1)+se(-129)+se(1)+se(0))]:
+        reject_packet(folder, first, name, p_slice(1, ue(1), weights=invalid))
     print('Weighted skip, clipping, rounding, and fractional motion match FFmpeg')
+
+
+def check_poc_cycle(folder):
+    # Type 1 with inferred zero deltas and a two-entry offset cycle.
+    cycle = ue(1) + '1' + se(-1) + se(0) + ue(2) + se(2) + se(2)
+    sps = bytes([66, 0xc0, 30]) + pack(ue(0)*2 + cycle + ue(2) + '0' + ue(0)*2 + '11001')
+    pps = pack(ue(0)*2 + '00' + ue(0)*3 + '000' + ue(0)*3 + '1001')
+    first = nal(0x67, sps) + nal(0x68, pps) + motion_idr(1, 64)
+    stream = first + p_slice(1, inter_block(4, 0))
+    # Select the IDR through an updated default reference count, then restore
+    # the original PPS and decode a block without an explicit reference index.
+    updated = pack(ue(0)*2 + '00' + ue(0) + ue(1) + ue(0) + '000' + ue(0)*3 + '1001')
+    stream += nal(0x68, updated) + p_slice(2, ue(0)*2 + '0' + se(0)*2 + ue(0))
+    stream += nal(0x68, pps) + p_slice(3, inter_block(0, 0))
+    path = folder / 'poc-cycle.mp4'
+    compare_motion(path, stream, 4*384)
+    frames = reference(path)
+    if frames[:384] == frames[384:768] or frames[768:] != frames[:384]*2:
+        raise AssertionError('PPS update lost the IDR reference')
+    print('Type 1 POC and midstream PPS replacement preserve reference pictures')
