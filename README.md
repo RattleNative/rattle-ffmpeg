@@ -8,15 +8,20 @@ On Linux x86-64, the build looks for the [Rattle compiler and standard library](
 
 ```sh
 ./build.sh
+./build/rffmpeg --help
 ./build/rffprobe video.mp4
 ./build/rffprobe -show_packets video.mp4
-./build/rffmpeg -i video.mp4 -c copy -f mp4 - > faststart.mp4
-./build/rffmpeg -ss 0.95 -i video.mp4 -t 0.5 -c copy -f mp4 - > clip.mp4
-./build/rffmpeg -i video.mp4 -an -c:v copy -f h264 - > video.h264
-./build/rffmpeg -i video.mp4 -vn -c:a copy -f adts - > audio.aac
+./build/rffmpeg -i video.mp4 -c copy faststart.mp4
+./build/rffmpeg -ss 0.95 -i video.mp4 -t 0.5 -c copy clip.mp4
+./build/rffmpeg -i video.mp4 -an -c:v copy video.h264
+./build/rffmpeg -i video.mp4 -vn -c:a copy audio.aac
 ```
 
-Use the argument order shown above. Write to a new file. Shell redirection truncates an existing file before the tool opens its input. A read or write failure can leave partial output. Exit status 0 means success, 1 indicates a processing error, and 2 indicates invalid usage.
+Use the argument order shown above. The program infers the format from the lowercase extension for each operation. It creates a new file exclusively and refuses existing paths, including symbolic links. If processing fails, it tries to remove the new file. An interrupted process can leave partial output.
+
+To stream to stdout, specify the format and use `-` as the destination. For example, `./build/rffmpeg -i video.mp4 -c copy -f mp4 -` writes a fast-start MP4 to stdout. Other supported formats are `-f adts` and `-f h264`. Shell redirection can truncate an existing file before the program starts.
+
+Exit status 0 means success, 1 indicates a processing error, and 2 indicates invalid usage.
 
 This experimental build uses `-O3 --unproved` and has no AnTT proofs. Use trusted local fixtures. The tools validate the structures they need and cannot guarantee that a complete file is decodable.
 
