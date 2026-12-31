@@ -1,10 +1,10 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `3892de0` with a fixed subset of 42 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `9747d54` with a fixed subset of 43 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 42 | 4,060 |
+| Complete byte match and upstream checksum match | 43 | 4,110 |
 | Rejected before successful completion | 0 | 0 |
 | Successful exit with different output | 0 | 0 |
 
@@ -43,17 +43,11 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and exits successfully only when all 42 streams pass. The legacy `--regression` flag runs the same strict comparison.
+The last command writes `build/fate-h264.json` and exits successfully only when all 43 streams pass. The legacy `--regression` flag runs the same strict comparison.
 
-## Extended comparison
+## Field-coded CABAC
 
-Run `python3 tests/fate_h264.py --extended` to include the [additional field-coded input](../tests/fate-h264-extra.sha256) evaluated during this expansion. The command writes `build/fate-h264-extended.json` separately. It applies the same checks and currently exits with status 1 because 42 of 43 streams pass.
-
-| Rejected input | Matching frames before rejection | Feature to investigate |
-| --- | ---: | --- |
-| CABREF3_Sand_D.264 | 0 of 50 | Field-coded CABAC pictures |
-
-This input remains outside the default regression set. The extended comparison checks local FFmpeg against upstream checksums even when the native decoder emits no frames.
+CABREF3_Sand_D.264 contributes 50 frames. The field tests also check parity and reject malformed mixed-slice headers. The optional `--extended` flag runs the same 43 inputs and writes `build/fate-h264-extended.json`.
 
 ## What counts as a pass
 

@@ -1,10 +1,10 @@
 {
   "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
   "upstream": "n7.1",
-  "decoder_sha256": "e7d70ef6cf52be442ee5ed7e46f855efd589c63f437ead0de796c0d28cc018e5",
-  "passed": 42,
-  "total": 42,
-  "passed_frames": 4060,
+  "decoder_sha256": "65005dec398324c36efb0c71a386e2275f63e941ac22d054416d3f131399f448",
+  "passed": 43,
+  "total": 43,
+  "passed_frames": 4110,
   "cases": [
     {
       "sample": "AUD_MW_E.264",
@@ -185,6 +185,15 @@
       "matched_frames": 25,
       "status": "pass",
       "yuv_sha256": "785309af8601d278741a2fe1d347250b069bccc4515e9569723ef4d60f959c69"
+    },
+    {
+      "sample": "CABREF3_Sand_D.264",
+      "frames": 50,
+      "emitted_bytes": 7603200,
+      "exit_code": 0,
+      "matched_frames": 50,
+      "status": "pass",
+      "yuv_sha256": "a484b912c19da8928d0700b6c549bda2fd0b5b6b772205115684b9fbf89276c8"
     },
     {
       "sample": "CACQP3_Sony_D.jsv",
