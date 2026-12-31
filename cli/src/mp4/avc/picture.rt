@@ -151,8 +151,24 @@ impl Picture {
         if inter {
             // An all-skip picture reuses every filtered sample. All edge strengths are zero.
             if self.cabac {
-                super::cabac::all_skip(&mut bits, qp, init, size/256)?;
-                self.buffer.advance(None, order[0]);
+                let mut dec = super::cabac::start_p(&mut bits, qp, init)?;
+                let mut leading = 0usize;
+                while dec.bin(&mut bits, 11)? != 0 {
+                    leading += 1;
+                    if dec.terminate(&mut bits)? != (leading == size/256) { return None; }
+                    if leading == size/256 {
+                        bits.cabac_finish()?;
+                        self.buffer.advance(None, order[0]);
+                        return Some(());
+                    }
+                }
+                let mut next = super::intra::zeros(size*3/2);
+                let (luma, chroma) = next.split_at_mut(size);
+                let (u,v) = chroma.split_at_mut(size/4);
+                super::arithmetic::decode(&mut bits, luma, u, v, self.width, qp, self.chroma_offset,
+                                         &mut quantizers, Some(&self.buffer), &order[..active],
+                                         dec, leading, idc != 1, a, b)?;
+                self.buffer.advance(Some(next), 0);
                 return Some(());
             }
             let run = bits.ue()?;
@@ -178,8 +194,9 @@ impl Picture {
         let (luma, chroma) = pixels.split_at_mut(size);
         let (u, v) = chroma.split_at_mut(size/4);
         if self.cabac {
+            let dec = super::cabac::start(&mut bits, qp)?;
             super::arithmetic::decode(&mut bits, luma, u, v, self.width, qp, self.chroma_offset,
-                                      &mut quantizers)?;
+                                      &mut quantizers, None, &[], dec, 0, false, a, b)?;
         } else {
             let mut context = super::intra::context(size);
             for row in 0..self.height/16 {

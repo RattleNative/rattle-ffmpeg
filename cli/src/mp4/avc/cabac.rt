@@ -45,16 +45,6 @@ pub fn start_p(bits: &mut Bits, qp: i64, init: usize) -> Option<Decoder> {
     Some(dec)
 }
 
-// All prior neighbors are skipped or unavailable, so mb_skip_flag always
-// uses context 11. Table 9-13 supplies one pair per cabac_init_idc.
-pub fn all_skip(bits: &mut Bits, qp: i64, init: usize, count: usize) -> Option<()> {
-    let mut dec = start_p(bits, qp, init)?;
-    for i in 0..count {
-        if dec.bin(bits, 11)? == 0 || dec.terminate(bits)? != (i+1 == count) { return None; }
-    }
-    bits.cabac_finish()
-}
-
 impl Decoder {
     fn normalize(&mut self, bits: &mut Bits) -> Option<()> {
         while self.range < 256 {

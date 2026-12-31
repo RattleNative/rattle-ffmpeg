@@ -82,7 +82,7 @@ def check_decode(folder):
     check_cabac_rejections(folder)
     check_cabac_skip(folder)
     check_cabac_texture(folder)
-    check_cabac_inter_rejection(folder)
+    check_cabac_inter(folder)
     check_tiles(folder)
     check_residuals(folder)
     check_texture(folder)
@@ -756,18 +756,22 @@ def check_cabac_texture(folder):
     print('Cropped CABAC noise with filtering disabled matches FFmpeg')
 
 
-def check_cabac_inter_rejection(folder):
-    path = folder / 'cabac-moving.mp4'
-    dest = folder / 'cabac-moving.yuv'
-    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
-                    'testsrc2=s=128x96:r=2:d=1', '-c:v', 'libx264',
-                    '-profile:v', 'main', '-qp', '24', '-x264-params',
-                    'threads=1:ref=1:scenecut=0:bframes=0:weightp=0:cabac=1', path],
-                   check=True, timeout=10)
-    frames = reference(path)
-    size = 128*96*3//2
-    if len(frames) != 2*size or frames[:size] == frames[size:]:
-        raise AssertionError('Expected two distinct CABAC pictures')
-    result = subprocess.run(command(path, dest), capture_output=True, timeout=5)
-    if result.returncode != 1 or dest.exists() or result.stdout:
-        raise AssertionError('Unsupported coded CABAC P picture was not rejected cleanly')
+def check_cabac_inter(folder):
+    for init in range(3):
+        for refs in (1, 3):
+            path = folder / f'cabac-moving-{init}-{refs}.mp4'
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                            'testsrc2=s=320x180:r=8:d=1', '-c:v', 'libx264',
+                            '-profile:v', 'main', '-qp', '24', '-x264-params',
+                            f'threads=1:ref={refs}:scenecut=0:bframes=0:weightp=0:'
+                            f'cabac=1:cabac-idc={init}', path], check=True, timeout=10)
+            frames = reference(path)
+            size = 320*180*3//2
+            types = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
+                                             'frame=pict_type', '-of', 'default=nw=1:nk=1', path],
+                                            text=True, timeout=5).split()
+            if types != ['I'] + ['P']*7 or len(frames) != 8*size or frames[:size] == frames[size:2*size]:
+                raise AssertionError('Expected moving CABAC P pictures')
+            if subprocess.check_output(command(path), timeout=10) != frames:
+                raise AssertionError(('CABAC P mismatch', init, refs))
+    print('Coded CABAC P pictures match FFmpeg across initialization modes and reference counts')
