@@ -171,7 +171,7 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
     }
     let mut context = intra::context(if cabac { 0 } else { size });
     let mut history = arithmetic::history(if cabac { count } else { 0 },false);
-    let mut flags = intra::zeros(count);
+    let mut flags = intra::zeros(if cabac { count } else { 0 });
     let mut quantizers = Vec::new();
     let (y,chroma) = dst.split_at_mut(size);
     let (u,v) = chroma.split_at_mut(size/4);
@@ -207,7 +207,8 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                 if !cabac { context.reconstruct(bits,y,u,v,width,col*4,row*4,kind-23,&mut qp,offset)?; }
                 for list in 0..2 { motion::fill(&mut grids[list],pitch,col,row,4,4,(0,0,1)); }
             } else {
-                vectors(bits,kind,col,row,pitch,&mut grids,active,colocated,direct8,use_spatial,scales,buffer.count()+1-future,first,&mut decoder,&mut diffs)?;
+                vectors(bits,kind,col,row,pitch,&mut grids,active,colocated,direct8,use_spatial,
+                        scales,buffer.count()+1-future,first,&mut decoder,&mut diffs)?;
                 for by in row..row+4 {
                     for bx in col..col+4 {
                         let mut average = false;

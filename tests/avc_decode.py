@@ -968,14 +968,15 @@ def check_b_order(folder):
     first = nal(0x67, sps) + nal(0x68, pps)
     first += nal(0x65, pack(ue(0)+ue(7)+ue(0)+'0000'+ue(0)+'000000'+se(0)+ue(1)+ue(25))
                  + bytes([40])*384 + b'\x80')
-    first += nal(0x61, pack(ue(0)+ue(7)+ue(0)+'000110000'+se(0)+ue(1)+ue(25))
-                 + bytes([201])*384 + b'\x80')
+    def anchors(poc):
+        header = ue(0)+ue(7)+ue(0)+f'0001{poc:04b}0'+se(0)+ue(1)+ue(25)
+        return first + nal(0x61, pack(header) + bytes([201])*384 + b'\x80')
 
     def b_slice(poc, block, flags='1000', frame=2):
         header = ue(0)+ue(6)+ue(0)+f'{frame:04b}{poc:04b}'+flags+se(0)+ue(1)
         return nal(1, pack(header+block+'1'))
 
-    stream = first + b_slice(1, ue(1))
+    stream = anchors(8) + b_slice(1, ue(1))
     for mode in (1, 2, 3):
         stream += b_slice(mode*2, ue(0)+ue(mode)+se(0)*(4 if mode == 3 else 2)+ue(0))
     # P-skip must still select the second anchor after all four non-reference pictures.
@@ -998,7 +999,8 @@ def check_b_order(folder):
             ('oversized skip run', b_slice(2, ue(2))),
             ('invalid macroblock', b_slice(2, ue(0)+ue(49)))]:
         split = packet.rindex(b'\x00\x00\x00\x01')
-        reject_packet(folder, first+packet[:split], name, packet[split:])
+        reject_packet(folder, anchors(8)+packet[:split], name, packet[split:])
+    reject_packet(folder, anchors(9), 'backward anchor interval', b_slice(7, ue(1)))
     print('B prediction, display order, reference retention, and rejection checks passed')
 
 

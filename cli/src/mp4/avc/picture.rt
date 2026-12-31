@@ -17,6 +17,7 @@ pub struct Picture {
     pending: usize,
     older_motion: Vec<(i16,i16,u8)>,
     current_poc: usize,
+    // Distance from the latest anchor back to the last displayed picture.
     displayed: usize,
     distances: [usize;16],
     colocated: Vec<(i16,i16,u8)>,
@@ -74,7 +75,8 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let buffer = super::dpb::new(width * height * 3 / 2, refs);
     Some(Picture { width, height, left, top, visible_width, visible_height,
                    frame_bits, poc_bits, poc_delta, profile, sps: id, max_refs: refs,
-                   direct8, pending: 0, older_motion: Vec::new(), current_poc: 0, displayed: 0, distances: [0usize;16], colocated: Vec::new(),
+                   direct8, pending: 0, older_motion: Vec::new(), current_poc: 0,
+                   displayed: 0, distances: [0usize;16], colocated: Vec::new(),
                    params, next_frame: None, buffer })
 }
 
@@ -361,6 +363,11 @@ impl Picture {
         let future = if behind > self.distances[1] { 2usize } else { 1usize };
         if future > self.pending || future >= self.buffer.count() ||
            behind >= self.distances[future] { return None; }
+        // Only forward-moving anchor intervals have an unambiguous order.
+        for i in 0..future {
+            let gap = self.distances[i+1]-self.distances[i];
+            if gap == 0 || gap > modulus/2 { return None; }
+        }
         self.drain(output,future)?;
         let mut scales = [0i64;16];
         for slot in future..self.buffer.count() {
