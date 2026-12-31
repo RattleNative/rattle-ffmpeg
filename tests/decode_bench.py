@@ -1,5 +1,7 @@
 """Check decoded YUV output before timing single-thread and automatic H.264 decoding."""
 import argparse
+import csv
+import math
 import hashlib
 import json
 import resource
@@ -24,7 +26,27 @@ def cpu():
     return usage.ru_utime + usage.ru_stime
 
 
-def benchmark(source, rounds, prior):
+def report(results, frames, minimum=None, output=None):
+    print('program,median_ms,cpu_ms,fps,slowest_fps')
+    for name, series in results.items():
+        wall, work = map(median, zip(*series))
+        slowest = frames / max(elapsed for elapsed, _ in series)
+        print(f'{name},{1000*wall:.2f},{1000*work:.2f},{frames/wall:.2f},{slowest:.2f}')
+    if output:
+        with output.open('w', newline='') as file:
+            writer = csv.writer(file, lineterminator='\n')
+            writer.writerow(['round', 'program', 'wall_s', 'cpu_s', 'fps'])
+            for name, series in results.items():
+                for i, (elapsed, work) in enumerate(series, 1):
+                    writer.writerow([i, name, elapsed, work, frames/elapsed])
+    if minimum is not None:
+        misses = [i for i, (elapsed, _) in enumerate(results['rffmpeg'], 1)
+                  if frames/elapsed <= minimum]
+        if misses:
+            raise SystemExit(f'rffmpeg did not exceed {minimum:g} fps in rounds {misses}')
+
+
+def benchmark(source, rounds, prior, minimum=None, output=None):
     info = json.loads(subprocess.check_output([
         'ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
         'stream=codec_name,width,height,nb_frames,profile', '-of', 'json', source]))
@@ -57,10 +79,9 @@ def benchmark(source, rounds, prior):
             subprocess.run(programs[name], stdout=subprocess.DEVNULL, check=True)
             results[name].append((time.perf_counter() - start, cpu() - initial))
         names = names[1:] + names[:1]
-    print('program,median_ms,cpu_ms,fps')
-    for name, series in results.items():
-        wall, work = map(median, zip(*series))
-        print(f'{name},{1000*wall:.2f},{1000*work:.2f},{frames/wall:.2f}')
+    if digest(programs['rffmpeg']) != expected:
+        raise ValueError('Decoded frame hash mismatch after timing')
+    report(results, frames, minimum, output)
 
 
 if __name__ == '__main__':
@@ -68,7 +89,11 @@ if __name__ == '__main__':
     parser.add_argument('input', type=Path)
     parser.add_argument('--rounds', type=int, default=6)
     parser.add_argument('--prior', type=Path)
+    parser.add_argument('--min-fps', type=float, help='require every rffmpeg run to exceed this rate')
+    parser.add_argument('--csv', type=Path, help='save individual timings')
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error('Expected a positive round count')
-    benchmark(args.input, args.rounds, args.prior)
+    if args.min_fps is not None and (not math.isfinite(args.min_fps) or args.min_fps <= 0):
+        parser.error('Expected a positive finite frame rate')
+    benchmark(args.input, args.rounds, args.prior, args.min_fps, args.csv)
