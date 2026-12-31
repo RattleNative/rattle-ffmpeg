@@ -22,6 +22,17 @@ uv run tests/preview_bench.py /path/to/hls.js/dist/hls.min.js --hls > hls-30.csv
 uv run tests/preview_bench.py /path/to/hls.js/dist/hls.min.js --hls --long > hls-300.csv
 ```
 
+## 最佳化後的瀏覽器複測
+
+用 3892de0 再跑相同的 300 秒素材，兩個程式各十輪。[原始紀錄](hls-300-optimized.csv) 的中位數如下。
+
+| 程式 | 首段與清單可讀 | 瀏覽器首幀 | 整支封裝 CPU 秒 |
+|---|---:|---:|---:|
+| FFmpeg | 38.23 ms | 97.16 ms | 0.19145 |
+| Rattle | 1.59 ms | 64.87 ms | 0.07267 |
+
+此輪 Rattle 比 FFmpeg 少用約 62% 封裝 CPU。相較於前次 Rattle 結果，首段提早，瀏覽器首幀和完整封裝 CPU 沒有同步改善。下節直接交替執行兩版 Rattle，分別觀察索引與記憶體的變化。
+
 ## 長片索引與記憶體
 
 用 `tests/hls_bench.py` 比較兩個 Rattle 版本，先逐檔比對 SHA-256，再交替執行。Linux 本機讀取已快取的來源，寫入 tmpfs，沒有 fsync。時間包含 CLI 啟動，首段每 0.2 ms 輪詢。RSS 取自 Linux wait4，短工作可能包含啟動器的記憶體高水位，20 MiB 左右的數字只能當上限參考。
