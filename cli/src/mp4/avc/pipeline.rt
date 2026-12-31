@@ -30,7 +30,8 @@ impl Rows {
     }
 
     pub fn window(&self, top: usize, bh: usize, my: i64) -> Option<(&[u8],i64)> {
-        let bottom = ((top+bh)*4) as i64 + (my>>2) + 3;
+        let tail = if my&7 == 0 { 0i64 } else { 3i64 };
+        let bottom = ((top+bh)*4) as i64 + (my>>2) + tail;
         let row = ((bottom.max(1) as usize-1)/16).min(self.bands.len()-1);
         let data = self.bands[row].wait().as_ref()?;
         Some((&data[..],my-4*start((row+1)*16) as i64))

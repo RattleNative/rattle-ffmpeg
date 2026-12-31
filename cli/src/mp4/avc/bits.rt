@@ -9,7 +9,7 @@ pub struct Bits {
 }
 
 pub fn payload(nal: &[u8]) -> Option<Bits> {
-    let mut data = Vec::new();
+    let mut data = Vec::with_capacity(nal.len());
     let mut zeros = 0usize;
     for i in 1..nal.len() {
         let byte = nal[i];

@@ -873,16 +873,43 @@ impl Picture {
 
     #[unconfined]
     pub fn parallel<W: Write + Drop>(&self, mut plan: Plan, output: &mut W) -> Option<()> {
+        // Two independent IDR groups can fill different cores while each
+        // group is still waiting for its first few reference rows.
+        let count = plan.jobs.len();
+        let mut cut = count;
+        for i in 1..count {
+            if plan.jobs[i].as_ref()?.1.idr && i.abs_diff(count/2) < cut.abs_diff(count/2) {
+                cut = i;
+            }
+        }
+        if cut < 8 || count-cut < 8 || (count-cut)*self.width*self.height > 134217728 {
+            self.group(&mut plan.jobs,Some(output),16)?;
+            return Some(());
+        }
+        let (first,second) = plan.jobs.split_at_mut(cut);
+        std::thread::scope(|scope| {
+            let later = scope.spawn(move || self.group::<std::io::Sink>(second,None,8));
+            self.group(first,Some(output),8)?;
+            let frames = later.join()?;
+            for frame in frames.iter() { self.write_pixels(output,frame)?; }
+            Some(())
+        })
+    }
+
+    #[unconfined]
+    fn group<W: Write + Drop>(&self, jobs: &mut [Option<(Bits,Header)>], mut output: Option<&mut W>,
+                              workers: usize) -> Option<Vec<Vec<u8>>> {
         use super::pipeline::{rows,Task};
         let w = self.width;
         let height = self.height;
-        let limit = (32000000usize/(w*height)).clamp(2,16);
+        let limit = (32000000usize/(w*height)).clamp(2,workers);
         std::thread::scope(|scope| {
             let mut frames: Vec<std::sync::Arc<super::pipeline::Rows>> = Vec::new();
             let mut pending = Vec::new();
-            let count = plan.jobs.len();
+            let count = jobs.len();
+            let mut saved = Vec::new();
             for i in 0..count {
-                let (bits,h) = plan.jobs[i].take()?;
+                let (bits,h) = jobs[i].take()?;
 
                 let target = rows(height);
                 let mut refs = Vec::new();
@@ -901,14 +928,16 @@ impl Picture {
                 })));
                 if i+1 >= limit {
                     let pixels = pending[i+1-limit].take()?.join()?;
-                    self.write_pixels(output,&pixels)?;
+                    if let Some(out) = &mut output { self.write_pixels(*out,&pixels)?; }
+                    else { saved.push(pixels); }
                 }
             }
             for i in count.saturating_sub(limit-1)..count {
                 let pixels = pending[i].take()?.join()?;
-                self.write_pixels(output,&pixels)?;
+                if let Some(out) = &mut output { self.write_pixels(*out,&pixels)?; }
+                else { saved.push(pixels); }
             }
-            Some(())
+            Some(saved)
         })
     }
 }
