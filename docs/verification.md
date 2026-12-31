@@ -1,6 +1,6 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `9747d54` with a fixed subset of 43 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `8b63110` with a fixed subset of 43 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
@@ -22,7 +22,7 @@ The CAPCM streams exercise CABAC I_PCM blocks and end-of-sequence markers. A sep
 
 ## Additional coverage
 
-High profile tests in [high_profile.py](../tests/high_profile.py) compare generated x264 frames with FFmpeg and check rejection of unsupported parameter sets.
+High profile coverage is separate from the pinned FATE count. [Generated tests](../tests/high_profile.py) compare all nine Intra8x8 modes against FFmpeg using PCM neighbors and no residuals. Cropped multi-slice fixtures cover every inverse scaling row with both CAVLC and CABAC. Inter tests cover three CABAC initializations, spatial and temporal direct B prediction, and partitioned motion. Truncated final IDRs must leave exactly two complete frames on stdout and no named output file. The [benchmark](decode-bench.md) also checks complete output hashes before timing.
 
 The PAFF stream, `CVPA1_TOSHIBA_B.264`, contains 42 frames and 48 complementary field pairs. The decoder reconstructs all 90 pictures in display order, including leading P pictures and temporal direct B pictures. Two generated 19-frame streams check frame and field reference conversion with and without cropping across picture order count wraps. A six-frame test uses known sample levels to check rounded B prediction against both fields and frames. Five invalid or unsupported variants check field pairing, picture order, and spatial direct rejection.
 
