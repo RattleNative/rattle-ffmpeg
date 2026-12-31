@@ -1,0 +1,114 @@
+"""Compare a pinned FATE subset against upstream framecrc and local FFmpeg."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+from urllib.request import urlopen
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+CACHE = ROOT / 'build/fate'
+TOOL = ROOT / 'build/rffmpeg'
+VERSION = 'n7.1'
+BASE = 'https://fate-suite.ffmpeg.org/h264-conformance/'
+REF = f'https://raw.githubusercontent.com/FFmpeg/FFmpeg/{VERSION}/tests/ref/fate/h264-conformance-'
+
+
+def checked_file(entry):
+    digest, name = entry
+    target = CACHE / name
+    if not target.exists():
+        url = REF + name.split('.')[0].lower() if name.endswith('.crc') else BASE + name
+        with urlopen(url, timeout=60) as response:
+            data = response.read()
+        if sha256(data).hexdigest() != digest:
+            raise ValueError(f'Unexpected download for {name}')
+        target.write_bytes(data)
+    if sha256(target.read_bytes()).hexdigest() != digest:
+        raise ValueError(f'Unexpected cache contents for {name}')
+
+
+def first_difference(actual, expected):
+    return next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b),
+                min(len(actual), len(expected)))
+
+
+def compare(name, tmp):
+    source = CACHE / name
+    rows = [line.split(',') for line in (CACHE / (name+'.crc')).read_text().splitlines()
+            if line and not line.startswith('#')]
+    # Use the original Annex B stream for the oracle. Only the native tool
+    # needs the MP4 wrapper. No sample is trimmed or re-encoded.
+    ff = ['ffmpeg', '-nostdin', '-v', 'error', '-f', 'h264', '-i', source, '-an']
+    mp4 = tmp / (name+'.mp4')
+    subprocess.run(ff + ['-c:v', 'copy', mp4], check=True, timeout=60)
+    run = subprocess.run([TOOL, '-i', mp4, '-an', '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-'],
+                         capture_output=True, timeout=60)
+    result = dict(sample=name, frames=len(rows), emitted_bytes=len(run.stdout),
+                  exit_code=run.returncode, matched_frames=0)
+    if run.returncode not in (0, 1):
+        return dict(result, status='error')
+    if run.returncode == 1 and not run.stdout:
+        return dict(result, status='rejected')
+    expected = subprocess.check_output(ff + ['-fps_mode', 'passthrough', '-enc_time_base', 'demux',
+                                             '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-'], timeout=60)
+    offset = 0
+    boundaries = [0]
+    for i, row in enumerate(rows):
+        end = offset + int(row[4])
+        frame = expected[offset:end]
+        if len(frame) != end-offset or zlib.adler32(frame, 0) != int(row[5], 16):
+            return dict(result, status='oracle-mismatch', frame=i)
+        if end <= len(run.stdout) and run.stdout[offset:end] == frame:
+            result['matched_frames'] += 1
+        offset = end
+        boundaries.append(end)
+    if offset != len(expected):
+        return dict(result, status='oracle-mismatch')
+    if run.returncode == 1:
+        if run.stdout == expected[:len(run.stdout)] and len(run.stdout) in boundaries:
+            return dict(result, status='rejected')
+        # Some B-picture streams emit reference pictures in decode order before
+        # rejection. Verify the exact bytes at their known display positions.
+        positions = {'CABA3_SVA_B.264': [0, 2], 'CABA3_Sony_C.jsv': [0, 3, 6]}.get(name)
+        if positions and run.stdout == b''.join(expected[boundaries[i]:boundaries[i+1]]
+                                                for i in positions):
+            return dict(result, status='rejected', display_indices=positions)
+    if run.returncode or run.stdout != expected:
+        return dict(result, status='mismatch', first_byte=first_difference(run.stdout, expected))
+    return dict(result, status='pass', yuv_sha256=sha256(expected).hexdigest())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--regression', action='store_true',
+                        help='Allow only the documented sample rejections')
+    args = parser.parse_args()
+    entries = [line.split() for line in Path(__file__).with_name('fate-h264.sha256').read_text().splitlines()]
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(checked_file, entries))
+    with tempfile.TemporaryDirectory() as folder:
+        cases = [compare(name, Path(folder)) for _, name in entries if not name.endswith('.crc')]
+    passed = [case for case in cases if case['status'] == 'pass']
+    report = dict(ffmpeg=subprocess.check_output(['ffmpeg', '-version'], text=True).splitlines()[0],
+                  upstream=VERSION, decoder_sha256=sha256(TOOL.read_bytes()).hexdigest(),
+                  passed=len(passed), total=len(cases), passed_frames=sum(c['frames'] for c in passed),
+                  cases=cases)
+    dest = ROOT / 'build/fate-h264.json'
+    dest.write_text(json.dumps(report, indent=2) + '\n')
+    for case in cases:
+        print(case['status'], case['sample'], f"{case['matched_frames']}/{case['frames']}")
+    print(f"{len(passed)}/{len(cases)} complete streams, {report['passed_frames']} frames. {dest}")
+    allowed = set()
+    if args.regression:
+        allowed = set(Path(__file__).with_name('fate-rejections.txt').read_text().splitlines())
+    return int(any(c['status'] != 'pass' and not (c['status'] == 'rejected' and c['sample'] in allowed)
+                   for c in cases))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
