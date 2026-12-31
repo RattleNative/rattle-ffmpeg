@@ -1,16 +1,21 @@
 // Progressive 8-bit Baseline pictures with one IDR slice per sample.
+use std::io::Write;
 use super::bits::{Bits, payload};
 
 #[derive(Drop)]
 pub struct Picture {
-    pub width: usize,
-    pub height: usize,
+    width: usize,
+    height: usize,
+    left: usize,
+    top: usize,
+    pub visible_width: usize,
+    pub visible_height: usize,
     frame_bits: usize,
     poc_bits: usize,
     pps: usize,
     qp: i64,
     chroma_offset: i64,
-    pub pixels: Vec<u8>,
+    pixels: Vec<u8>,
 }
 
 pub fn configure(sets: &[Vec<u8>]) -> Option<Picture> {
@@ -32,7 +37,13 @@ pub fn configure(sets: &[Vec<u8>]) -> Option<Picture> {
     let height = (s.ue()? + 1) * 16;
     if width > 8192 || height > 8192 || s.take(1)? != 1 { return None; }
     s.take(1)?; // Direct 8x8 inference.
-    if s.take(1)? != 0 { return None; }
+    // For progressive 4:2:0, both crop units span two luma samples.
+    let (left, right, top, bottom) = if s.take(1)? == 1 {
+        (2*s.ue()?, 2*s.ue()?, 2*s.ue()?, 2*s.ue()?)
+    } else { (0, 0, 0, 0) };
+    if left + right >= width || top + bottom >= height { return None; }
+    let visible_width = width - left - right;
+    let visible_height = height - top - bottom;
     if s.take(1)? == 0 { s.finish()?; } // VUI does not affect raw sample values.
 
     let mut p = payload(&sets[1])?;
@@ -51,7 +62,8 @@ pub fn configure(sets: &[Vec<u8>]) -> Option<Picture> {
     p.finish()?;
     let mut pixels = Vec::new();
     pixels.resize(width * height * 3 / 2, 0u8);
-    Some(Picture { width, height, frame_bits, poc_bits, pps, qp, chroma_offset, pixels })
+    Some(Picture { width, height, left, top, visible_width, visible_height,
+                   frame_bits, poc_bits, pps, qp, chroma_offset, pixels })
 }
 
 fn pcm_plane(bits: &mut Bits, plane: &mut [u8], stride: usize,
@@ -64,6 +76,24 @@ fn pcm_plane(bits: &mut Bits, plane: &mut [u8], stride: usize,
 }
 
 impl Picture {
+    #[unconfined]
+    pub fn write<W: Write + Drop>(&self, output: &mut W) -> Option<()> {
+        if self.width == self.visible_width && self.height == self.visible_height {
+            return output.write_all(&self.pixels).ok();
+        }
+        let mut plane = 0usize;
+        for divisor in [1usize, 2, 2].iter() {
+            let stride = self.width / *divisor;
+            let start = plane + (self.top / *divisor)*stride + self.left / *divisor;
+            for row in 0..self.visible_height / *divisor {
+                let at = start + row * stride;
+                output.write_all(&self.pixels[at..at + self.visible_width / *divisor]).ok()?;
+            }
+            plane += stride * (self.height / *divisor);
+        }
+        Some(())
+    }
+
     pub fn decode(&mut self, nal: &[u8]) -> Option<()> {
         if nal[0] & 0x60 == 0 { return None; }
         let mut bits = payload(nal)?;

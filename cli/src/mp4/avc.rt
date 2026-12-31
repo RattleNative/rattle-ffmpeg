@@ -99,12 +99,13 @@ mod bits;
 mod picture;
 
 #[unconfined]
-pub fn decode<W: Write + Drop>(mut output: W, file: &mut File, movie: &Movie) -> Option<()> {
+pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Option<()> {
     let stream = packets::select(movie, true)?;
     let track = &movie.tracks[stream];
     let (width, _, params) = config(file, track)?;
     let mut picture = picture::configure(&params)?;
-    if picture.width != track.width as usize || picture.height != track.height as usize { return None; }
+    let mut output = io::BufWriter::new(sink);
+    if picture.visible_width != track.width as usize || picture.visible_height != track.height as usize { return None; }
     let index = packets::ordered(file, movie, stream, 64 * 1024 * 1024)?;
     let mut sample = Vec::new();
     for p in index.iter() {
@@ -128,7 +129,7 @@ pub fn decode<W: Write + Drop>(mut output: W, file: &mut File, movie: &Movie) ->
             }
         }
         if !decoded { return None; }
-        output.write_all(&picture.pixels).ok()?;
+        picture.write(&mut output)?;
     }
     output.flush().ok()
 }

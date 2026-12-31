@@ -71,9 +71,9 @@ def check_decode(folder):
     check_tiles(folder)
 
 
-def encode(path, color, qp):
+def encode(path, color, qp, size='64x48'):
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
-                    f'color={color}:s=64x48:r=3:d=1', '-c:v', 'libx264',
+                    f'color={color}:s={size}:r=3:d=1', '-c:v', 'libx264',
                     '-profile:v', 'baseline', '-qp', str(qp),
                     '-x264-params', 'keyint=1:no-deblock=1:threads=1', path], check=True)
 
@@ -86,7 +86,12 @@ def check_intra(folder):
         actual = subprocess.check_output(command(path), timeout=10)
         if len(actual) != 3 * 64 * 48 * 3 // 2 or actual != reference(path):
             raise AssertionError((color, qp))
-    print('Intra16x16 reconstruction matches FFmpeg')
+    cropped = folder / 'cropped.mp4'
+    encode(cropped, 'orange', 24, '62x34')
+    actual = subprocess.check_output(command(cropped), timeout=10)
+    if len(actual) != 3 * 62 * 34 * 3 // 2 or actual != reference(cropped):
+        raise AssertionError('SPS crop mismatch')
+    print('Intra16x16 reconstruction and SPS cropping match FFmpeg')
 
 
 def check_tiles(folder):
