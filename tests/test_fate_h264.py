@@ -12,6 +12,7 @@ import fate_h264 as fate
 class ManifestTest(unittest.TestCase):
     def test_upstream_paths(self):
         for sample, source, case in [
+                ('MR1_BT_A.h264', 'MR1_BT_A.h264', 'mr1_bt_a'),
                 ('cama1_vtc_c.avc', 'cama1_vtc_c.avc', 'cama1_vtc_c'),
                 ('CVWP2_TOSHIBA_E.264', 'CVWP2_TOSHIBA_E.264', 'cvwp2_toshiba_e'),
                 ('Freh1_B.264', 'FRext/Freh1_B.264', 'frext-freh1_b'),
@@ -24,6 +25,13 @@ class ManifestTest(unittest.TestCase):
         names = [name for _, name in fate.parse_manifest(manifest)]
         self.assertIn('cama1_vtc_c.avc', names)
         self.assertEqual(names, sorted(names))
+
+    def test_extended_manifest_is_disjoint(self):
+        root = Path(__file__).parent
+        default = (root / 'fate-h264.sha256').read_text()
+        extra = (root / 'fate-h264-extra.sha256').read_text()
+        self.assertEqual(fate.parse_manifest(default+extra),
+                         fate.parse_manifest(default)+fate.parse_manifest(extra))
 
     def test_manifest_pairs(self):
         digest = 'a'*64

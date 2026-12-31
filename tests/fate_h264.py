@@ -23,7 +23,7 @@ def parse_manifest(text):
     for line in text.splitlines():
         digest, name = line.split()
         if not re.fullmatch(r'[0-9a-f]{64}', digest) or not re.fullmatch(
-                r'[a-zA-Z0-9_-]+[.](264|jsv|avc)([.]crc)?', name):
+                r'[a-zA-Z0-9_-]+[.](264|jsv|avc|h264)([.]crc)?', name):
             raise ValueError(f'Invalid manifest entry: {line}')
         if name in entries:
             raise ValueError(f'Duplicate manifest entry: {name}')
@@ -107,9 +107,11 @@ def main():
     parser.add_argument('--regression', action='store_true',
                         help='Run the same strict checks as the default command')
     parser.add_argument('--extended', action='store_true',
-                        help='Write the full comparison to the extended report path')
+                        help='Check additional pinned inputs and write the extended report')
     args = parser.parse_args()
     manifest = Path(__file__).with_name('fate-h264.sha256').read_text()
+    if args.extended:
+        manifest += Path(__file__).with_name('fate-h264-extra.sha256').read_text()
     entries = parse_manifest(manifest)
     CACHE.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
