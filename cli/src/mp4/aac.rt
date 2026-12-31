@@ -46,13 +46,13 @@ fn config(file: &mut File, track: &Track) -> Option<(u8, u8)> {
 }
 
 #[unconfined]
-pub fn extract(file: &mut File, movie: &Movie) -> Option<()> {
+pub fn extract<W: Write + Drop>(output: W, file: &mut File, movie: &Movie) -> Option<()> {
     let stream = packets::select(movie, false)?;
     let (rate, channels) = config(file, &movie.tracks[stream])?;
     let index = packets::ordered(file, movie, stream, 8184)?;
     let mut input = io::BufReader::new(file);
     let mut next = None;
-    let mut out = io::BufWriter::new(io::stdout());
+    let mut out = io::BufWriter::new(output);
     let mut frame = [0u8; 8191];
     frame[0] = 255;
     frame[1] = 0xf1;

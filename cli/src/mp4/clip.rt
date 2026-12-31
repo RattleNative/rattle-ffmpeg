@@ -2,6 +2,7 @@
 use super::{Movie, Region, Track, child, packets, read, remux};
 use super::packets::Packet;
 use std::fs::File;
+use std::io::Write;
 
 #[derive(Drop)]
 struct Span {
@@ -223,7 +224,7 @@ fn write_track(file: &mut File, buf: &mut Vec<u8>, track: &Track, stream: usize,
 }
 
 #[unconfined]
-pub fn cut(file: &mut File, movie: &Movie, start: i64, length: i64) -> Option<()> {
+pub fn cut<W: Write + Drop>(output: W, file: &mut File, movie: &Movie, start: i64, length: i64) -> Option<()> {
     let video = packets::select(movie, true)?;
     if movie.tracks.len() > 2 || &movie.tracks[video].tag[..] != b"avc1" { return None; }
     for t in movie.tracks.iter() {
@@ -264,5 +265,5 @@ pub fn cut(file: &mut File, movie: &Movie, start: i64, length: i64) -> Option<()
     let to = rescale(span.end, span.scale, 1000000)?;
     eprintln!("Selected [{}.{:06}, {}.{:06}) seconds", from / 1000000, from % 1000000,
               to / 1000000, to % 1000000);
-    remux::write_movie(file, &brands, &buf, &samples, pos - mdat)
+    remux::write_movie(output, file, &brands, &buf, &samples, pos - mdat)
 }

@@ -53,7 +53,7 @@ fn relocate(file: &mut File, mut table: Region, base: u64, buf: &mut [u8],
 }
 
 #[unconfined]
-pub fn copy(file: &mut File, movie: &Movie) -> Option<()> {
+pub fn copy<W: Write + Drop>(output: W, file: &mut File, movie: &Movie) -> Option<()> {
     let (brands, area) = headers(file, movie.size)?;
     let len = (area.end - area.start) as usize;
     if len > 67108864 { return None; }
@@ -73,14 +73,14 @@ pub fn copy(file: &mut File, movie: &Movie) -> Option<()> {
         if &track.tag[..] == b"encv" || &track.tag[..] == b"enca" { return None; }
         relocate(file, track.table, area.start, &mut moov, &index, &positions)?;
     }
-    write_movie(file, &brands, &moov, &index, pos - mdat)
+    write_movie(output, file, &brands, &moov, &index, pos - mdat)
 }
 
 #[unconfined]
-pub fn write_movie(file: &mut File, brands: &[u8], moov: &[u8],
+pub fn write_movie<W: Write + Drop>(output: W, file: &mut File, brands: &[u8], moov: &[u8],
                    index: &[packets::Packet], mdat_size: u64) -> Option<()> {
     let len = moov.len();
-    let mut out = io::BufWriter::new(io::stdout());
+    let mut out = io::BufWriter::new(output);
     out.write_all(&((brands.len() + 8) as u32).to_be_bytes()).ok()?;
     out.write_all(b"ftyp").ok()?;
     out.write_all(brands).ok()?;

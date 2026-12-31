@@ -69,15 +69,21 @@ fn main() -> u8 {
         eprintln!("Invalid or unsupported MP4: {}", path);
         return 1;
     };
-    let result = match output {
-        Output::Adts => mp4::aac::extract(&mut file, &movie),
-        Output::AnnexB => mp4::avc::extract(&mut file, &movie),
-        Output::Clip(start, length) => mp4::clip::cut(&mut file, &movie, start, length),
-        Output::Mp4 => mp4::remux::copy(&mut file, &movie),
-    };
+    let result = process(std::io::stdout(), &mut file, &movie, output);
     if result.is_none() {
         eprintln!("Stream copy failed. Check the track format and output.");
         return 1;
     }
     0
+}
+
+#[unconfined]
+fn process<W: std::io::Write + Drop>(sink: W, file: &mut std::fs::File,
+                                     movie: &mp4::Movie, output: Output) -> Option<()> {
+    match output {
+        Output::Adts => mp4::aac::extract(sink, file, movie),
+        Output::AnnexB => mp4::avc::extract(sink, file, movie),
+        Output::Clip(start, length) => mp4::clip::cut(sink, file, movie, start, length),
+        Output::Mp4 => mp4::remux::copy(sink, file, movie),
+    }
 }

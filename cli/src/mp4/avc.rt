@@ -66,12 +66,12 @@ fn convert(sample: &[u8], width: usize, sets: &[u8], output: &mut Vec<u8>) -> Op
 }
 
 #[unconfined]
-pub fn extract(file: &mut File, movie: &Movie) -> Option<()> {
+pub fn extract<W: Write + Drop>(output: W, file: &mut File, movie: &Movie) -> Option<()> {
     let stream = packets::select(movie, true)?;
     let (width, sets) = config(file, &movie.tracks[stream])?;
     let index = packets::ordered(file, movie, stream, 64 * 1024 * 1024)?;
     let mut input = io::BufReader::new(file);
-    let mut out = io::BufWriter::new(io::stdout());
+    let mut out = io::BufWriter::new(output);
     let mut next = None;
     let mut sample = Vec::new();
     let mut output = Vec::new();
