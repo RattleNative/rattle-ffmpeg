@@ -111,6 +111,7 @@ def check_decode(folder):
     check_b_order(folder)
     check_fields(folder)
     check_field_boundaries(folder)
+    check_field_order_cycles(folder)
     check_paff_references(folder)
     check_paff_order(folder)
     check_mbaff_pairs(folder)
@@ -1501,3 +1502,42 @@ def check_cabac_fields(folder):
     reject_packet(folder, anchors, 'invalid field initialization', field(2, 0, 2, init=3))
     reject_packet(folder, anchors+field(2, 0, 2), 'truncated bottom field', field(2, 1, 3)[:-1])
     print('CABAC temporal B fields preserve parity and rounded averages')
+
+
+def check_field_order_cycles(folder):
+    # One PCM block per reference field. Alternate temporal and spatial
+    # direct prediction with distinct top and bottom sample values.
+    pps = pack(ue(0)*2+'00'+ue(0)*3+'000'+ue(0)*3+'1001')
+    for implicit in (False, True):
+        cycle = ue(1)+str(int(implicit))+se(-2)+se(1)+ue(1)+se(4)
+        sps = bytes([77, 0x40, 30])+pack(ue(0)*2+cycle+ue(3)+'0'+ue(0)*2+'001001')
+        stream = nal(0x67, sps)+nal(0x68, pps)
+        expected = bytearray()
+
+        def picture(level):
+            for side in (16, 8, 8):
+                expected.extend((bytes([level])*side+bytes([level+20])*side)*side)
+
+        def field(n, bottom, level=None, delta=0):
+            idr = n == 0 and not bottom
+            header = ue(0)+ue(6 if level is None else 7)+ue(0)+f'{n%16:04b}1{bottom}'
+            header += ue(0) if idr else ''
+            header += '' if implicit else se(delta)
+            if level is None:
+                return nal(1, pack(header+f'{n%2}000'+se(0)+ue(1)+ue(1)+'1'))
+            header += '00' if idr else '0'
+            return nal(0x65 if idr else 0x41, pack(header+se(0)+ue(1)+ue(25))+
+                       bytes([level+20*bottom])*384+b'\x80')
+
+        for n in range(18):
+            value = 30+n*7
+            stream += field(n, 0, value)+field(n, 1, value)
+            if n:
+                stream += field(n+1, 0)+field(n+1, 1)
+                picture(value-3)
+            picture(value)
+        compare_ordered_planes(folder / f'field-cycle-{implicit}.mp4', stream, expected)
+        if not implicit:
+            reject_packet(folder, stream+field(18, 0, 170), 'duplicate field order from delta',
+                          field(18, 1, 170, -1))
+    print('Type 1 field order matches known planes across frame number wrap')
