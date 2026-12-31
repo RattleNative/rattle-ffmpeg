@@ -81,6 +81,8 @@ def check_decode(folder):
     check_cabac(folder)
     check_cabac_rejections(folder)
     check_cabac_skip(folder)
+    check_cabac_texture(folder)
+    check_cabac_inter_rejection(folder)
     check_tiles(folder)
     check_residuals(folder)
     check_texture(folder)
@@ -736,3 +738,36 @@ def check_cabac_skip(folder):
         if len(actual) != 24*50*54*3//2 or actual != reference(path):
             raise AssertionError(('CABAC skip mismatch', init))
     print('CABAC P-skip matches FFmpeg for all three initialization modes')
+
+
+def check_cabac_texture(folder):
+    rng = random.Random(115)
+    pixels = bytes(rng.randrange(72, 184) for _ in range(50*54*3))
+    for qp in (12, 24, 36, 48):
+        path = folder / f'cabac-noise-{qp}.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'rawvideo', '-s', '50x54',
+                        '-pix_fmt', 'yuv420p', '-i', '-', '-c:v', 'libx264',
+                        '-profile:v', 'main', '-qp', str(qp), '-x264-params',
+                        'threads=1:keyint=1:cabac=1:no-deblock=1', path],
+                       input=pixels, check=True, timeout=10)
+        actual = subprocess.check_output(command(path), timeout=10)
+        if len(actual) != len(pixels) or actual != reference(path):
+            raise AssertionError(('CABAC noise mismatch', qp))
+    print('Cropped CABAC noise with filtering disabled matches FFmpeg')
+
+
+def check_cabac_inter_rejection(folder):
+    path = folder / 'cabac-moving.mp4'
+    dest = folder / 'cabac-moving.yuv'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                    'testsrc2=s=128x96:r=2:d=1', '-c:v', 'libx264',
+                    '-profile:v', 'main', '-qp', '24', '-x264-params',
+                    'threads=1:ref=1:scenecut=0:bframes=0:weightp=0:cabac=1', path],
+                   check=True, timeout=10)
+    frames = reference(path)
+    size = 128*96*3//2
+    if len(frames) != 2*size or frames[:size] == frames[size:]:
+        raise AssertionError('Expected two distinct CABAC pictures')
+    result = subprocess.run(command(path, dest), capture_output=True, timeout=5)
+    if result.returncode != 1 or dest.exists() or result.stdout:
+        raise AssertionError('Unsupported coded CABAC P picture was not rejected cleanly')
