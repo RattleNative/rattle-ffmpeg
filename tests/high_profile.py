@@ -29,6 +29,7 @@ def promote(stream, extension):
 
 def check_high(folder):
     check_scaling_lists(folder)
+    check_interlaced(folder)
     check_prediction(folder)
     check_pipeline(folder)
     check_post_idr_slots(folder)
@@ -169,19 +170,32 @@ def check_truncated8(folder, cabac):
     # Shorten the final IDR inside its slice. Keep MP4 and NAL lengths
     # consistent so the entropy decoder sees the truncated payload.
     src = folder / f'high-x264-{cabac}-128-1.mp4'
+    check_short_idr(src, folder / f'truncated8-{cabac}.mp4', 128*128*3//2)
+
+
+def check_short_idr(src, bad, frame_size):
     data = bytearray(src.read_bytes())
     report = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
                                       'packet=pos,size', '-of', 'csv=p=0', src], text=True)
-    size, pos = map(int, report.splitlines()[-1].split(','))
-    entry = data.index(b'stsz', data.index(b'moov')) + 16 + 2*4
+    packets = report.splitlines()
+    size, pos = map(int, packets[-1].split(','))
+    entry = data.index(b'stsz', data.index(b'moov')) + 16 + (len(packets)-1)*4
     assert int.from_bytes(data[entry:entry+4], 'big') == size
-    assert int.from_bytes(data[pos:pos+4], 'big') == size-4 and data[pos+4] & 31 == 5
-    data[entry:entry+4] = (size//2).to_bytes(4, 'big')
-    data[pos:pos+4] = (size//2-4).to_bytes(4, 'big')
-    bad = folder / f'truncated8-{cabac}.mp4'
+    # Interlaced samples can start with a picture timing SEI.
+    end = pos+size
+    while pos+5 <= end and data[pos+4] & 31 == 6:
+        pos += 4+int.from_bytes(data[pos:pos+4], 'big')
+    assert pos+5 <= end and data[pos+4] & 31 == 5
+    length = int.from_bytes(data[pos:pos+4], 'big')
+    assert pos+4+length == end
+    cut = length//2
+    data[entry:entry+4] = (size-cut).to_bytes(4, 'big')
+    data[pos:pos+4] = (length-cut).to_bytes(4, 'big')
     bad.write_bytes(data)
     result = subprocess.run(command(bad), capture_output=True, timeout=10)
-    assert result.returncode == 1 and result.stdout == reference(src)[:2*128*128*3//2]
+    assert result.returncode == 1
+    expected = reference(src)[:-frame_size]
+    assert result.stdout == expected
     dest = bad.with_suffix('.yuv')
     result = subprocess.run(command(bad, dest), capture_output=True, timeout=10)
     assert result.returncode == 1 and not dest.exists()
@@ -332,3 +346,42 @@ def check_scaling_lists(folder):
             assert len(expected) == 8*128*80*3//2
             assert subprocess.check_output(command(path), timeout=10) == expected, (label, cabac)
     print('High profile default and custom picture scaling lists match FFmpeg')
+
+
+def check_interlaced(folder):
+    for profile, cabac in [('main', 1), ('high', 0), ('high', 1)]:
+        for order in ('tff', 'bff'):
+            for mode in ('intra', 'forward', 'spatial'):
+                path = folder / f'mbaff-{profile}-{cabac}-{order}-{mode}.mp4'
+                intra = mode == 'intra'
+                high = profile == 'high'
+                init = 2 if order == 'bff' else 1
+                params = (f'threads=1:ref=2:keyint={1 if intra else 24}:scenecut=0:'
+                          f'8x8dct={int(high)}:cabac={cabac}:cabac-idc={init}:{order}=1:'
+                          f'weightp=0:weightb=0:bframes={2 if mode == "spatial" else 0}:'
+                          'b-pyramid=none:b-adapt=0:direct=spatial')
+                subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                                'testsrc2=s=192x108:r=16:d=1', '-vf',
+                                f'interlace=scan={order}:lowpass=off', '-c:v', 'libx264',
+                                '-profile:v', profile, '-x264-params', params, path],
+                               check=True, timeout=15)
+                trace = subprocess.run(['ffmpeg', '-v', 'info', '-i', path, '-c', 'copy',
+                                        '-bsf:v', 'trace_headers', '-f', 'null', '-'],
+                                       check=True, capture_output=True, text=True, timeout=15).stderr
+                for key, values in [
+                        ('profile_idc', {100 if high else 77}),
+                        ('entropy_coding_mode_flag', {cabac}),
+                        ('mb_adaptive_frame_field_flag', {1}),
+                        ('field_pic_flag', {0}),
+                        ('delta_pic_order_cnt_bottom', {1 if order == 'tff' else -1}),
+                        ('cabac_init_idc', {init} if cabac and not intra else set()),
+                        ('direct_spatial_mv_pred_flag', {1} if mode == 'spatial' else set())]:
+                    actual = {int(row.split()[-1]) for row in trace.splitlines() if f' {key} ' in row}
+                    assert actual == values, (path.name, key, actual)
+                frame_size = 192*108*3//2
+                expected = reference(path)
+                assert len(expected) == 8*frame_size
+                assert subprocess.check_output(command(path), timeout=10) == expected, path.name
+                if high and intra:
+                    check_short_idr(path, folder / f'short-{path.name}', frame_size)
+    print('MBAFF intra, P, and spatial B pictures match FFmpeg in both field orders')
