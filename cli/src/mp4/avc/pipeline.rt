@@ -53,7 +53,7 @@ pub struct Task {
 impl Task {
     // Intra prediction reads the previous unfiltered row. Filter row r
     // after reconstructing r+1, then r-1 can never change again.
-    pub fn filter_row(&self, row: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8],
+    pub fn filter_row(&self, row: usize, origin: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8],
                       vectors: &mut [(i64,i64,u8)], counts: &[u8], order: &[usize],
                       q: &[u8], strengths: &mut Vec<u8>) {
         let w = self.width;
@@ -61,8 +61,9 @@ impl Task {
         let end = first+w/16;
         if self.filter {
             if !vectors.is_empty() {
-                motion::map_references(vectors,order,w/16,first,end);
-                deblock::append_strengths(strengths,vectors,&[],counts,w/4,false,first,end);
+                let base = origin*(w/16);
+                motion::map_references(vectors,order,w/16,first-base,end-base);
+                deblock::append_strengths(strengths,vectors,&[],&counts[origin*w..],w/4,false,first-base,end-base);
             }
             deblock::slice(y,w,16,q,0,self.a,self.b,strengths,first,end,false);
             deblock::slice(u,w/2,8,q,self.offset,self.a,self.b,strengths,first,end,false);
@@ -92,7 +93,7 @@ impl Task {
         let mut pixels = intra::zeros(size*3/2);
         let (y,c) = pixels.split_at_mut(size);
         let (u,v) = c.split_at_mut(size/4);
-        let mut history = arithmetic::history(size/256,inter);
+        let mut history = arithmetic::history(size/256,false);
         let mut q = Vec::with_capacity(size/256);
         arithmetic::slice(bits,y,u,v,self.width,qp,self.offset,&mut q,None,order,weights,dec,
                           &mut [],None,&mut history,0,size/256,Some(self))?;

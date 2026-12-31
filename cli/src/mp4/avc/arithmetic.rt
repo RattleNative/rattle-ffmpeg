@@ -157,10 +157,24 @@ pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
     let mut prev = 0usize;
     let mut strengths = Vec::new();
     let piped = if let Some(t) = task { !t.refs.is_empty() } else { false };
+    // The pipeline never needs a full picture of motion history. Keep
+    // the previous row for prediction and its neighbor for deblocking.
+    let mut origin = 0usize;
+    if piped {
+        history.vectors.resize(width*8,(0i64,0i64,0u8));
+        history.diffs.resize(width*8,(0i64,0i64,0u8));
+    }
     for i in first..end {
         if let Some(t) = task {
             if i%cols == 0 && i >= 2*cols {
-                t.filter_row(i/cols-2,luma,u,v,&mut history.vectors,&history.ya,order,quantizers,&mut strengths);
+                t.filter_row(i/cols-2,origin,luma,u,v,&mut history.vectors,&history.ya,order,quantizers,&mut strengths);
+                if piped && i/cols == origin+8 {
+                    history.vectors.copy_within(6*width..8*width,0);
+                    history.vectors[2*width..].fill((0,0,0));
+                    history.diffs.copy_within(7*width..8*width,width);
+                    history.diffs[2*width..].fill((0,0,0));
+                    origin += 6;
+                }
             }
         }
         let x = (i%cols)*16;
@@ -177,9 +191,9 @@ pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
             inter = kind < 5;
             if inter {
                 allow8 = predicted::predict(&mut dec, bits, buffer, task, order, weights, luma, u, v, width,
-                                   &mut history.vectors, &mut history.diffs, x/4, y/4, kind, skip, first)?;
+                                   &mut history.vectors, &mut history.diffs, x/4, y/4-origin*4, origin*4, kind, skip, first)?;
             } else {
-                motion::fill(&mut history.vectors, width/4, x/4, y/4, 4, 4, (0,0,1));
+                motion::fill(&mut history.vectors, width/4, x/4, y/4-origin*4, 4, 4, (0,0,1));
             }
             if skip {
                 prev = 0;
@@ -202,7 +216,7 @@ pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
     if let Some(t) = task {
         let rows = end/cols;
         for row in rows.saturating_sub(2)..rows {
-            t.filter_row(row,luma,u,v,&mut history.vectors,&history.ya,order,quantizers,&mut strengths);
+            t.filter_row(row,origin,luma,u,v,&mut history.vectors,&history.ya,order,quantizers,&mut strengths);
         }
     }
     if buffer.is_some() && !colocated.is_empty() {

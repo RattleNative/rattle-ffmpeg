@@ -47,7 +47,7 @@ pub fn predict(dec: &mut Decoder, bits: &mut Bits, buffer: Option<&super::dpb::B
                task: Option<&super::pipeline::Task>,
                order: &[usize], weights: &super::weight::Table, y: &mut [u8], u: &mut [u8], v: &mut [u8], width: usize,
                vectors: &mut [(i64,i64,u8)], diffs: &mut [(i64,i64,u8)],
-               x: usize, top: usize, kind: usize, skip: bool, first: usize) -> Option<bool> {
+               x: usize, top: usize, origin: usize, kind: usize, skip: bool, first: usize) -> Option<bool> {
     let pitch = width/4;
     let groups = [1usize,2,2,4][kind];
     let w = if kind >= 2 { 2usize } else { 4usize };
@@ -92,9 +92,9 @@ pub fn predict(dec: &mut Decoder, bits: &mut Bits, buffer: Option<&super::dpb::B
             } else { 0i64 };
             let tag = 2+index as u8;
             let (mx,my) = motion::vector(dx,dy,width,vectors,bx,by,bw,bh,skip,tag,first)?;
-            let (src,dy) = if let Some(t) = task { t.refs[index].window(by,bh,my)? }
+            let (src,dy) = if let Some(t) = task { t.refs[index].window(by+origin,bh,my)? }
                            else { (buffer?.get(order[index])?,my) };
-            motion::compensate(src,weights,y,u,v,width,bx,by,bw,bh,mx,dy,tag,shift);
+            motion::compensate(src,weights,y,u,v,width,bx,by+origin,bw,bh,mx,dy,tag,shift);
         }
     }
     // An 8x8 luma transform cannot span smaller prediction partitions.
