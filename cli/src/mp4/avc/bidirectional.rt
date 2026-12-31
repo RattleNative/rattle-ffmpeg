@@ -30,13 +30,13 @@ fn index(bits: &mut Bits, active: usize) -> Option<u8> {
     Some(2+n as u8)
 }
 
-// MBAFF uses spatial direct prediction with 8x8 inference. The
+// MBAFF uses direct prediction with 8x8 inference. The
 // caller has already mapped the neighboring vectors into the current tile.
 pub fn mbaff_vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y: usize,
                      pitch: usize, grids: &mut [Vec<(i64,i64,u8)>;2], active: &[usize;2],
-                     colocated: &[(i16,i16,u8)], corners: &[(i64,i64,u8)],
+                     colocated: &[(i16,i16,u8)], scales: &[i64], corners: &[(i64,i64,u8)],
                      decoder: &mut Option<Decoder>, diffs: &mut [Vec<(i64,i64,u8)>;2]) -> Option<bool> {
-    vectors(bits,kind,p_kind,x,y,pitch,grids,active,colocated,true,true,&[0i64;16],0,0,
+    vectors(bits,kind,p_kind,x,y,pitch,grids,active,colocated,true,scales.is_empty(),scales,scales.len(),0,
             corners,decoder,diffs)
 }
 

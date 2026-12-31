@@ -4,6 +4,32 @@ use super::{arithmetic, cabac, bidirectional, deblock, intra, motion, picture};
 use super::dpb::Buffer;
 use super::bits::Bits;
 
+// One row for frames and one per field parity. Field list indices alternate
+// between the same and opposite parity for each past reference frame.
+pub fn scales(ages: &[usize;16], deltas: &[i64;16], count: usize, behind: usize, delta: i64) -> Vec<[i64;33]> {
+    let mut result = Vec::new();
+    for mode in 0..3 {
+        let mut row = [0i64;33];
+        let step = if mode == 0 { 1usize } else { 2usize };
+        let future = if mode == 0 { deltas[0].min(0) } else if mode == 1 { 0i64 } else { deltas[0] };
+        let current = if mode == 0 { delta.min(0) } else if mode == 1 { 0i64 } else { delta };
+        for n in 0..(count-1)*step {
+            let slot = n/step+1;
+            let past = if mode == 0 { deltas[slot].min(0) }
+                       else if (mode+n)%2 == 0 { deltas[slot] } else { 0i64 };
+            let age = ages[slot] as i64-past;
+            let td = (age+future).clamp(-128,127);
+            let tb = (age+current-behind as i64).clamp(-128,127);
+            row[n+1] = if td == 0 { 256 } else {
+                let tx = (16384+td.max(-td)/2)/td;
+                ((tb*tx+32)>>6).clamp(-1024,1023)
+            };
+        }
+        result.push(row);
+    }
+    result
+}
+
 #[derive(Drop)]
 struct Block {
     pair: usize,
@@ -190,7 +216,7 @@ impl Block {
 
     fn read_motion(&self, bits: &mut Bits, kind: usize, skip: bool, active: &[usize;2],
                    fields: &[u8], vectors: &[Vec<(i64,i64,u8)>;2], tiles: &mut [Vec<(i64,i64,u8)>;2],
-                   colocated: &[(i16,i16,u8)], still: &mut [(i16,i16,u8)],
+                   colocated: &[(i16,i16,u8)], mapped: &mut [(i16,i16,u8)], scales: &[i64],
                    decoder: &mut Option<cabac::Decoder>, diffs: &mut [Vec<(i64,i64,u8)>;2]) -> Option<bool> {
         let lists = if active[1] > 0 { 2usize } else { 1usize };
         let (tx,ty,pitch) = self.local(4);
@@ -226,11 +252,19 @@ impl Block {
                     for i in 0..4 {
                         let (dx,dy,tag) = colocated[self.pair*32+row*4+i];
                         let zero = tag & 63 == 1 && dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1;
-                        still[(ty+j)*pitch+tx+i].2 = if zero { 128u8 } else { 0u8 };
+                        let slot = tag & 63;
+                        mapped[(ty+j)*pitch+tx+i] = if scales.is_empty() {
+                            (0i16,0i16,if zero { 128u8 } else { 0u8 })
+                        } else if slot == 0 || self.field == other { (dx,dy,slot) }
+                        else if self.field { (dx,dy/2,2*slot-1) }
+                        else {
+                            if dy < -16384 || dy > 16383 { return None; }
+                            (dx,dy*2,(slot+1)/2)
+                        };
                     }
                 }
             }
-            return bidirectional::mbaff_vectors(bits,mode,p,tx,ty,pitch,tiles,&counts,still,&corners,decoder,diffs);
+            return bidirectional::mbaff_vectors(bits,mode,p,tx,ty,pitch,tiles,&counts,mapped,scales,&corners,decoder,diffs);
         }
         Some(false)
     }
@@ -277,7 +311,7 @@ impl Block {
 
 pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
               offset: i64, filter: bool, a: i64, b: i64, buffer: Option<&Buffer>,
-              active: [usize;2], colocated: &mut Vec<(i16,i16,u8)>, anchor_delta: Option<i64>, init: Option<usize>) -> Option<()> {
+              active: [usize;2], colocated: &mut Vec<(i16,i16,u8)>, anchor_delta: Option<i64>, scales: &[[i64;33]], init: Option<usize>) -> Option<()> {
     let size = pixels.len()/3*2;
     let (y,chroma) = pixels.split_at_mut(size);
     let (u,v) = chroma.split_at_mut(size/4);
@@ -292,13 +326,13 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
     let lists = if active[1] > 0 { 2usize } else { 1usize };
     let mut vectors = [Vec::new(),Vec::new()];
     let mut tiles = [Vec::new(),Vec::new()];
-    let mut still = Vec::new();
+    let mut mapped = Vec::new();
     if inter {
         for list in 0..lists {
             vectors[list].resize(size/16,(0i64,0i64,0u8));
         }
         for list in 0..2 { tiles[list].resize(96,(0i64,0i64,0u8)); }
-        if lists == 2 { still.resize(96,(0i16,0i16,0u8)); }
+        if lists == 2 { mapped.resize(96,(0i16,0i16,0u8)); }
         if anchor_delta.is_some() { colocated.resize(size/16,(0i16,0i16,0u8)); }
     }
     let cols = width/16;
@@ -387,8 +421,13 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
                 if init.is_some() {
                     for list in 0..lists { block.load_diffs(&fields,&delta[list],&mut diffs[list]); }
                 }
+                let row = if scales.is_empty() { &[][..] } else {
+                    let mode = if field { member+1 } else { 0usize };
+                    let length = 1+(source.count()-1)*(if field { 2usize } else { 1usize });
+                    &scales[mode][..length]
+                };
                 allow8 = block.read_motion(bits,kind,skip,&active,&fields,&vectors,&mut tiles,colocated,
-                                           &mut still,&mut decoder,&mut diffs)?;
+                                           &mut mapped,row,&mut decoder,&mut diffs)?;
                 block.predict(source,&tiles,lists,&mut luma,&mut cb,&mut cr)?;
                 if init.is_some() {
                     for list in 0..lists {

@@ -1397,6 +1397,8 @@ def check_mbaff_order(folder):
                                       input=stream, timeout=10)
     if decoded != expected or subprocess.check_output(command(path), timeout=10) != expected:
         raise AssertionError(('MBAFF order or parity mismatch', decoded[::384]))
+    temporal = stream.replace(middle, b_skip(spatial=0))
+    compare_ordered_planes(folder / 'mbaff-temporal.mp4', temporal, expected)
     reject_packet(folder, prefix+first+anchor, 'oversized MBAFF skip run', b_skip(run=3))
     original = path.read_bytes()
     dest = folder / 'mbaff-invalid.yuv'
@@ -1404,7 +1406,7 @@ def check_mbaff_order(folder):
             ('duplicate leading POC', leading(14, 24), leading(12, 24)),
             ('leading POC after IDR', leading(12, 12), leading(2, 12)),
             ('B outside anchors', middle, b_skip(poc=6)),
-            ('temporal direct', middle, b_skip(spatial=0)),
+            ('temporal B outside anchors', middle, b_skip(poc=6, spatial=0)),
             ('invalid end marker payload', middle, bytes(4)+b'\x0b'+middle[5:])]:
         target = packet[4:]
         if original.count(target) != 1 or len(replacement) != len(packet) or target == replacement[4:]:
