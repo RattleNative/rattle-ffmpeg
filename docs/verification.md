@@ -1,12 +1,20 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `c88c948` with a fixed subset of 28 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `e2bf5d9` with a fixed subset of 28 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 8 | 431 |
-| Rejected before successful completion | 20 | 0 |
+| Complete byte match and upstream checksum match | 14 | 1,481 |
+| Rejected before successful completion | 14 | 0 |
 | Successful exit with different output | 0 | 0 |
+
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/8c56ee0/docs/fate-h264.json) credited 8 streams and 431 frames. The same 28 inputs and upstream checksum files were used in both runs. All 8 previously passing streams retained their decoded SHA-256 digests.
+
+| Newly passing inputs | Decoder change | Frames |
+| --- | --- | ---: |
+| BAMQ1_JVC_C, BAMQ2_JVC_C | Parse POC type 1 offsets | 60 |
+| BA2_Sony_F, CABA2_Sony_E, CABA3_TOSHIBA_E | Apply replacement picture parameter sets | 900 |
+| CVWP1_TOSHIBA_E | Apply per-reference prediction weights | 90 |
 
 ## Reproduce the comparison
 
@@ -19,7 +27,7 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and **returns 1** until all streams pass. Use `python3 tests/fate_h264.py --regression` to allow the [20 recorded rejections](../tests/fate-rejections.txt). This mode still fails on a newly rejected sample, wrong bytes, a reference discrepancy, or a decoder crash. Remove a sample from the rejection list when support lands.
+The last command writes `build/fate-h264.json` and **returns 1** until all streams pass. Use `python3 tests/fate_h264.py --regression` to allow the [14 recorded rejections](../tests/fate-rejections.txt). This mode still fails on a newly rejected sample, wrong bytes, a reference discrepancy, or a decoder crash. Remove a sample from the rejection list when support lands.
 
 ## What counts as a pass
 

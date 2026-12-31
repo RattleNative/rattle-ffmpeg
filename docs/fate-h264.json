@@ -1,10 +1,10 @@
 {
   "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
   "upstream": "n7.1",
-  "decoder_sha256": "0edd21522182d568a30b29aed7f8ec0481d0269b4117074e672958d01e207ddb",
-  "passed": 8,
+  "decoder_sha256": "5cdec3aac32fe703fb3a7325fe3746df981781b7665601a115692cf590c2c10c",
+  "passed": 14,
   "total": 28,
-  "passed_frames": 431,
+  "passed_frames": 1481,
   "cases": [
     {
       "sample": "AUD_MW_E.264",
@@ -35,10 +35,11 @@
     {
       "sample": "BA2_Sony_F.jsv",
       "frames": 300,
-      "emitted_bytes": 76032,
-      "exit_code": 1,
-      "matched_frames": 2,
-      "status": "rejected"
+      "emitted_bytes": 11404800,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "67e1d3bfc2dd3278b764b931ceeb6890362b07326e48e247524cb41fad548be0"
     },
     {
       "sample": "BA3_SVA_C.264",
@@ -51,18 +52,20 @@
     {
       "sample": "BAMQ1_JVC_C.264",
       "frames": 30,
-      "emitted_bytes": 0,
-      "exit_code": 1,
-      "matched_frames": 0,
-      "status": "rejected"
+      "emitted_bytes": 1140480,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "8c38ebeb4d4b5ac3a855fc6018ac378b8d04222062ec30c4d9fd8f29347b1f5b"
     },
     {
       "sample": "BAMQ2_JVC_C.264",
       "frames": 30,
-      "emitted_bytes": 0,
-      "exit_code": 1,
-      "matched_frames": 0,
-      "status": "rejected"
+      "emitted_bytes": 1140480,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "0ec302b8403920d212a51dc4ae39e2616e15a2dd1f2a04deab3dd087a44dbff1"
     },
     {
       "sample": "BANM_MW_D.264",
@@ -120,10 +123,11 @@
     {
       "sample": "CABA2_Sony_E.jsv",
       "frames": 300,
-      "emitted_bytes": 76032,
-      "exit_code": 1,
-      "matched_frames": 2,
-      "status": "rejected"
+      "emitted_bytes": 11404800,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "4189fdc01ad9bb548b8b26ea7d79de92c8ce87791a775f8f0f3da422758592db"
     },
     {
       "sample": "CABA3_SVA_B.264",
@@ -153,10 +157,11 @@
     {
       "sample": "CABA3_TOSHIBA_E.264",
       "frames": 300,
-      "emitted_bytes": 38016,
-      "exit_code": 1,
-      "matched_frames": 1,
-      "status": "rejected"
+      "emitted_bytes": 11404800,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "3dd6454531b1e92bc796110fcfe69b1eee95a2dd58ae95c6e5ba97ae099518c2"
     },
     {
       "sample": "CABACI3_Sony_B.jsv",
@@ -242,10 +247,11 @@
     {
       "sample": "CVWP1_TOSHIBA_E.264",
       "frames": 90,
-      "emitted_bytes": 152064,
-      "exit_code": 1,
-      "matched_frames": 1,
-      "status": "rejected"
+      "emitted_bytes": 13685760,
+      "exit_code": 0,
+      "matched_frames": 90,
+      "status": "pass",
+      "yuv_sha256": "520845befb96da799a75a811cd3392b2ddaa558a20606b55cfb7d5553b2f5989"
     }
   ]
 }
