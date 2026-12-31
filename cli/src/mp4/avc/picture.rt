@@ -555,7 +555,6 @@ impl Picture {
     // wraparound does not require an unbounded presentation queue.
     #[unconfined]
     pub fn display_b<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
-        if self.params.transform_mode { return None; }
         if self.fields && nals.len() == 1 { return self.display_paff(nals[0],output); }
         if self.mbaff && nals.len() == 1 { return self.display_mbaff(nals[0],output); }
         if !self.reorder() || self.buffer.count() < 2 || self.params.bipred != 0 ||
@@ -570,6 +569,7 @@ impl Picture {
         for nal in nals.iter() {
             if nal[0]&31 != 1 || (nal[0]&96 != 0) != reference { return None; }
             let mut bits = payload(nal)?;
+            bits.transform_mode = self.params.transform_mode;
             let first = bits.ue()?;
             if first >= self.capacity() || (slices.is_empty() && first != 0) ||
                (!slices.is_empty() && first <= last) { return None; }

@@ -28,6 +28,9 @@ def promote(stream, extension):
 
 def check_high(folder):
     check_prediction(folder)
+    for mode in ('spatial', 'temporal'):
+        for coder in (0, 1):
+            check_inter8(folder, coder, 1, mode)
     check_residuals(folder, 0)
     check_residuals(folder, 1)
     for init in (0, 1):
@@ -130,16 +133,20 @@ def check_residuals(folder, cabac):
     print(f'8x8 inverse scaling, cropping and slice boundaries match FFmpeg (CABAC={cabac})')
 
 
-def check_inter8(folder, cabac, init):
-    path = folder / f'inter8-{cabac}-{init}.mp4'
+def check_inter8(folder, cabac, init, direct=None):
+    path = folder / f'inter8-{cabac}-{init}-{direct}.mp4'
     opts = (f'threads=1:bframes=0:ref=2:weightp=0:8x8dct=1:cabac={cabac}:'
             f'cabac-idc={init}:keyint=10:scenecut=0:partitions=all')
+    if direct:
+        opts = opts.replace('bframes=0', 'bframes=2:b-adapt=0:b-pyramid=none:weightb=0:direct=' + direct)
     if init == 1:
         opts += ':slices=3'
     run = subprocess.run([
         'ffmpeg', '-v', 'info', '-f', 'lavfi', '-i', 'testsrc2=s=318x178:r=12:d=1',
         '-c:v', 'libx264', '-crf', '23', '-profile:v', 'high', '-x264-params',
         opts, path], capture_output=True, check=True, timeout=10)
+    if direct:
+        assert b'frame B:' in run.stderr
     fraction = re.search(rb'8x8 transform intra:.*inter:([\d.]+)%', run.stderr)
     assert fraction and float(fraction[1]) > 0, run.stderr
     actual = subprocess.check_output(command(path), timeout=10)
@@ -147,4 +154,4 @@ def check_inter8(folder, cabac, init):
     if actual != expected or len(expected) != 318*178*12*3//2:
         first = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b), None)
         raise AssertionError((path.name, first, len(actual)))
-    print(f'High profile P pictures match FFmpeg (CABAC={cabac}, init={init})')
+    print(f'High profile inter frames match FFmpeg (CABAC={cabac}, init={init}, direct={direct})')

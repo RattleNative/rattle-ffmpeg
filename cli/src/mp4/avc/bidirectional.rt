@@ -38,14 +38,15 @@ pub fn mbaff_vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usi
     let mut decoder = None;
     let mut diffs = [Vec::new(),Vec::new()];
     vectors(bits,kind,p_kind,x,y,pitch,grids,active,colocated,true,true,&[0i64;16],0,0,
-            corners,&mut decoder,&mut diffs)
+            corners,&mut decoder,&mut diffs)?;
+    Some(())
 }
 
 // H.264 Tables 7-14 and 7-18. Decode all reference indices before any MVD.
 fn vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y: usize, pitch: usize,
            grids: &mut [Vec<(i64,i64,u8)>;2], active: &[usize;2],
            colocated: &[(i16,i16,u8)], direct8: bool, use_spatial: bool, scales: &[i64], refs: usize, first: usize,
-           corners: &[(i64,i64,u8)], decoder: &mut Option<Decoder>, diffs: &mut [Vec<(i64,i64,u8)>;2]) -> Option<()> {
+           corners: &[(i64,i64,u8)], decoder: &mut Option<Decoder>, diffs: &mut [Vec<(i64,i64,u8)>;2]) -> Option<bool> {
     let groups = if kind == 22 { 4usize } else if kind < 4 { 1usize } else { 2usize };
     let w = if kind == 22 || (kind >= 4 && kind%2 == 1) { 2usize } else { 4usize };
     let h = if kind >= 4 && kind%2 == 0 { 2usize } else { 4usize };
@@ -150,7 +151,10 @@ fn vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y: usi
             }
         }
     }
-    Some(())
+    for i in 0..groups {
+        if shapes[i] != 0 || (modes[i] == 0 && !direct8) { return Some(false); }
+    }
+    Some(true)
 }
 
 // Default list 0 starts with past anchors, list 1 with future anchors.
@@ -249,11 +253,13 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                 flags[i] = if skipped { 0 } else if mode == 0 { 1 } else { 3 };
                 (skipped,mode)
             } else if run != 0 { run -= 1; (true,0usize) } else { (false,bits.ue()?) };
+            let mut eight = false;
+            let mut allow8 = true;
             if kind >= 23 {
-                if !cabac { context.reconstruct(bits,y,u,v,width,col*4,row*4,kind-23,&mut qp,offset)?; }
+                if !cabac { eight = context.reconstruct(bits,y,u,v,width,col*4,row*4,kind-23,&mut qp,offset)?; }
                 for list in 0..2 { motion::fill(&mut grids[list],pitch,col,row,4,4,(0,0,1)); }
             } else {
-                vectors(bits,kind,None,col,row,pitch,&mut grids,active,colocated,direct8,use_spatial,
+                allow8 = vectors(bits,kind,None,col,row,pitch,&mut grids,active,colocated,direct8,use_spatial,
                         scales,refs,first,&[],&mut decoder,&mut diffs)?;
                 for by in row..row+4 {
                     for bx in col..col+4 {
@@ -275,12 +281,12 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                         }
                     }
                 }
-                if !cabac && !skip { context.inter(bits,y,u,v,width,col*4,row*4,&mut qp,offset,false)?; }
+                if !cabac && !skip { eight = context.inter(bits,y,u,v,width,col*4,row*4,&mut qp,offset,allow8)?; }
             }
-            let mut filter_qp = qp as u8;
+            let mut filter_qp = deblock::mark(qp,eight);
             if let Some(dec) = &mut decoder {
                 if skip { prev = 0; } else {
-                    let result = arithmetic::residual(dec,bits,&mut history,y,u,v,width,i,first,kind<23,32,qp,prev,offset,false)?;
+                    let result = arithmetic::residual(dec,bits,&mut history,y,u,v,width,i,first,kind<23,32,qp,prev,offset,allow8)?;
                     qp = result.0;
                     prev = result.1;
                     filter_qp = result.2;
@@ -289,7 +295,10 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
             } else if !skip && i+1 < end { run = bits.ue()?; }
             quantizers.push(filter_qp);
         }
-        if cabac { bits.cabac_finish()?; } else { bits.finish()?; }
+        if cabac { bits.cabac_finish()?; } else {
+            bits.finish()?;
+            if bits.transform_mode { context.merge_counts(pitch,&quantizers,first,end); }
+        }
     }
     if filter {
         for list in 0..2 {
