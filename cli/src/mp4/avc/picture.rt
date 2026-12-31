@@ -41,12 +41,13 @@ pub struct Picture {
     sequence: [[u8;64];8],
     has_sequence: bool,
     params: Parameters,
+    other_pps: Vec<Parameters>,
     next_frame: Option<usize>,
     buffer: super::dpb::Buffer,
 }
 
 pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize) -> Option<Picture> {
-    if sets.len() != 2 { return None; }
+    if sets.len() < 2 || sets[1][0]&31 != 8 { return None; }
     let mut s = payload(&sets[0])?;
     let profile = s.take(8)?;
     if profile != 66 && profile != 77 && profile != 88 && profile != 100 { return None; }
@@ -109,12 +110,14 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let height = if mbaff { height*2 } else { height };
     let top = if mbaff { top*2 } else { top };
     let buffer = super::dpb::new(width * height * 3 / 2, if fields { refs*2 } else { refs });
-    Some(Picture { width, height, fields, mbaff, mb_delta: [0i64;16], mb_first_bottom: None, mb_motion: Vec::new(), bottom: false, pending_field: Vec::new(), pending_b: false,
+    let mut picture = Picture { width, height, fields, mbaff, mb_delta: [0i64;16], mb_first_bottom: None, mb_motion: Vec::new(), bottom: false, pending_field: Vec::new(), pending_b: false,
                    paired: [false;2], previous_top: Vec::new(), previous_bottom: Vec::new(), left, top, visible_width, visible_height,
                    frame_bits, poc_bits, poc_delta, cycle, profile, sps: id, max_refs: refs,
                    direct8, pending: 0, older_motion: Vec::new(), current_poc: 0, baseline_gap: 0,
                    displayed: 0, distances: [0usize;16], colocated: Vec::new(),
-                   sequence, has_sequence, params, next_frame: None, buffer })
+                   sequence, has_sequence, params, other_pps: Vec::new(), next_frame: None, buffer };
+    for i in 2..sets.len() { picture.replace_pps(&sets[i])?; }
+    Some(picture)
 }
 
 #[derive(Drop)]
@@ -436,14 +439,40 @@ impl Picture {
         Some(())
     }
 
-    // A replacement PPS takes effect before the next slice. Its sequence and
-    // picture parameter set IDs must still identify the configured stream.
+    // Replacing a PPS does not activate it. The first slice selects the
+    // picture's parameters and subsequent slice headers must use the same ID.
     pub fn replace_pps(&mut self, nal: &[u8]) -> Option<()> {
+        if nal[0]&31 != 8 { return None; }
         let params = parameters(nal, self.profile, self.sps, self.fields || self.mbaff,
                                 &self.sequence,self.has_sequence)?;
-        if params.pps != self.params.pps { return None; }
-        self.params = params;
+        if params.pps == self.params.pps {
+            self.params = params;
+            return Some(());
+        }
+        for i in 0..self.other_pps.len() {
+            if self.other_pps[i].pps == params.pps {
+                self.other_pps[i] = params;
+                return Some(());
+            }
+        }
+        self.other_pps.push(params);
         Some(())
+    }
+
+    pub fn select_pps(&mut self, nal: &[u8]) -> Option<()> {
+        if self.other_pps.is_empty() { return Some(()); }
+        let mut bits = payload(nal)?;
+        bits.ue()?;
+        bits.ue()?;
+        let id = bits.ue()?;
+        if id == self.params.pps { return Some(()); }
+        for i in 0..self.other_pps.len() {
+            if self.other_pps[i].pps == id {
+                core::mem::swap(&mut self.params,&mut self.other_pps[i]);
+                return Some(());
+            }
+        }
+        None
     }
 
     #[unconfined]
@@ -1041,7 +1070,7 @@ pub struct Plan {
 
 impl Picture {
     pub fn can_pipeline(&self) -> bool {
-        self.params.cabac && !self.fields && !self.mbaff && self.max_refs > 0 &&
+        self.other_pps.is_empty() && self.params.cabac && !self.fields && !self.mbaff && self.max_refs > 0 &&
         self.height >= 128 && self.width*self.height <= 4096*2160
     }
 

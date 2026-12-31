@@ -107,6 +107,7 @@ def check_decode(folder):
     check_weights(folder)
     check_weighted_fade(folder)
     check_poc_cycle(folder)
+    check_multiple_pps(folder)
     for direct in ('spatial', 'temporal'):
         for cabac in (0, 1):
             check_b_frames(folder, direct, cabac)
@@ -889,6 +890,27 @@ def check_weights(folder):
                           ('chroma offset', ue(0)*2+'01'+se(1)+se(-129)+se(1)+se(0))]:
         reject_packet(folder, first, name, p_slice(1, ue(1), weights=invalid))
     print('Weighted skip, clipping, rounding, and fractional motion match FFmpeg')
+
+
+def check_multiple_pps(folder):
+    # PPS 1 omits the deblocking controls carried by PPS 0.
+    def extra(control=0):
+        return nal(0x68, pack(ue(1)+ue(0)+'00'+ue(0)*3+'000'+ue(0)*3+f'{control}001'))
+
+    def skip(frame, pps, control):
+        header = ue(0)+ue(5)+ue(pps)+f'{frame:04b}000'+se(0)
+        return nal(0x41, pack(header+(ue(1) if control else '')+ue(1)+'1'))
+
+    start = motion_stream(1, 1)+extra()+motion_idr(1, 19)
+    stream = start+skip(1, 1, False)+skip(2, 0, True)
+    # Replace an inactive set without changing the current picture's selection.
+    stream += extra(1)+skip(3, 0, True)+skip(4, 1, True)
+    path = folder / 'multiple-pps.mp4'
+    compare_motion(path, stream, 5*384)
+    pixels = reference(path)
+    if pixels != pixels[:384]*5:
+        raise AssertionError('PPS switches changed skipped reference pixels')
+    reject_packet(folder, start, 'unknown PPS ID', skip(1, 2, True))
 
 
 def check_poc_cycle(folder):

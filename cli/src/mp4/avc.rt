@@ -203,6 +203,7 @@ pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Optio
             }
         }
         if slices.is_empty() { return None; }
+        picture.select_pps(slices[0])?;
         if slices[0][0] & 0x60 == 0 {
             picture.display_b(&slices, &mut output)?;
             continue;
