@@ -88,7 +88,13 @@ pub fn edge(pixels: &mut [u8], start: usize, step: usize, along: usize, side: us
     }
 }
 
+// QP fits in six bits. Keep the transform size alongside it until filtering.
+pub fn mark(qp: i64, eight: bool) -> u8 {
+    qp as u8 | if eight { 64u8 } else { 0u8 }
+}
+
 pub fn quantizer(q: u8, side: usize, offset: i64) -> i64 {
+    let q = q & 63;
     if side == 16 { return q as i64; }
     super::intra::chroma_qp(q as i64 + offset) as i64
 }
@@ -115,6 +121,7 @@ pub fn slice(pixels: &mut [u8], stride: usize, side: usize, quantizers: &[u8],
                 (stride, 1usize, y, cols)
             };
             for k in 0..side/4 {
+                if side == 16 && k%2 != 0 && quantizers[index] & 64 != 0 { continue; }
                 if k == 0 && (pos == 0 || (isolated && index-neighbor < first)) { continue; }
                 let avg = if k == 0 {
                     (quantizer(quantizers[index-neighbor], side, offset)+q+1)/2

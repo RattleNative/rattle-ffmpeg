@@ -27,6 +27,7 @@ def promote(stream, extension):
 
 
 def check_high(folder):
+    check_prediction(folder)
     for cabac in (0, 1):
         stream = subprocess.check_output([
             'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=128x80:r=6:d=1',
@@ -80,3 +81,28 @@ def check_high(folder):
                 run = subprocess.run(command(path, out), capture_output=True, timeout=10)
                 assert run.returncode == 1 and not out.exists()
     print('High profile transform flags match x264 I slices and reject 8x8 blocks')
+
+
+def check_prediction(folder):
+    # Three PCM neighbors put distinct gradients on both sides of the
+    # bottom-right macroblock. No residual or deblocking can hide a mismatch.
+    sps = bytes([100, 0, 30]) + pack(ue(0) + ue(1) + '1100' + ue(0) + ue(2) +
+                                    ue(1) + '0' + ue(1)*2 + '11001')
+    pps = pack(ue(0)*2 + '00' + ue(0)*3 + '000' + ue(0)*3 + '10010' + se(0) + '1')
+    sets = nal(0x67, sps) + nal(0x68, pps)
+    stream = bytearray(sets)
+    for mode in range(9):
+        header = ue(0) + ue(7) + ue(0) + '0000' + ue(mode) + '00' + se(0) + ue(1)
+        body = bytearray()
+        for mb in range(3):
+            body.extend(pack(header + ue(25)))
+            body.extend((j*37 + mb*53) % 256 for j in range(384))
+            header = ''
+        flags = ''
+        for k in range(4):
+            pred = 2 if k == 0 else mode if k == 3 else min(2, mode)
+            flags += '1' if pred == mode else '0' + f'{mode - (mode > pred):03b}'
+        body.extend(pack(ue(0) + '1' + flags + ue(0) + ue(3) + '1'))
+        stream.extend(nal(0x65, body))
+    compare_motion(folder / 'intra8-modes.mp4', stream, 9*32*32*3//2)
+    print('All nine Intra8x8 predictions match FFmpeg with PCM neighbors')

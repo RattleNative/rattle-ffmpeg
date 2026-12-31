@@ -262,7 +262,7 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
         let py = y+4*by;
         let mut coeff = [0i64;16];
         let at = py/4*(width/4)+px/4;
-        if !inter && !large { small::predict(luma, width, px, py, k, history.grid[at], first)?; }
+        if !inter && !large { small::predict(luma, width, px, py, k, history.grid[at], first, 4)?; }
         if mask & (1usize << (k/4)) != 0 {
             let cat = if large { 1usize } else { 2usize };
             block(dec, bits, cat, &mut history.ya, at, width/4, missing, first, &mut coeff)?;

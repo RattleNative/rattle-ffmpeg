@@ -168,10 +168,11 @@ impl Context {
 
     pub fn reconstruct(&mut self, bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
                        stride: usize, x: usize, y: usize, kind: usize, qp: &mut i64,
-                       offset: i64) -> Option<()> {
+                       offset: i64) -> Option<bool> {
+        let eight = kind == 0 && bits.transform_mode && bits.take(1)? != 0;
         if kind > 24 { return None; }
         let pitch = stride/4;
-        if kind == 0 { small::modes(bits, &mut self.modes, pitch, x/4, y/4, self.first)?; }
+        if kind == 0 { small::modes(bits, &mut self.modes, pitch, x/4, y/4, self.first, eight)?; }
         let mode = bits.ue()?;
         if mode > 3 || (mode == 1 && x == 0) || (mode == 2 && y == 0) { return None; }
         let (mask, cbp) = if kind == 0 {
@@ -196,19 +197,26 @@ impl Context {
             transform::luma_dc(&mut dc, q);
         }
         for i in 0..16 {
+            if eight && i%4 != 0 { continue; }
             let (bx, by) = small::position(i);
             let px = x+4*bx;
             let py = y+4*by;
             let value = if kind == 0 {
                 let pred = self.modes[(py/4)*pitch+px/4];
-                small::predict(luma, stride, px, py, i, pred, self.first)?;
+                if eight {
+                    if mask != 0 { return None; }
+                    small::predict(luma, stride, px, py, i/4, pred, self.first, 8)?;
+                    continue;
+                }
+                small::predict(luma, stride, px, py, i, pred, self.first, 4)?;
                 None
             } else { Some(dc[by*4+bx]) };
             residual(bits, luma, stride, px, py, &mut self.y, q, value, mask & (1usize << (i/4)) != 0, 4, self.first)?;
         }
         predict8(u, stride/2, x/2, y/2, mode, self.first)?;
         predict8(v, stride/2, x/2, y/2, mode, self.first)?;
-        self.chroma_blocks(bits, u, v, stride, x, y, *qp + offset, cbp)
+        self.chroma_blocks(bits, u, v, stride, x, y, *qp + offset, cbp)?;
+        Some(eight)
     }
 
     pub fn inter(&mut self, bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],

@@ -181,8 +181,8 @@ pub fn intra_block(bits: &mut Bits, kind: usize, luma: &mut [u8], u: &mut [u8], 
                    width: usize, col: usize, row: usize, qp: &mut i64, offset: i64,
                    context: &mut super::intra::Context) -> Option<u8> {
     if kind != 25 {
-        context.reconstruct(bits, luma, u, v, width, col*16, row*16, kind, qp, offset)?;
-        return Some(*qp as u8);
+        let eight = context.reconstruct(bits, luma, u, v, width, col*16, row*16, kind, qp, offset)?;
+        return Some(super::deblock::mark(*qp, eight));
     }
     // PCM uses zero for filtering and preserves the running QP.
     context.pcm(width, col, row);
@@ -206,7 +206,6 @@ fn intra_slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
         let col = i%(width/16);
         let row = i/(width/16);
         let kind = bits.ue()?;
-        if kind == 0 && bits.transform_mode && bits.take(1)? != 0 { return None; }
         quantizers.push(intra_block(bits,kind,luma,u,v,width,col,row,&mut qp,offset,context)?);
     }
     bits.finish()
