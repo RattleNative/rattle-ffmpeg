@@ -1,6 +1,6 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `77b19ef` with a fixed subset of 43 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `46a678b` with a fixed subset of 43 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
