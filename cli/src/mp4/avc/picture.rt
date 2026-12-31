@@ -8,7 +8,6 @@ pub struct Picture {
     height: usize, // Rows per coded frame or field.
     fields: bool,
     bottom: bool,
-    pair_ready: bool,
     left: usize,
     top: usize,
     visible_width: usize,
@@ -82,7 +81,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
 
     let params = parameters(&sets[1], profile, id, fields)?;
     let buffer = super::dpb::new(width * height * 3 / 2, refs*factor);
-    Some(Picture { width, height, fields, bottom: false, pair_ready: false, left, top, visible_width, visible_height,
+    Some(Picture { width, height, fields, bottom: false, left, top, visible_width, visible_height,
                    frame_bits, poc_bits, poc_delta, profile, sps: id, max_refs: refs,
                    direct8, pending: 0, older_motion: Vec::new(), current_poc: 0,
                    displayed: 0, distances: [0usize;16], colocated: Vec::new(),
@@ -191,7 +190,7 @@ fn filter_settings(bits: &mut Bits, enabled: bool) -> Option<(usize, i64, i64)> 
 }
 
 impl Picture {
-    pub fn reorder(&self) -> bool {
+    fn reorder(&self) -> bool {
         !self.fields && self.profile != 66 && self.poc_bits != 0 && self.max_refs >= 2
     }
 
@@ -213,7 +212,8 @@ impl Picture {
 
     pub fn capacity(&self) -> usize { self.width*self.height/256 }
 
-    pub fn assemble(&mut self, nals: &[&[u8]]) -> Option<()> {
+    #[unconfined]
+    fn assemble<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
         if nals.is_empty() { return None; }
         if !self.fields && nals.len() == 1 { return self.decode(nals[0]); }
         let size = self.width*self.height;
@@ -223,6 +223,7 @@ impl Picture {
         let mut context = super::intra::context(if self.params.cabac { 0 } else { size });
         let mut quantizers = Vec::new();
         let mut filters = Vec::new();
+        let mut filter = false;
         let mut bits = payload(nals[0])?;
         let mut h = self.header(nals[0], &mut bits)?;
         if h.first != 0 { return None; }
@@ -267,10 +268,11 @@ impl Picture {
                 intra_slice(&mut bits, luma, u, v, self.width, h.first, end, h.qp,
                             self.params.chroma_offset, &mut context, &mut quantizers)?;
             }
+            if h.idc != 1 { filter = true; }
             filters.push((h.first,end,h.idc,h.a,h.b));
             if let Some((data, other)) = following { bits = data; h = other; }
         }
-        let strengths = if self.fields {
+        let strengths = if !filter { Vec::new() } else if self.fields {
             super::deblock::field_strengths(&vectors,context.luma_counts(),self.width/4)
         } else if cabac { grids.strengths(self.width) }
                         else { super::deblock::strengths(&vectors, context.luma_counts(), self.width/4) };
@@ -282,7 +284,13 @@ impl Picture {
             super::deblock::slice(u,self.width/2,8,&quantizers,offset,a,b,&strengths,first,last,idc == 2);
             super::deblock::slice(v,self.width/2,8,&quantizers,offset,a,b,&strengths,first,last,idc == 2);
         }
-        if self.fields { self.current_poc = h.identity.2; }
+        if self.fields {
+            // A non-reference picture can precede the first pair in display
+            // order. Wait for a valid next anchor before releasing the pair.
+            if !self.bottom && self.buffer.count() >= 2 { self.write_pair(output)?; }
+            self.current_poc = h.identity.2;
+            self.bottom = !self.bottom;
+        }
         self.next_frame = h.next_frame;
         if h.idr { self.buffer.replace_idr(next); }
         else { self.buffer.advance(Some(next), 0); }
@@ -299,7 +307,7 @@ impl Picture {
     }
 
     #[unconfined]
-    pub fn drain<W: Write + Drop>(&mut self, output: &mut W, keep: usize) -> Option<()> {
+    fn drain<W: Write + Drop>(&mut self, output: &mut W, keep: usize) -> Option<()> {
         while self.pending > keep {
             self.pending -= 1;
             self.write_pixels(output,self.buffer.get(self.pending)?)?;
@@ -310,24 +318,11 @@ impl Picture {
 
     #[unconfined]
     pub fn present<W: Write + Drop>(&mut self, slices: &[&[u8]], output: &mut W) -> Option<()> {
-        if self.fields {
-            // A leading non-reference picture can precede the first decoded
-            // pair in display order. Validate the next anchor before release.
-            if self.pair_ready {
-                let mut bits = payload(slices[0])?;
-                let h = self.header(slices[0], &mut bits)?;
-                if h.first != 0 { return None; }
-                self.write_pair(output)?;
-            }
-            self.assemble(slices)?;
-            self.pair_ready = self.bottom;
-            self.bottom = !self.bottom;
-            return Some(());
-        }
+        if self.fields { return self.assemble(slices,output); }
         let delay = self.reorder() && slices[0][0] & 31 != 5;
         let keep = if delay && self.max_refs >= 3 { 1usize } else { 0usize };
         self.drain(output,keep)?;
-        self.assemble(slices)?;
+        self.assemble(slices,output)?;
         self.pending += 1;
         if !delay { self.drain(output,0)?; }
         Some(())
@@ -354,7 +349,7 @@ impl Picture {
     #[unconfined]
     pub fn finish<W: Write + Drop>(&mut self, output: &mut W) -> Option<()> {
         if self.bottom { return None; }
-        if self.pair_ready { return self.write_pair(output); }
+        if self.fields { return self.write_pair(output); }
         self.drain(output,0)
     }
 
@@ -497,7 +492,7 @@ impl Picture {
                       qp, init, idc, a, b })
     }
 
-    pub fn decode(&mut self, nal: &[u8]) -> Option<()> {
+    fn decode(&mut self, nal: &[u8]) -> Option<()> {
         let mut bits = payload(nal)?;
         let h = self.header(nal, &mut bits)?;
         if h.first != 0 { return None; }
