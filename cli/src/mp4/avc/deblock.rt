@@ -67,23 +67,28 @@ pub fn edge(pixels: &mut [u8], start: usize, step: usize, along: usize, side: us
                   5,6,7,8,8,10,11,12,13,15,17][i];
     let strong = [0i64,1,1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,4,4,4,5,6,6,7,8,
                9,10,11,13,14,16,18,20,23,25][i];
-    for line in 0..lines {
+    // The four strengths each cover a contiguous group of 1, 2 or 4
+    // samples, including field boundaries. Skip an inactive group at once.
+    let span = lines/4;
+    for group in 0..4 {
         let bs = if strengths.is_empty() { if outer { 4u8 } else { 3u8 } }
-                 else { strengths[line*4/lines] };
+                 else { strengths[group] };
         if bs == 0 { continue; }
-        let at = start+line*along;
-        let p1 = pixels[at-2*step] as i64;
-        let p0 = pixels[at-step] as i64;
-        let q0 = pixels[at] as i64;
-        let q1 = pixels[at+step] as i64;
-        if distance(p0,q0) >= alpha || distance(p1,p0) >= beta || distance(q1,q0) >= beta {
-            continue;
-        }
-        if bs == 4 {
-            boundary(pixels, at, step, side == 16, alpha, beta, p1, p0, q0, q1);
-        } else {
-            let tc0 = if bs == 1 { weak } else if bs == 2 { medium } else { strong };
-            normal(pixels, at, step, side == 16, tc0, beta, p1, p0, q0, q1);
+        for line in group*span..(group+1)*span {
+            let at = start+line*along;
+            let p1 = pixels[at-2*step] as i64;
+            let p0 = pixels[at-step] as i64;
+            let q0 = pixels[at] as i64;
+            let q1 = pixels[at+step] as i64;
+            if distance(p0,q0) >= alpha || distance(p1,p0) >= beta || distance(q1,q0) >= beta {
+                continue;
+            }
+            if bs == 4 {
+                boundary(pixels, at, step, side == 16, alpha, beta, p1, p0, q0, q1);
+            } else {
+                let tc0 = if bs == 1 { weak } else if bs == 2 { medium } else { strong };
+                normal(pixels, at, step, side == 16, tc0, beta, p1, p0, q0, q1);
+            }
         }
     }
 }
@@ -129,6 +134,7 @@ pub fn slice(pixels: &mut [u8], stride: usize, side: usize, quantizers: &[u8],
                 // Each chroma edge shares the corresponding luma edge strengths.
                 let base = index*32+direction*16+k*64/side;
                 let bs = if strengths.is_empty() { strengths } else { &strengths[base..base+4] };
+                if !bs.is_empty() && bs[0] | bs[1] | bs[2] | bs[3] == 0 { continue; }
                 edge(pixels, start+4*k*step, step, along, side, side, bs, k == 0, avg, a, b);
             }
         }
