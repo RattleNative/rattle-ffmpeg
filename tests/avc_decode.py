@@ -107,6 +107,7 @@ def check_decode(folder):
             check_b_frames(folder, direct, cabac)
     check_b_order(folder)
     check_fields(folder)
+    check_field_boundaries(folder)
     check_reference_window(folder)
     check_multi(folder)
     check_reference_limit(folder)
@@ -1102,3 +1103,42 @@ def check_fields(folder):
         if reference(path) != expected:
             raise AssertionError(('unexpected field weaving or chroma phase', crop))
     print('Field pairs match independent chroma interpolation, weaving, and crop expectations')
+
+
+def check_field_boundaries(folder):
+    first, _ = field_stream(False)
+    bottom = field_p(0, 1, 1)
+    pair = first+bottom
+    stream = pair
+    for i in range(1, 18):
+        stream += field_p(i%16, 0, 2*i%16)+field_p(i%16, 1, (2*i+1)%16)
+    # Cross the POC and frame number wraps, then reset on a new IDR pair.
+    path = folder / 'field-wrap.mp4'
+    compare_motion(path, stream+pair, 19*768)
+    frames = reference(path)
+    if frames != frames[:768]*19:
+        raise AssertionError('P-skip changed a same-parity field')
+
+    damaged = folder / 'bad-field.mp4'
+    dest = folder / 'bad-field.yuv'
+    for name, data in [
+            ('missing bottom', first),
+            ('duplicate top', first+field_p(0, 0, 1)),
+            ('frame number mismatch', first+field_p(1, 1, 1)),
+            ('duplicate POC', first+field_p(0, 1, 0)),
+            ('backward POC', first+field_p(0, 1, 15)),
+            ('unavailable reference', first+field_p(0, 1, 1, ue(1))),
+            ('non-reference field', pair+nal(1, field_p(1, 0, 2)[5:])),
+            ('incomplete second pair', pair+field_p(1, 0, 2))]:
+        subprocess.run(['ffmpeg', '-v', 'fatal', '-y', '-f', 'h264', '-i', '-',
+                        '-c', 'copy', damaged], input=data, check=True, timeout=5)
+        if data.rsplit(b'\x00\x00\x00\x01', 1)[-1] not in damaged.read_bytes():
+            raise AssertionError(('missing field fixture', name))
+        result = subprocess.run(command(damaged, dest), capture_output=True, timeout=5)
+        if result.returncode != 1 or dest.exists() or result.stdout:
+            raise AssertionError(('invalid field accepted', name))
+        pipe = subprocess.run(command(damaged), capture_output=True, timeout=5)
+        allowed = (b'', frames[:768]) if name == 'incomplete second pair' else (b'',)
+        if pipe.returncode != 1 or pipe.stdout not in allowed:
+            raise AssertionError(('unexpected field output', name))
+    print('Field wraparound, IDR resets, and invalid pair rejection checks passed')
