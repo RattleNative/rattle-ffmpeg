@@ -1,11 +1,14 @@
-// Progressive 8-bit pictures with raster-ordered slices.
+// Progressive frames and complementary 8-bit fields with raster-ordered slices.
 use std::io::Write;
 use super::bits::{Bits, payload};
 
 #[derive(Drop)]
 pub struct Picture {
     width: usize,
-    height: usize,
+    height: usize, // Rows per coded frame or field.
+    fields: bool,
+    bottom: bool,
+    pair_ready: bool,
     left: usize,
     top: usize,
     visible_width: usize,
@@ -59,21 +62,27 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     s.take(1)?;
     let width = (s.ue()? + 1) * 16;
     let height = (s.ue()? + 1) * 16;
-    if width > 8192 || height > 8192 || s.take(1)? != 1 { return None; }
+    let fields = s.take(1)? == 0;
+    let factor = if fields { 2usize } else { 1usize };
+    if width > 8192 || height*factor > 8192 { return None; }
+    // Field pairs use one DPB entry per field. Reject MBAFF and mixed coding.
+    if fields && (s.take(1)? != 0 || profile != 77 || poc_bits == 0 || refs == 0 || refs > 8) {
+        return None;
+    }
     let direct8 = s.take(1)? != 0;
-    // For progressive 4:2:0, both crop units span two luma samples.
+    // Vertical crop units cover two rows in each field of a pair.
     let (left, right, top, bottom) = if s.take(1)? == 1 {
         (2*s.ue()?, 2*s.ue()?, 2*s.ue()?, 2*s.ue()?)
     } else { (0, 0, 0, 0) };
     if left + right >= width || top + bottom >= height { return None; }
     let visible_width = width - left - right;
-    let visible_height = height - top - bottom;
+    let visible_height = (height - top - bottom)*factor;
     if visible_width != expected_width || visible_height != expected_height { return None; }
     if s.take(1)? == 0 { s.finish()?; } // VUI does not affect raw sample values.
 
-    let params = parameters(&sets[1], profile, id)?;
-    let buffer = super::dpb::new(width * height * 3 / 2, refs);
-    Some(Picture { width, height, left, top, visible_width, visible_height,
+    let params = parameters(&sets[1], profile, id, fields)?;
+    let buffer = super::dpb::new(width * height * 3 / 2, refs*factor);
+    Some(Picture { width, height, fields, bottom: false, pair_ready: false, left, top, visible_width, visible_height,
                    frame_bits, poc_bits, poc_delta, profile, sps: id, max_refs: refs,
                    direct8, pending: 0, older_motion: Vec::new(), current_poc: 0,
                    displayed: 0, distances: [0usize;16], colocated: Vec::new(),
@@ -94,12 +103,13 @@ struct Parameters {
     weighted: bool,
 }
 
-fn parameters(nal: &[u8], profile: usize, id: usize) -> Option<Parameters> {
+fn parameters(nal: &[u8], profile: usize, id: usize, fields: bool) -> Option<Parameters> {
     let mut p = payload(nal)?;
     let pps = p.ue()?;
     if pps > 255 || p.ue()? != id { return None; }
     let cabac = p.take(1)? == 1;
-    if (cabac && profile != 77) || p.take(1)? != 0 || p.ue()? != 0 { return None; }
+    let bottom_delta = p.take(1)? != 0;
+    if (cabac && (profile != 77 || fields)) || (bottom_delta && !fields) || p.ue()? != 0 { return None; }
     let default_refs = p.ue()? + 1;
     let backward_refs = p.ue()?+1;
     if default_refs > 32 || backward_refs > 32 { return None; }
@@ -182,7 +192,7 @@ fn filter_settings(bits: &mut Bits, enabled: bool) -> Option<(usize, i64, i64)> 
 
 impl Picture {
     pub fn reorder(&self) -> bool {
-        self.profile != 66 && self.poc_bits != 0 && self.max_refs >= 2
+        !self.fields && self.profile != 66 && self.poc_bits != 0 && self.max_refs >= 2
     }
 
     fn anchor(&mut self, h: &Header) {
@@ -205,7 +215,7 @@ impl Picture {
 
     pub fn assemble(&mut self, nals: &[&[u8]]) -> Option<()> {
         if nals.is_empty() { return None; }
-        if nals.len() == 1 { return self.decode(nals[0]); }
+        if !self.fields && nals.len() == 1 { return self.decode(nals[0]); }
         let size = self.width*self.height;
         let mut next = super::intra::zeros(size*3/2);
         let (luma,chroma) = next.split_at_mut(size);
@@ -216,11 +226,12 @@ impl Picture {
         let mut bits = payload(nals[0])?;
         let mut h = self.header(nals[0], &mut bits)?;
         if h.first != 0 { return None; }
-        self.anchor(&h);
+        if !self.fields { self.anchor(&h); }
         let mut vectors = Vec::new();
         let cabac = self.params.cabac;
         let mut grids = super::arithmetic::history(if cabac { size/256 } else { 0 }, h.inter);
         if h.inter && cabac && self.reorder() { self.colocated.resize(size/16,(0i16,0i16,0u8)); }
+        if self.fields && !h.inter { vectors.resize(size/16, (0i64,0i64,1u8)); }
         if h.inter && !cabac { vectors.resize(size/16, (0i64,0i64,0u8)); }
         for i in 1..nals.len()+1 {
             // Look ahead one NAL. The next start bounds this slice, and
@@ -259,7 +270,9 @@ impl Picture {
             filters.push((h.first,end,h.idc,h.a,h.b));
             if let Some((data, other)) = following { bits = data; h = other; }
         }
-        let strengths = if cabac { grids.strengths(self.width) }
+        let strengths = if self.fields {
+            super::deblock::field_strengths(&vectors,context.luma_counts(),self.width/4)
+        } else if cabac { grids.strengths(self.width) }
                         else { super::deblock::strengths(&vectors, context.luma_counts(), self.width/4) };
         for rule in filters.iter() {
             let (first,last,idc,a,b) = *rule;
@@ -269,6 +282,7 @@ impl Picture {
             super::deblock::slice(u,self.width/2,8,&quantizers,offset,a,b,&strengths,first,last,idc == 2);
             super::deblock::slice(v,self.width/2,8,&quantizers,offset,a,b,&strengths,first,last,idc == 2);
         }
+        if self.fields { self.current_poc = h.identity.2; }
         self.next_frame = h.next_frame;
         if h.idr { self.buffer.replace_idr(next); }
         else { self.buffer.advance(Some(next), 0); }
@@ -278,7 +292,7 @@ impl Picture {
     // A replacement PPS takes effect before the next slice. Its sequence and
     // picture parameter set IDs must still identify the configured stream.
     pub fn replace_pps(&mut self, nal: &[u8]) -> Option<()> {
-        let params = parameters(nal, self.profile, self.sps)?;
+        let params = parameters(nal, self.profile, self.sps, self.fields)?;
         if params.pps != self.params.pps { return None; }
         self.params = params;
         Some(())
@@ -296,6 +310,20 @@ impl Picture {
 
     #[unconfined]
     pub fn present<W: Write + Drop>(&mut self, slices: &[&[u8]], output: &mut W) -> Option<()> {
+        if self.fields {
+            // A leading non-reference picture can precede the first decoded
+            // pair in display order. Validate the next anchor before release.
+            if self.pair_ready {
+                let mut bits = payload(slices[0])?;
+                let h = self.header(slices[0], &mut bits)?;
+                if h.first != 0 { return None; }
+                self.write_pair(output)?;
+            }
+            self.assemble(slices)?;
+            self.pair_ready = self.bottom;
+            self.bottom = !self.bottom;
+            return Some(());
+        }
         let delay = self.reorder() && slices[0][0] & 31 != 5;
         let keep = if delay && self.max_refs >= 3 { 1usize } else { 0usize };
         self.drain(output,keep)?;
@@ -303,6 +331,31 @@ impl Picture {
         self.pending += 1;
         if !delay { self.drain(output,0)?; }
         Some(())
+    }
+
+    #[unconfined]
+    fn write_pair<W: Write + Drop>(&self, output: &mut W) -> Option<()> {
+        let pair = [self.buffer.get(1)?, self.buffer.get(0)?];
+        let mut plane = 0usize;
+        for divisor in [1usize,2,2].iter() {
+            let stride = self.width / *divisor;
+            let start = plane+(self.top / *divisor)*stride+self.left / *divisor;
+            for row in 0..self.visible_height / *divisor / 2 {
+                let at = start+row*stride;
+                for field in pair.iter() {
+                    output.write_all(&field[at..at+self.visible_width / *divisor]).ok()?;
+                }
+            }
+            plane += stride*(self.height / *divisor);
+        }
+        Some(())
+    }
+
+    #[unconfined]
+    pub fn finish<W: Write + Drop>(&mut self, output: &mut W) -> Option<()> {
+        if self.bottom { return None; }
+        if self.pair_ready { return self.write_pair(output); }
+        self.drain(output,0)
     }
 
     #[unconfined]
@@ -393,6 +446,12 @@ impl Picture {
         let slice = bits.ue()?;
         if bits.ue()? != self.params.pps { return None; }
         let frame = bits.take(self.frame_bits)?;
+        if self.fields {
+            if bits.take(1)? == 0 || (bits.take(1)? != 0) != self.bottom || (idr && self.bottom) {
+                return None;
+            }
+            bits.bottom_field = Some(self.bottom);
+        }
         let inter = matches!(slice, 0 | 5);
         let mut active = 1usize;
         let mut weights = super::weight::identity();
@@ -400,13 +459,23 @@ impl Picture {
         let id = if idr { bits.ue()? } else { 0usize };
         if id > 65535 { return None; }
         let poc = bits.take(self.poc_bits)?;
+        if self.fields && !idr {
+            let modulus = 1usize << self.poc_bits;
+            let distance = (poc+modulus-self.current_poc)%modulus;
+            if distance == 0 || distance > modulus/2 { return None; }
+        }
         let delta = if self.poc_delta { bits.se()? } else { 0i64 };
         let marking = if !idr {
             if self.max_refs == 0 || !self.params.allow_inter || Some(frame) != self.next_frame { return None; }
             if inter {
                 active = if bits.take(1)? != 0 { bits.ue()? + 1 } else { self.params.default_refs };
                 if active > 16 { return None; }
-                self.buffer.list(bits, &mut order[..active], 1usize << self.frame_bits)?;
+                if self.fields {
+                    if bits.take(1)? != 0 { return None; }
+                    self.buffer.field_list(&mut order[..active],self.bottom)?;
+                } else {
+                    self.buffer.list(bits, &mut order[..active], 1usize << self.frame_bits)?;
+                }
                 if self.params.weighted { weights.read(bits, active)?; }
             } else if !matches!(slice, 2 | 7) { return None; }
             if bits.take(1)? != 0 { return None; } // Sliding-window marking only.
@@ -416,6 +485,7 @@ impl Picture {
             bits.take(2)?
         };
         let next_frame = if marking & 1 != 0 { None }
+                         else if self.fields && !self.bottom { Some(frame) }
                          else { Some((frame+1) % (1usize << self.frame_bits)) };
         let identity = (frame,id,poc,delta,marking);
         let init = if inter && self.params.cabac { bits.ue()? } else { 0usize };
