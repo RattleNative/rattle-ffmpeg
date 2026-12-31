@@ -268,3 +268,35 @@ def check_preflight_limit(folder):
     result = traced_decode(src, parallel=False)
     assert b'AVC preflight: reading samples' not in result.stderr
     assert result.returncode == 0 and len(result.stdout) == 2049*16*128*3//2
+
+    # Keep four otherwise eligible video samples. Pad only the final sample
+    # with a length-prefixed filler NAL so the selected payload straddles 32 MiB.
+    small = folder / 'byte-limit-source.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=16x128:r=30',
+                    '-frames:v', '4', '-c:v', 'libx264', '-x264-params',
+                    'threads=1:bframes=0:cabac=1:ref=1', small], check=True, timeout=10)
+    data = bytearray(small.read_bytes())
+    mdat = data.index(b'mdat') - 4
+    moov = data.index(b'moov') - 4
+    stsz = data.index(b'stsz', moov)
+    assert int.from_bytes(data[mdat:mdat+4], 'big') == moov - mdat
+    assert int.from_bytes(data[stsz+8:stsz+16], 'big') == 4
+    last = stsz+16+3*4
+    sample_size = int.from_bytes(data[last:last+4], 'big')
+    expected = reference(small)
+    for extra in (0, 1):
+        payload = 32*1024*1024 + extra
+        filler = payload - (moov-mdat-8)
+        data[mdat:mdat+4] = (payload+8).to_bytes(4, 'big')
+        data[last:last+4] = (sample_size+filler).to_bytes(4, 'big')
+        padded = folder / f'byte-limit-{extra}.mp4'
+        with padded.open('wb') as out:
+            out.write(data[:moov])
+            out.write((filler-4).to_bytes(4, 'big') + b'\x0c')
+            out.write(b'\xff' * (filler-6))
+            out.write(b'\x80')
+            out.write(data[moov:])
+        result = traced_decode(padded, parallel=extra == 0)
+        if extra:
+            assert b'AVC preflight: reading samples' not in result.stderr
+        assert result.returncode == 0 and result.stdout == expected
