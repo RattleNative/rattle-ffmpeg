@@ -95,6 +95,7 @@ def check_decode(folder):
     check_p_filter(folder)
     check_partitions(folder)
     check_subpartitions(folder)
+    check_vector_threshold(folder)
     check_motion_rejections(folder)
 
 
@@ -375,8 +376,9 @@ def motion_idr(count, seed):
     return nal(0x65, data + b'\x80')
 
 
-def p_slice(frame, blocks):
-    header = ue(0) + ue(5) + ue(0) + f'{frame%16:04b}' + '000' + se(0) + ue(1)
+def p_slice(frame, blocks, filtered=False):
+    header = ue(0) + ue(5) + ue(0) + f'{frame%16:04b}' + '000' + se(0)
+    header += '111' if filtered else ue(1)
     return nal(0x41, pack(header + blocks + '1'))
 
 
@@ -532,3 +534,23 @@ def check_subpartitions(folder):
         stream += p_slice(frame, blocks)
     compare_motion(folder / 'subpartitions.mp4', stream, 5*6*384)
     print('P_8x8 and P_8x8ref0 with every subpartition shape match FFmpeg')
+
+
+def check_vector_threshold(folder):
+    # Two 8x16 partitions with no residual. A one-pixel motion difference
+    # activates filtering at their common edge, while three quarters do not.
+    header = ue(0) + ue(7) + ue(0) + '0000' + ue(0) + '00' + se(0) + ue(1)
+    ramp = bytes(32+4*x for side in (16, 8, 8) for _ in range(side) for x in range(side))
+    idr = nal(0x65, pack(header + ue(25)) + ramp + b'\x80')
+    for dx in (3, 4):
+        blocks = ue(0) + ue(2) + se(0)*2 + se(dx) + se(0) + ue(0)
+        path = folder / f'threshold-{dx}.mp4'
+        stream = motion_stream(1, 1) + idr + p_slice(1, blocks, filtered=True)
+        compare_motion(path, stream, 768)
+        filtered = reference(path)[384:]
+        skipped = reference(path, skip_filter='all')[384:]
+        for start, end in [(0, 256), (256, 320), (320, 384)]:
+            changed = filtered[start:end] != skipped[start:end]
+            if changed != (dx == 4):
+                raise AssertionError(('unexpected motion threshold', dx, start))
+    print('Motion filtering starts at four quarter samples on all three planes')
