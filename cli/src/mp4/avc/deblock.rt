@@ -140,6 +140,15 @@ fn same(a: (i64,i64,u8), b: (i64,i64,u8)) -> bool {
 // B partitions may use the same reference pair in opposite list order.
 pub fn paired_strengths(grid: &[(i64,i64,u8)], second: &[(i64,i64,u8)], counts: &[u8],
                         pitch: usize) -> Vec<u8> {
+    edge_strengths(grid,second,counts,pitch,false)
+}
+
+pub fn field_strengths(grid: &[(i64,i64,u8)], counts: &[u8], pitch: usize) -> Vec<u8> {
+    edge_strengths(grid,&[],counts,pitch,true)
+}
+
+fn edge_strengths(grid: &[(i64,i64,u8)], second: &[(i64,i64,u8)], counts: &[u8],
+                  pitch: usize, field: bool) -> Vec<u8> {
     let mut result = Vec::new();
     for index in 0..grid.len()/16 {
         let x = index%(pitch/4)*4;
@@ -154,10 +163,11 @@ pub fn paired_strengths(grid: &[(i64,i64,u8)], second: &[(i64,i64,u8)], counts: 
                     let a = grid[p];
                     let b = grid[q];
                     let bs = if a.2 == 1 || b.2 == 1 {
-                        if k == 0 { 4u8 } else { 3u8 }
+                        if k == 0 && (!field || direction == 0) { 4u8 } else { 3u8 }
                     } else if counts[p] != 0 || counts[q] != 0 { 2 }
                     else if second.is_empty() {
-                        if same(a,b) { 0 } else { 1 }
+                        // Vertical field motion spans twice the frame distance.
+                        if same(a,b) && (!field || distance(a.1,b.1) < 2) { 0 } else { 1 }
                     } else if (same(a,b) && same(second[p],second[q])) ||
                               (same(a,second[q]) && same(second[p],b)) { 0 }
                     else { 1 };

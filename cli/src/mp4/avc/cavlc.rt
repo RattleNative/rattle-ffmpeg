@@ -38,7 +38,10 @@ pub fn block(bits: &mut Bits, nc: usize, max: usize, dst: &mut [i64;16]) -> Opti
     let mut zeros = if count == max { 0 }
         else { vlc::zeros(bits, if max == 4 { count+14 } else { count-1 })? };
     if zeros + count > max { return None; }
-    let scan = [0usize,1,4,8,5,2,3,6,9,12,13,10,7,11,14,15];
+    // H.264 Table 8-13. Chroma DC uses raster order in either mode.
+    let scan = if bits.bottom_field.is_some() {
+        [0usize,4,1,8,12,5,9,13,2,6,10,14,3,7,11,15]
+    } else { [0usize,1,4,8,5,2,3,6,9,12,13,10,7,11,14,15] };
     for i in 0..count {
         let pos = count-1-i + zeros;
         let index = if max == 4 { pos } else { scan[pos + (16-max)] };
