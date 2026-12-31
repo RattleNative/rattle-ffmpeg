@@ -3,15 +3,16 @@ use super::{intra, small, transform, motion, predicted};
 use super::bits::Bits;
 use super::cabac::Decoder;
 
-fn neighbors(flags: &[u8], at: usize, pitch: usize, missing: usize) -> (usize,usize) {
-    let left = if at%pitch == 0 { missing } else { flags[at-1] as usize };
-    let top = if at < pitch { missing } else { flags[at-pitch] as usize };
+fn neighbors(flags: &[u8], at: usize, pitch: usize, missing: usize, side: usize, first: usize) -> (usize,usize) {
+    let (has_left,has_top,_) = small::available(at%pitch,at/pitch,pitch,side,first);
+    let left = if !has_left { missing } else { flags[at-1] as usize };
+    let top = if !has_top { missing } else { flags[at-pitch] as usize };
     (left,top)
 }
 
 fn block(dec: &mut Decoder, bits: &mut Bits, cat: usize, flags: &mut [u8],
-         at: usize, pitch: usize, missing: usize, coeff: &mut [i64;16]) -> Option<()> {
-    let (left,top) = neighbors(flags, at, pitch, missing);
+         at: usize, pitch: usize, missing: usize, first: usize, coeff: &mut [i64;16]) -> Option<()> {
+    let (left,top) = neighbors(flags, at, pitch, missing, [1usize,4,4,1,2][cat], first);
     flags[at] = dec.block(bits, cat, left+2*top, coeff)?;
     Some(())
 }
@@ -37,13 +38,13 @@ fn delta(dec: &mut Decoder, bits: &mut Bits, prev: usize) -> Option<i64> {
 
 fn chroma(dec: &mut Decoder, bits: &mut Bits, plane: &mut [u8], stride: usize,
           x: usize, y: usize, missing: usize, qp: usize, ac: bool, dc: &[i64;16],
-          flags: &mut [u8]) -> Option<()> {
+          flags: &mut [u8], first: usize) -> Option<()> {
     for k in 0..4 {
         let px = x+4*(k%2);
         let py = y+4*(k/2);
         let mut coeff = [0i64;16];
         if ac {
-            block(dec, bits, 4, flags, py/4*(stride/4)+px/4, stride/4, missing, &mut coeff)?;
+            block(dec, bits, 4, flags, py/4*(stride/4)+px/4, stride/4, missing, first, &mut coeff)?;
         }
         transform::add(plane, stride, py*stride+px, qp, &mut coeff, Some(dc[k]));
     }
@@ -51,11 +52,12 @@ fn chroma(dec: &mut Decoder, bits: &mut Bits, plane: &mut [u8], stride: usize,
 }
 
 fn modes(dec: &mut Decoder, bits: &mut Bits, grid: &mut [u8], pitch: usize,
-         x: usize, y: usize) -> Option<()> {
+         x: usize, y: usize, first: usize) -> Option<()> {
     for k in 0..16 {
         let (bx,by) = small::position(k);
         let at = (y+by)*pitch+x+bx;
-        let pred = if x+bx == 0 || y+by == 0 { 2u8 }
+        let (left,top,_) = small::available(x+bx,y+by,pitch,4,first);
+        let pred = if !left || !top { 2u8 }
                    else { grid[at-1].min(grid[at-pitch]) };
         grid[at] = if dec.bin(bits, 68)? == 1 { pred } else {
             let rem = (dec.bin(bits, 69)?+2*dec.bin(bits, 69)?+4*dec.bin(bits, 69)?) as u8;
@@ -66,8 +68,8 @@ fn modes(dec: &mut Decoder, bits: &mut Bits, grid: &mut [u8], pitch: usize,
 }
 
 fn pattern(dec: &mut Decoder, bits: &mut Bits, patterns: &[u8], at: usize,
-           cols: usize) -> Option<(usize,usize)> {
-    let (left,top) = neighbors(patterns, at, cols, 15);
+           cols: usize, first: usize) -> Option<(usize,usize)> {
+    let (left,top) = neighbors(patterns, at, cols, 15, 1, first);
     let mut mask = 0usize;
     for k in 0..4 {
         let a = if k%2 == 0 { (left >> (k+1)) & 1 } else { (mask >> (k-1)) & 1 };
@@ -80,88 +82,128 @@ fn pattern(dec: &mut Decoder, bits: &mut Bits, patterns: &[u8], at: usize,
     Some((mask,1+dec.bin(bits, 81+a/2+2*(b/2))?))
 }
 
-pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
-              width: usize, mut qp: i64, offset: i64, quantizers: &mut Vec<u8>,
-              buffer: Option<&super::dpb::Buffer>, order: &[usize], weights: &super::weight::Table, mut dec: Decoder,
-              leading: usize, filter: bool, alpha: i64, beta: i64) -> Option<()> {
-    let count = luma.len()/256;
-    let cols = width/16;
+// Allocate picture-sized grids once. Slice boundaries govern which stored
+// values are available for entropy contexts and prediction.
+#[derive(Drop)]
+pub struct History {
+    vectors: Vec<(i64,i64,u8)>,
+    diffs: Vec<(i64,i64,u8)>,
+    coded: Vec<u8>,
+    kinds: Vec<u8>,
+    grid: Vec<u8>,
+    patterns: Vec<u8>,
+    chroma_modes: Vec<u8>,
+    yd: Vec<u8>,
+    ud: Vec<u8>,
+    vd: Vec<u8>,
+    ya: Vec<u8>,
+    ua: Vec<u8>,
+    va: Vec<u8>,
+}
+
+pub fn history(count: usize, inter: bool) -> History {
     let mut vectors = Vec::new();
     let mut diffs = Vec::new();
-    let mut coded = intra::zeros(count);
-    if buffer.is_some() {
+    if inter {
         vectors.resize(count*16, (0i64,0i64,0u8));
         diffs.resize(count*16, (0i64,0i64,0u8));
     }
-    let mut kinds = intra::zeros(count);
     let mut grid = intra::zeros(count*16);
     grid.fill(2);
-    let mut patterns = intra::zeros(count);
-    let mut chroma_modes = intra::zeros(count);
-    let mut yd = intra::zeros(count);
-    let mut ud = intra::zeros(count);
-    let mut vd = intra::zeros(count);
-    let mut ya = intra::zeros(count*16);
-    let mut ua = intra::zeros(count*4);
-    let mut va = intra::zeros(count*4);
+    History { vectors, diffs, grid, coded: intra::zeros(count), kinds: intra::zeros(count),
+              patterns: intra::zeros(count), chroma_modes: intra::zeros(count),
+              yd: intra::zeros(count), ud: intra::zeros(count), vd: intra::zeros(count),
+              ya: intra::zeros(count*16), ua: intra::zeros(count*4), va: intra::zeros(count*4) }
+}
+
+impl History {
+    pub fn strengths(&self, width: usize) -> Vec<u8> {
+        super::deblock::strengths(&self.vectors, &self.ya, width/4)
+    }
+}
+
+pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
+              width: usize, qp: i64, offset: i64, quantizers: &mut Vec<u8>,
+              buffer: Option<&super::dpb::Buffer>, order: &[usize], weights: &super::weight::Table, dec: Decoder,
+              leading: usize, filter: bool, alpha: i64, beta: i64) -> Option<()> {
+    let count = luma.len()/256;
+    let mut grids = history(count, buffer.is_some());
+    slice(bits, luma, u, v, width, qp, offset, quantizers, buffer, order, weights, dec,
+          Some(leading), &mut grids, 0, count)?;
+    if filter && buffer.is_some() {
+        let strengths = grids.strengths(width);
+        super::deblock::plane(luma, width, 16, quantizers, 0, alpha, beta, &strengths);
+        super::deblock::plane(u, width/2, 8, quantizers, offset, alpha, beta, &strengths);
+        super::deblock::plane(v, width/2, 8, quantizers, offset, alpha, beta, &strengths);
+    }
+    Some(())
+}
+
+pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
+              width: usize, mut qp: i64, offset: i64, quantizers: &mut Vec<u8>,
+              buffer: Option<&super::dpb::Buffer>, order: &[usize], weights: &super::weight::Table, mut dec: Decoder,
+              leading: Option<usize>, history: &mut History, first: usize, end: usize) -> Option<()> {
+    let cols = width/16;
     let mut prev = 0usize;
-    for i in 0..count {
+    for i in first..end {
         let x = (i%cols)*16;
         let y = (i/cols)*16;
         let mut inter = false;
         if let Some(source) = buffer {
-            let (left,top) = neighbors(&coded, i, cols, 0);
+            let (left,top) = neighbors(&history.coded, i, cols, 0, 1, first);
             // The initial run has already been read to detect all-skip pictures.
-            let skip = i < leading || (i > leading && dec.bin(bits, 11+left+top)? != 0);
+            let skip = if let Some(n) = leading {
+                i < n || (i > n && dec.bin(bits, 11+left+top)? != 0)
+            } else { dec.bin(bits, 11+left+top)? != 0 };
             let kind = if skip { 0usize } else { predicted::kind(&mut dec, bits)? };
             inter = kind < 5;
             if inter {
                 predicted::predict(&mut dec, bits, source, order, weights, luma, u, v, width,
-                                   &mut vectors, &mut diffs, x/4, y/4, kind, skip)?;
+                                   &mut history.vectors, &mut history.diffs, x/4, y/4, kind, skip, first)?;
             } else {
-                motion::fill(&mut vectors, width/4, x/4, y/4, 4, 4, (0,0,1));
+                motion::fill(&mut history.vectors, width/4, x/4, y/4, 4, 4, (0,0,1));
             }
             if skip {
                 prev = 0;
                 quantizers.push(qp as u8);
-                if i > leading && dec.terminate(bits)? != (i+1 == count) { return None; }
+                if i >= leading.unwrap_or(0) && dec.terminate(bits)? != (i+1 == end) { return None; }
                 continue;
             }
-            coded[i] = 1;
+            history.coded[i] = 1;
         }
         let missing = if inter { 0usize } else { 1usize };
-        let (left,top) = neighbors(&kinds, i, cols, 0);
+        let (left,top) = neighbors(&history.kinds, i, cols, 0, 1, first);
         let p = buffer.is_some();
         let large = !inter && dec.bin(bits, if p { 17 } else { 3+left+top })? != 0;
         let (mask,cbp) = if large {
             if dec.terminate(bits)? { return None; } // I_PCM
-            kinds[i] = 1;
+            history.kinds[i] = 1;
             let mask = 15*dec.bin(bits, if p { 18 } else { 6 })?;
             let cbp = if dec.bin(bits, if p { 19 } else { 7 })? == 0 { 0usize } else { 1+dec.bin(bits, if p { 19 } else { 8 })? };
             let pred = 1+2*dec.bin(bits, if p { 20 } else { 9 })?+dec.bin(bits, if p { 20 } else { 10 })?;
-            intra::predict16(luma, width, x, y, pred, 0)?;
+            intra::predict16(luma, width, x, y, pred, first)?;
             (mask,cbp)
         } else {
-            if !inter { modes(&mut dec, bits, &mut grid, width/4, x/4, y/4)?; }
+            if !inter { modes(&mut dec, bits, &mut history.grid, width/4, x/4, y/4, first)?; }
             (0,0)
         };
-        let (a,b) = neighbors(&chroma_modes, i, cols, 0);
+        let (a,b) = neighbors(&history.chroma_modes, i, cols, 0, 1, first);
         if !inter {
             let mode = chroma_mode(&mut dec, bits, a+b)?;
-            if mode != 0 { chroma_modes[i] = 1; }
-            intra::predict8(u, width/2, x/2, y/2, mode, 0)?;
-            intra::predict8(v, width/2, x/2, y/2, mode, 0)?;
+            if mode != 0 { history.chroma_modes[i] = 1; }
+            intra::predict8(u, width/2, x/2, y/2, mode, first)?;
+            intra::predict8(v, width/2, x/2, y/2, mode, first)?;
         }
-        let (mask,cbp) = if large { (mask,cbp) } else { pattern(&mut dec, bits, &patterns, i, cols)? };
-        patterns[i] = (mask+16*cbp) as u8;
-        let change = if large || patterns[i] != 0 { delta(&mut dec, bits, prev)? } else { 0i64 };
+        let (mask,cbp) = if large { (mask,cbp) } else { pattern(&mut dec, bits, &history.patterns, i, cols, first)? };
+        history.patterns[i] = (mask+16*cbp) as u8;
+        let change = if large || history.patterns[i] != 0 { delta(&mut dec, bits, prev)? } else { 0i64 };
         if change > 25 { return None; }
         prev = if change == 0 { 0 } else { 1 };
         qp = (qp+change+52)%52;
         quantizers.push(qp as u8);
         let mut dc = [0i64;16];
         if large {
-            block(&mut dec, bits, 0, &mut yd, i, cols, missing, &mut dc)?;
+            block(&mut dec, bits, 0, &mut history.yd, i, cols, missing, first, &mut dc)?;
             transform::luma_dc(&mut dc, qp as usize);
         }
         for k in 0..16 {
@@ -170,10 +212,10 @@ pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
             let py = y+4*by;
             let mut coeff = [0i64;16];
             let at = py/4*(width/4)+px/4;
-            if !inter && !large { small::predict(luma, width, px, py, k, grid[at], 0)?; }
+            if !inter && !large { small::predict(luma, width, px, py, k, history.grid[at], first)?; }
             if mask & (1usize << (k/4)) != 0 {
                 let cat = if large { 1usize } else { 2usize };
-                block(&mut dec, bits, cat, &mut ya, at, width/4, missing, &mut coeff)?;
+                block(&mut dec, bits, cat, &mut history.ya, at, width/4, missing, first, &mut coeff)?;
             }
             let value = if large { Some(dc[by*4+bx]) } else { None };
             transform::add(luma, width, py*width+px, qp as usize, &mut coeff, value);
@@ -182,19 +224,16 @@ pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
         let mut du = [0i64;16];
         let mut dv = [0i64;16];
         if cbp != 0 {
-            block(&mut dec, bits, 3, &mut ud, i, cols, missing, &mut du)?;
-            block(&mut dec, bits, 3, &mut vd, i, cols, missing, &mut dv)?;
+            block(&mut dec, bits, 3, &mut history.ud, i, cols, missing, first, &mut du)?;
+            block(&mut dec, bits, 3, &mut history.vd, i, cols, missing, first, &mut dv)?;
             transform::chroma_dc(&mut du, cq);
             transform::chroma_dc(&mut dv, cq);
         }
-        chroma(&mut dec, bits, u, width/2, x/2, y/2, missing, cq, cbp == 2, &du, &mut ua)?;
-        chroma(&mut dec, bits, v, width/2, x/2, y/2, missing, cq, cbp == 2, &dv, &mut va)?;
-        if dec.terminate(bits)? != (i+1 == count) { return None; }
+        chroma(&mut dec, bits, u, width/2, x/2, y/2, missing, cq, cbp == 2, &du, &mut history.ua, first)?;
+        chroma(&mut dec, bits, v, width/2, x/2, y/2, missing, cq, cbp == 2, &dv, &mut history.va, first)?;
+        if dec.terminate(bits)? != (i+1 == end) { return None; }
     }
     bits.cabac_finish()?;
-    if filter && buffer.is_some() {
-        motion::filter_picture(luma, u, v, width, &mut vectors, order, quantizers,
-                               &ya, offset, alpha, beta);
-    }
+    if buffer.is_some() { motion::map_references(&mut history.vectors, order, cols, first, end); }
     Some(())
 }

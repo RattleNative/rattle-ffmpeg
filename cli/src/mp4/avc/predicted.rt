@@ -46,7 +46,7 @@ fn difference(dec: &mut Decoder, bits: &mut Bits, base: usize, sum: usize) -> Op
 pub fn predict(dec: &mut Decoder, bits: &mut Bits, buffer: &super::dpb::Buffer,
                order: &[usize], weights: &super::weight::Table, y: &mut [u8], u: &mut [u8], v: &mut [u8], width: usize,
                vectors: &mut [(i64,i64,u8)], diffs: &mut [(i64,i64,u8)],
-               x: usize, top: usize, kind: usize, skip: bool) -> Option<()> {
+               x: usize, top: usize, kind: usize, skip: bool, first: usize) -> Option<()> {
     let pitch = width/4;
     let groups = [1usize,2,2,4][kind];
     let w = if kind >= 2 { 2usize } else { 4usize };
@@ -62,9 +62,10 @@ pub fn predict(dec: &mut Decoder, bits: &mut Bits, buffer: &super::dpb::Buffer,
         let bx = x+i*w%4;
         let by = top+i*w/4*h;
         let at = by*pitch+bx;
+        let (left,above,_) = super::small::available(bx,by,pitch,4,first);
         let mut ctx = 0usize;
-        if bx > 0 && diffs[at-1].2 > 0 { ctx += 1; }
-        if by > 0 && diffs[at-pitch].2 > 0 { ctx += 2; }
+        if left && diffs[at-1].2 > 0 { ctx += 1; }
+        if above && diffs[at-pitch].2 > 0 { ctx += 2; }
         if !skip { refs[i] = reference(dec, bits, order.len(), ctx)?; }
         motion::fill(diffs, pitch, bx, by, w, h, (0,0,refs[i] as u8));
     }
@@ -76,16 +77,17 @@ pub fn predict(dec: &mut Decoder, bits: &mut Bits, buffer: &super::dpb::Buffer,
             let bx = x+i*w%4+j*bw%w;
             let by = top+i*w/4*h+j*bw/w*bh;
             let at = by*pitch+bx;
+            let (left,above,_) = super::small::available(bx,by,pitch,4,first);
             let zero = (0i64,0i64,0u8);
-            let a = if bx > 0 { diffs[at-1] } else { zero };
-            let b = if by > 0 { diffs[at-pitch] } else { zero };
+            let a = if left { diffs[at-1] } else { zero };
+            let b = if above { diffs[at-pitch] } else { zero };
             let (dx,dy) = if skip { (0i64,0i64) } else {
                 (difference(dec,bits,40,(a.0+b.0) as usize)?,
                  difference(dec,bits,47,(a.1+b.1) as usize)?)
             };
             motion::fill(diffs, pitch, bx, by, bw, bh, (dx.max(-dx),dy.max(-dy),index as u8));
             motion::partition(dx, dy, buffer.get(order[index])?, weights, y, u, v, width, vectors,
-                              bx, by, bw, bh, skip, 2+index as u8, 0)?;
+                              bx, by, bw, bh, skip, 2+index as u8, first)?;
         }
     }
     Some(())
