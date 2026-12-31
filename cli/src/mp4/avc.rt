@@ -120,15 +120,25 @@ pub fn extract<W: Write + Drop>(output: W, file: &mut File, movie: &Movie) -> Op
 }
 
 
+// Reject oversized tracks from the index before any sample payload I/O.
+fn fits_pipeline(index: &[packets::Packet], stream: usize) -> bool {
+    let mut budget = 32u64*1024*1024;
+    let mut count = 0usize;
+    for p in index.iter() {
+        if p.stream != stream { continue; }
+        if p.size > budget || count == 2048 { return false; }
+        budget -= p.size;
+        count += 1;
+    }
+    count >= 4
+}
+
 #[unconfined]
 fn single_slices(file: &mut File, index: &[packets::Packet], stream: usize, width: usize) -> Option<Vec<Vec<u8>>> {
     let mut samples = Vec::new();
-    let mut budget = 32u64*1024*1024;
     let mut sample = Vec::new();
     for p in index.iter() {
         if p.stream != stream { continue; }
-        if p.size > budget || samples.len() >= 2048 { return None; }
-        budget -= p.size;
         sample.resize(p.size as usize,0u8);
         file.seek(SeekFrom::Start(p.pos)).ok()?;
         file.read_exact(&mut sample).ok()?;
@@ -156,7 +166,8 @@ pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Optio
     let mut output = io::BufWriter::new(sink);
     let index = packets::ordered(file, movie, stream, 64 * 1024 * 1024)?;
     let trace = std::env::var_os("RFFMPEG_TRACE_DECODE").is_some();
-    if picture.can_pipeline() && index.len() >= 4 {
+    if picture.can_pipeline() && fits_pipeline(&index,stream) {
+        if trace { eprintln!("AVC preflight: reading samples"); }
         if let Some(samples) = single_slices(file,&index,stream,width) {
             if let Some(plan) = picture.plan(&samples) {
                 if trace { eprintln!("AVC decoder: parallel"); }

@@ -31,6 +31,7 @@ def check_high(folder):
     check_prediction(folder)
     check_pipeline(folder)
     check_post_idr_slots(folder)
+    check_preflight_limit(folder)
     for mode in ('spatial', 'temporal'):
         for coder in (0, 1):
             check_inter8(folder, coder, 1, mode)
@@ -187,6 +188,8 @@ def check_truncated8(folder, cabac):
 def traced_decode(src, dest='-', *, parallel=True):
     result = subprocess.run(command(src, dest), capture_output=True, timeout=10,
                             env={**os.environ, 'RFFMPEG_TRACE_DECODE': '1'})
+    if parallel:
+        assert b'AVC preflight: reading samples' in result.stderr
     mode = b'parallel' if parallel else b'sequential'
     assert b'AVC decoder: ' + mode in result.stderr.splitlines(), result.stderr
     return result
@@ -255,3 +258,13 @@ def check_post_idr_slots(folder):
         result = traced_decode(changed, parallel=False)
         assert result.returncode == 0 and result.stdout == expected == reference(changed)
     print('Unused reference slots after both IDRs select sequential decoding')
+
+
+def check_preflight_limit(folder):
+    src = folder / 'over-sample-limit.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=16x128:r=30',
+                    '-frames:v', '2049', '-c:v', 'libx264', '-x264-params',
+                    'threads=1:bframes=0:cabac=1:ref=1', src], check=True, timeout=10)
+    result = traced_decode(src, parallel=False)
+    assert b'AVC preflight: reading samples' not in result.stderr
+    assert result.returncode == 0 and len(result.stdout) == 2049*16*128*3//2
