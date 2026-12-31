@@ -43,3 +43,15 @@ ffprobe -v error -show_entries stream=index,codec_type,codec_tag_string,width,he
 | 讀取指定欄位 | 0.260 ms | 33.791 ms |
 
 單獨列印版本就已經有很大的時間差。ffprobe 會做更廣泛的串流探測，兩者列印的版本資訊量也不同。這只衡量本機啟動 CLI 完成各項工作的延遲，無法據此比較解析演算法、編解碼或轉檔吞吐量。
+
+## 封包索引
+
+```sh
+./build/rffprobe -show_packets video.mp4
+```
+
+輸出 JSON 的 `packets` 陣列，每筆有 `stream_index`、檔案位移 `pos` 和位元組數 `size`。依檔案位置排序。比對時會將 ffprobe 的相同欄位依 pos 排序。尚未套用 edit list，也沒有 PTS、DTS 或關鍵幀標記。每個 MP4 sample 視為一筆，因此會和合併多個 sample 的解封裝器有差異。
+
+只有指定這個選項才展開 stsz、stsc 和 stco / co64。索引最多容納 200 萬筆非空 sample，並檢查每筆都位於 mdat 內且互不重疊。檔案最多支援 4096 個 mdat。一般資訊查詢不會驗證封包表。
+
+`python3 tests/check.py --bench 30` 也會建立 10 分鐘的 48 kHz 單聲道 AAC 靜音檔並比對所有封包。在上述主機上，28,126 筆封包的 JSON 清單交錯量測 30 輪，中位耗時為 rffprobe 1.131 ms、ffprobe 76.901 ms。包含啟動、索引和 JSON 輸出到 /dev/null。rffprobe 只讀取索引，ffprobe 會讀取封包，因此不能用這組數字估算音訊抽取速度。
