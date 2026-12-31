@@ -80,6 +80,7 @@ def check_decode(folder):
     print('I_PCM planes match source and FFmpeg')
     check_intra(folder)
     check_cabac(folder)
+    check_cabac_pcm(folder)
     check_cabac_rejections(folder)
     check_cabac_skip(folder)
     check_cabac_texture(folder)
@@ -1381,3 +1382,24 @@ def check_paff_order(folder):
         reject_packet(folder, prefix+anchor, 'PAFF '+name, packet)
     reject_packet(folder, prefix+anchor+skip(2, 0), 'PAFF duplicate POC', skip(2, 1))
     print('PAFF leading P pictures, temporal B averaging, and rejection checks passed')
+
+
+def check_cabac_pcm(folder):
+    # One 16x16 I_PCM block at QP 12. The first termination selects PCM,
+    # the second ends the slice after arithmetic decoding restarts.
+    sets = bytes.fromhex('00000001674d400addec044000000300400000030183c489e0'
+                         '0000000168ee03b2c8')
+    header = bytes.fromhex('88843afefc')
+    planes = random.Random(94).randbytes(384)
+    restart = bytes.fromhex('fec0')
+    packet = nal(0x65, header+planes+restart)
+    path = folder / 'cabac-pcm.mp4'
+    compare_motion(path, sets+packet, len(planes))
+    if subprocess.check_output(command(path), timeout=5) != planes:
+        raise AssertionError('CABAC PCM changed the source planes')
+    for name, payload in [('short planes', header+planes[:-1]),
+                          ('missing restart', header+planes),
+                          ('invalid offset', header+planes+b'\xff\x80'),
+                          ('nonzero padding', header[:-1]+b'\xfd'+planes+restart)]:
+        reject_packet(folder, sets+packet, 'CABAC PCM '+name, nal(0x65, payload))
+    print('CABAC PCM preserves the source planes and rejects invalid restarts')

@@ -177,7 +177,7 @@ pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
         let result = residual(&mut dec,bits,history,luma,u,v,width,i,first,inter,base,qp,prev,offset)?;
         qp = result.0;
         prev = result.1;
-        quantizers.push(qp as u8);
+        quantizers.push(result.2);
         if dec.terminate(bits)? != (i+1 == end) { return None; }
     }
     bits.cabac_finish()?;
@@ -192,7 +192,7 @@ pub fn slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
 pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
                 luma: &mut [u8], u: &mut [u8], v: &mut [u8], width: usize,
                 i: usize, first: usize, inter: bool, base: usize, mut qp: i64,
-                mut prev: usize, offset: i64) -> Option<(i64,usize)> {
+                mut prev: usize, offset: i64) -> Option<(i64,usize,u8)> {
     let cols = width/16;
     let x = i%cols*16;
     let y = i/cols*16;
@@ -201,8 +201,27 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
     let p = base != 0;
     let large = !inter && dec.bin(bits, if p { base } else { 3+left+top })? != 0;
     let (mask,cbp) = if large {
-        if dec.terminate(bits)? { return None; } // I_PCM
         history.kinds[i] = 1;
+        if dec.terminate(bits)? {
+            super::picture::pcm(bits,luma,u,v,width,i%cols,i/cols)?;
+            dec.restart(bits)?;
+            // Neighbors treat every PCM block as coded for context selection.
+            history.patterns[i] = 47;
+            history.yd[i] = 1;
+            history.ud[i] = 1;
+            history.vd[i] = 1;
+            for row in 0..4 {
+                let at = (y/4+row)*(width/4)+x/4;
+                history.ya[at..at+4].fill(1);
+            }
+            for row in 0..2 {
+                let at = (y/8+row)*(width/8)+x/8;
+                history.ua[at..at+2].fill(1);
+                history.va[at..at+2].fill(1);
+            }
+            // Preserve the slice QP but filter PCM with QP zero.
+            return Some((qp,0,0));
+        }
         let mask = 15*dec.bin(bits, if p { base+1 } else { 6 })?;
         let cbp = if dec.bin(bits, if p { base+2 } else { 7 })? == 0 { 0usize } else { 1+dec.bin(bits, if p { base+2 } else { 8 })? };
         let pred = 1+2*dec.bin(bits, if p { base+3 } else { 9 })?+dec.bin(bits, if p { base+3 } else { 10 })?;
@@ -255,5 +274,5 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
     }
     chroma(dec, bits, u, width/2, x/2, y/2, missing, cq, cbp == 2, &du, &mut history.ua, first)?;
     chroma(dec, bits, v, width/2, x/2, y/2, missing, cq, cbp == 2, &dv, &mut history.va, first)?;
-    Some((qp,prev))
+    Some((qp,prev,qp as u8))
 }

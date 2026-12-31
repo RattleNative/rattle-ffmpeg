@@ -17,9 +17,9 @@ fn state(m: i64, n: i64, qp: i64) -> usize {
 
 fn initialize(bits: &mut Bits) -> Option<Decoder> {
     bits.cabac_align()?;
-    let offset = bits.take(9)?;
-    if offset >= 510 { return None; }
-    Some(Decoder { range: 510, offset, states: [0usize;276] })
+    let mut dec = Decoder { range: 0, offset: 0, states: [0usize;276] };
+    dec.restart(bits)?;
+    Some(dec)
 }
 
 pub fn start(bits: &mut Bits, qp: i64) -> Option<Decoder> {
@@ -46,6 +46,14 @@ pub fn start_inter(bits: &mut Bits, qp: i64, init: usize) -> Option<Decoder> {
 }
 
 impl Decoder {
+    // I_PCM restarts the arithmetic engine without resetting context states.
+    pub fn restart(&mut self, bits: &mut Bits) -> Option<()> {
+        self.range = 510;
+        self.offset = bits.take(9)?;
+        if self.offset >= self.range { return None; }
+        Some(())
+    }
+
     fn normalize(&mut self, bits: &mut Bits) -> Option<()> {
         while self.range < 256 {
             self.range *= 2;

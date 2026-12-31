@@ -173,11 +173,16 @@ pub fn intra_block(bits: &mut Bits, kind: usize, luma: &mut [u8], u: &mut [u8], 
     }
     // PCM uses zero for filtering and preserves the running QP.
     context.pcm(width, col, row);
+    pcm(bits,luma,u,v,width,col,row)?;
+    Some(0)
+}
+
+pub fn pcm(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
+           width: usize, col: usize, row: usize) -> Option<()> {
     bits.align()?;
     pcm_plane(bits, luma, width, col*16, row*16, 16)?;
     pcm_plane(bits, u, width/2, col*8, row*8, 8)?;
-    pcm_plane(bits, v, width/2, col*8, row*8, 8)?;
-    Some(0)
+    pcm_plane(bits, v, width/2, col*8, row*8, 8)
 }
 
 fn intra_slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],

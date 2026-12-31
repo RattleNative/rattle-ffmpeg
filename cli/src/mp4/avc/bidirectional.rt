@@ -254,15 +254,17 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                 }
                 if !cabac && !skip { context.inter(bits,y,u,v,width,col*4,row*4,&mut qp,offset)?; }
             }
+            let mut filter_qp = qp as u8;
             if let Some(dec) = &mut decoder {
                 if skip { prev = 0; } else {
                     let result = arithmetic::residual(dec,bits,&mut history,y,u,v,width,i,first,kind<23,32,qp,prev,offset)?;
                     qp = result.0;
                     prev = result.1;
+                    filter_qp = result.2;
                 }
                 if dec.terminate(bits)? != (i+1 == end) { return None; }
             } else if !skip && i+1 < end { run = bits.ue()?; }
-            quantizers.push(qp as u8);
+            quantizers.push(filter_qp);
         }
         if cabac { bits.cabac_finish()?; } else { bits.finish()?; }
     }
