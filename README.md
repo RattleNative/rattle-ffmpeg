@@ -94,11 +94,31 @@ ffmpeg -v error -i fixture.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp decoded.
 
 The middle command runs entirely in Rattle. Use `-` instead of `decoded.yuv` to pipe frames to another tool. Each frame contains the visible Y, U, and V planes after SPS cropping. Output has no audio, header, or timestamps. The decoder processes all video samples in decode order without applying edit-list trimming.
 
-- Use one avc1 track, one SPS and PPS, progressive 8-bit 4:2:0, picture order count type 0 or 2, and one IDR I-slice per sample. Coded width and height are limited to 8,192 each.
-- A slice can mix I_PCM, Intra16x16, and Intra4x4 macroblocks. The decoder supports vertical, horizontal, DC, and plane prediction for Intra16x16 and chroma, plus all nine Intra4x4 luma modes.
+- Use one avc1 track, one SPS and PPS, progressive 8-bit 4:2:0, picture order count type 0 or 2, and one slice per sample starting with an IDR picture. Coded width and height are limited to 8,192 each.
+- An IDR slice can mix I_PCM, Intra16x16, and Intra4x4 macroblocks. The decoder supports vertical, horizontal, DC, and plane prediction for Intra16x16 and chroma, plus all nine Intra4x4 luma modes.
 - The decoder reads coded block patterns and uses neighboring coefficient counts to decode CAVLC residuals. It reconstructs luma and chroma DC and AC coefficients using inverse scaling and integer transforms. The CAVLC tables follow [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264/en) (August 2021), Tables 9-5 and 9-7 through 9-10.
 - The in-loop deblocking filter runs on the reconstructed Y, U, and V planes before cropping. It honors the slice alpha and beta offsets. Mode 1 disables filtering. Mode 2 skips slice boundaries, so it behaves like mode 0 for these single-slice pictures. If the PPS omits filter controls, the decoder uses mode 0 with zero offsets.
-- P and B slices, CABAC, and multiple slices per picture remain unsupported. An error after a valid picture can leave earlier frames on stdout. Named outputs follow the cleanup behavior above.
+- B slices, CABAC, and multiple slices per picture remain unsupported. An error after a valid picture can leave earlier frames on stdout. Named outputs follow the cleanup behavior above.
+
+### Single-reference P pictures
+
+Generate eight frames with one IDR followed by seven P pictures. Compare the decoded bytes with FFmpeg.
+
+```sh
+ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=8:d=1 \
+  -c:v libx264 -profile:v baseline -qp 18 \
+  -x264-params threads=1:ref=1:scenecut=0:partitions=none:no-deblock=1 motion.mp4
+./build/rffmpeg -i motion.mp4 -an -pix_fmt yuv420p -f rawvideo motion.yuv
+ffmpeg -v error -i motion.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp motion.yuv -
+```
+
+P pictures require picture order count type 2, consecutive reference frames, and one short-term reference. Weighted prediction, constrained intra prediction, reference list changes, and adaptive reference marking are unsupported.
+
+- An all-skip P slice reuses the preceding decoded picture, including any filtering applied to it.
+- Other P slices require deblocking mode 1. They can mix P-skip, P_L0_16x16, Intra4x4, and Intra16x16 macroblocks. Smaller inter partitions and PCM blocks in P slices are unsupported.
+- Motion compensation uses quarter-sample luma and eighth-sample chroma interpolation on the coded picture before cropping. Tests exercise all 64 chroma phases, frame number wraparound, reference resets, mixed skip runs, and malformed P slices.
+
+### Decoder tests
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 
