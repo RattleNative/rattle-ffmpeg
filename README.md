@@ -152,11 +152,13 @@ ffmpeg -v error -f lavfi -i testsrc2=s=320x180:r=48:d=1 \
 ffmpeg -v error -i temporal.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvideo - | cmp temporal.yuv -
 ```
 
-### Complementary field pairs
+### Complementary fields and PAFF
 
-The decoder accepts top-field-first Main profile streams with one reference field per MP4 sample. Use CAVLC I or P slices, picture order count type 0, default list ordering, and one to eight short-term reference frames. The top and bottom fields must share a frame number and advance in display order. CABAC fields, field-coded B pictures, and streams that mix frame and field pictures (PAFF) remain unsupported.
+Picture-adaptive frame/field coding (PAFF) lets a stream switch between full frames and complementary fields. Use Main profile, CAVLC, picture order count type 0, default reference lists, and one to eight short-term reference frames. Each MP4 sample carries a frame or a single field. Fields must arrive top first, share a frame number, and advance in display order.
 
-The decoder adjusts chroma motion for opposite-parity references and filters each field separately. It interleaves the cropped top and bottom rows of each Y, U, and V plane without deinterlacing. It holds a complete pair until the next top field is decoded or the input ends. A missing bottom field causes an error.
+The decoder supports I and P references, leading non-reference P pictures, and unweighted temporal direct B pictures between two anchors. Non-reference pictures require a single slice and unweighted prediction. CABAC fields and spatial direct B pictures in PAFF streams remain unsupported.
+
+The decoder adjusts chroma motion for opposite-parity references and filters each field separately. It interleaves the cropped top and bottom rows of each Y, U, and V plane without deinterlacing. It delays reference output so intervening pictures can appear in display order. A missing bottom field causes an error.
 
 ### MBAFF pictures
 
@@ -176,7 +178,7 @@ ffmpeg -v error -i mbaff.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvi
 
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **27 of 28 complete streams** matching both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The 27 streams contain 2,726 frames. The decoder rejected the remaining stream, `CVPA1_TOSHIBA_B.264`. See the [verification procedure and limitations](docs/verification.md) to reproduce both results.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **28 of 28 complete streams** in the pinned subset. All 2,816 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 

@@ -1,10 +1,10 @@
 {
   "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
   "upstream": "n7.1",
-  "decoder_sha256": "80291832b72b115cdb26832d8a0b88da738df62bd69ad2456bb0afc3c1081575",
-  "passed": 27,
+  "decoder_sha256": "7ee742c27ac3ec7b45c7cb2ef4da7ca2c88f2c5bc76d812155cadf374d424e5f",
+  "passed": 28,
   "total": 28,
-  "passed_frames": 2726,
+  "passed_frames": 2816,
   "cases": [
     {
       "sample": "AUD_MW_E.264",
@@ -234,10 +234,11 @@
     {
       "sample": "CVPA1_TOSHIBA_B.264",
       "frames": 90,
-      "emitted_bytes": 0,
-      "exit_code": 1,
-      "matched_frames": 0,
-      "status": "rejected"
+      "emitted_bytes": 13685760,
+      "exit_code": 0,
+      "matched_frames": 90,
+      "status": "pass",
+      "yuv_sha256": "08813c6b5bfa6c929c8f8a680a831f66384dca651a9070156fecaf23618efbeb"
     },
     {
       "sample": "CVPCMNL1_SVA_C.264",
