@@ -82,6 +82,29 @@ def check(folder, rounds):
         f.write(data[moov:])
         f.write(struct.pack('>I4s', 0, b'free'))
     compare(large)
+    # Relocate video-only media past 4 GiB and promote stco to co64.
+    video = (folder / 'video.mp4').read_bytes()
+    split = video.index(b'mdat') - 4
+    trailer = bytearray(video[video.index(b'moov') - 4:])
+    offset = trailer.index(b'stco')
+    count, = struct.unpack_from('>I', trailer, offset + 8)
+    for box in [b'moov', b'trak', b'mdia', b'minf', b'stbl', b'stco']:
+        start = trailer.index(box) - 4
+        length, = struct.unpack_from('>I', trailer, start)
+        struct.pack_into('>I', trailer, start, length + 4 * count)
+    trailer[offset:offset+4] = b'co64'
+    entries = offset + 12
+    positions = struct.unpack_from(f'>{count}I', trailer, entries)
+    trailer[entries:entries+4*count] = b''.join(
+        struct.pack('>Q', pos + 2**32) for pos in positions)
+    relocated = folder / 'co64.mp4'
+    with relocated.open('wb') as f:
+        f.write(video[:split])
+        f.write(struct.pack('>I4sQ', 1, b'free', 2**32))
+        f.seek(split + 2**32)
+        f.write(video[split:video.index(b'moov') - 4])
+        f.write(trailer)
+    compare(relocated)
     tail = data.index(b'mvhd')
     # Expand creation time, modification time and duration for mvhd v1.
     v1 = bytearray(data)
