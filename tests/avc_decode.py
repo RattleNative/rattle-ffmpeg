@@ -984,8 +984,8 @@ def check_b_frames(folder, direct, cabac):
 def check_b_order(folder):
     # Two constant PCM anchors make each reference list and rounding observable.
     sps = bytes([77, 0x40, 30]) + pack(ue(0)*4 + ue(2) + '0' + ue(0)*2 + '11001')
-    def pps(mode):
-        return nal(0x68, pack(ue(0)*2 + '00' + ue(0)*3 + f'0{mode:02b}' + ue(0)*3 + '1001'))
+    def pps(mode, weighted=0):
+        return nal(0x68, pack(ue(0)*2 + '00' + ue(0)*3 + f'{weighted}{mode:02b}' + ue(0)*3 + '1001'))
 
     first = nal(0x67, sps) + pps(0)
     first += nal(0x65, pack(ue(0)+ue(7)+ue(0)+'0000'+ue(0)+'000000'+se(0)+ue(1)+ue(25))
@@ -1025,6 +1025,39 @@ def check_b_order(folder):
     if (decode_annex_b(weighted_stream) != expected or
             subprocess.check_output(command(weighted), timeout=10) != expected):
         raise AssertionError('Implicit B weights changed single-list predictions or rounded incorrectly')
+    # Different denominators, an inferred list 1 luma weight, signed
+    # offsets, and clipping distinguish single-list prediction from blending.
+    table = ue(1)+ue(2)+'1'+se(-1)+se(5)+'1'+se(2)+se(-5)+se(6)+se(3)
+    table += '01'+se(6)+se(2)+se(-2)+se(-2)
+    explicit = anchors(8).replace(pps(0), pps(1), 1)
+    data = explicit+b_slice(1, ue(1), '1000'+table)
+    for mode in (1, 2, 3):
+        block = ue(0)+ue(mode)+se(0)*(4 if mode == 3 else 2)+ue(0)
+        data += b_slice(mode*2, block, '1000'+table)
+
+    def planes(y, u, v):
+        return bytes([y])*256+bytes([u])*64+bytes([v])*64
+
+    blend = planes(94, 160, 0)
+    expected = bytes([40])*384+blend+planes(0, 15, 63)+planes(201, 255, 0)+blend+bytes([201])*384
+    compare_ordered_planes(folder / 'b-explicit.mp4', data, expected)
+    for name, bad in [('denominator', ue(8)+ue(0)+'0000'),
+                      ('scale', ue(0)*2+'1'+se(128)+se(0)+'000'),
+                      ('offset', ue(0)*2+'001'+se(1)+se(-129)+'0')]:
+        reject_packet(folder, explicit, 'explicit B '+name, b_slice(1, ue(1), '1000'+bad))
+
+    # Two non-reference P pictures precede their IDR across the POC wrap.
+    def leading(poc, level):
+        header = ue(0)+ue(5)+ue(0)+f'0001{poc:04b}00'
+        weights = ue(0)*2+'1'+se(1)+se(level-40)+'1'+(se(1)+se(level-40))*2
+        return nal(1, pack(header+weights+se(0)+ue(1)+ue(1)+'1'))
+
+    leading_anchor = first.replace(pps(0), pps(0, 1), 1)
+    data = leading_anchor+leading(12, 12)+leading(14, 24)
+    compare_ordered_planes(folder / 'leading-p.mp4', data,
+                           b''.join(bytes([v])*384 for v in (12, 24, 40)))
+    reject_packet(folder, data, 'duplicate leading POC', leading(14, 30))
+    reject_packet(folder, leading_anchor, 'leading P after IDR', leading(2, 30))
     reject_packet(folder, anchors(8).replace(pps(0), pps(1), 1),
                   'explicit B weights without a table', b_slice(1, ue(1)))
     for name, packet in [
