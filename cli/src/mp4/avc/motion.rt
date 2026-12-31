@@ -152,13 +152,25 @@ pub fn decode(bits: &mut super::bits::Bits, src: &[u8], dst: &mut [u8], width: u
             if i+1 < count { run = bits.ue()?; }
             continue;
         }
-        if kind > 2 { return None; }
-        let bw = if kind == 2 { 2usize } else { 4usize };
-        let bh = if kind == 1 { 2usize } else { 4usize };
-        for part in 0..16/(bw*bh) {
-            let x = col*4+part*bw%4;
-            let top = row*4+(part*bw/4)*bh;
-            partition(bits, src, y, u, v, width, &mut vectors, x, top, bw, bh, skip)?;
+        // P_8x8 and P_8x8ref0 signal all four split modes before any vectors.
+        // With one active reference neither form carries reference indices.
+        let mut modes = [0usize;4];
+        let groups = if kind >= 3 { 4usize } else { 1usize };
+        if groups == 4 {
+            for k in 0..4 {
+                modes[k] = bits.ue()?;
+                if modes[k] > 3 { return None; }
+            }
+        } else { modes[0] = kind; }
+        let span = if groups == 4 { 2usize } else { 4usize };
+        for k in 0..groups {
+            let bw = if modes[k] & 2 != 0 { span/2 } else { span };
+            let bh = if modes[k] & 1 != 0 { span/2 } else { span };
+            for part in 0..(span*span)/(bw*bh) {
+                let x = col*4+(k%2)*2+part*bw%span;
+                let top = row*4+(k/2)*2+(part*bw/span)*bh;
+                partition(bits, src, y, u, v, width, &mut vectors, x, top, bw, bh, skip)?;
+            }
         }
         if !skip {
             context.inter(bits, y, u, v, width, col*16, row*16, &mut qp, offset)?;

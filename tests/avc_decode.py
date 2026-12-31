@@ -94,6 +94,7 @@ def check_decode(folder):
     check_mixed_motion(folder)
     check_p_filter(folder)
     check_partitions(folder)
+    check_subpartitions(folder)
     check_motion_rejections(folder)
 
 
@@ -449,6 +450,8 @@ def check_motion_rejections(folder):
         ('frame gap', p_slice(2, ue(1))),
         ('skip overflow', p_slice(1, ue(2))),
         ('trailing blocks', p_slice(1, ue(1) + ue(1))),
+        ('invalid subpartition', p_slice(1, ue(0) + ue(3) + ue(4))),
+        ('missing subpartition vectors', p_slice(1, ue(0) + ue(4) + ue(3)*4)),
         ('truncated partition', p_slice(1, ue(0) + ue(1) + '11')),
         ('truncated vector', p_slice(1, ue(0) + ue(0))),
         ('invalid pattern', p_slice(1, prefix + ue(48))),
@@ -511,3 +514,21 @@ def check_partitions(folder):
         stream += p_slice(frame, blocks)
     compare_motion(folder / 'partitions.mp4', stream, 5*6*384)
     print('Alternating 16x8 and 8x16 motion partitions match FFmpeg')
+
+
+def check_subpartitions(folder):
+    stream = motion_stream(3, 2) + motion_idr(6, 61)
+    rng = random.Random(74)
+    for frame in range(1, 5):
+        blocks = ''
+        for i in range(6):
+            # Rotate all four subpartition shapes through each quadrant.
+            modes = [(i+frame+k)%4 for k in range(4)]
+            blocks += ue(0) + ue(3+(frame+i)%2) + ''.join(map(ue, modes))
+            for mode in modes:
+                count = (1, 2, 2, 4)[mode]
+                blocks += ''.join(se(rng.randint(-12, 12)) for _ in range(2*count))
+            blocks += ue(0)
+        stream += p_slice(frame, blocks)
+    compare_motion(folder / 'subpartitions.mp4', stream, 5*6*384)
+    print('P_8x8 and P_8x8ref0 with every subpartition shape match FFmpeg')
