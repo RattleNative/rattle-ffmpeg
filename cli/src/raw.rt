@@ -61,6 +61,17 @@ fn interleave(u: &[u8], v: &[u8], uv: &mut [u8]) {
     }
 }
 
+// Each lane holds a horizontal pair. Widen the sum before rounding.
+#[inline(always)]
+fn average16(top: &[u8], bottom: &[u8]) -> u16x16 {
+    let a = u16x16::from_le_bytes(u8x32::from_slice(top));
+    let b = u16x16::from_le_bytes(u8x32::from_slice(bottom));
+    let mask = u16x16::splat(255);
+    let left = (a & mask) + (b & mask);
+    let right = (a >> u16x16::splat(8)) + (b >> u16x16::splat(8));
+    (left + right + u16x16::splat(2)) >> u16x16::splat(2)
+}
+
 // Average each 2x2 block once, rounding ties up.
 fn downsample(src: &[u8], width: usize, dst: &mut [u8]) {
     for row in 0..src.len() / (2 * width) {
@@ -75,14 +86,8 @@ fn downsample(src: &[u8], width: usize, dst: &mut [u8]) {
         }
         let line = &mut dst[row*(width/2)..];
         let mut column = 0usize;
-        // One 16-bit lane holds a pair of horizontal neighbors.
         while column + 16 <= width / 2 {
-            let a = u16x16::from_le_bytes(u8x32::from_slice(&top[column*2..]));
-            let b = u16x16::from_le_bytes(u8x32::from_slice(&bottom[column*2..]));
-            let mask = u16x16::splat(255);
-            let left = (a & mask) + (b & mask);
-            let right = (a >> u16x16::splat(8)) + (b >> u16x16::splat(8));
-            let avg = (left + right + u16x16::splat(2)) >> u16x16::splat(2);
+            let avg = average16(&top[column*2..], &bottom[column*2..]);
             avg.cast::<u8>().copy_to_slice(&mut line[column..]);
             column += 16;
         }
