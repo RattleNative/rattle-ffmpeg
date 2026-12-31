@@ -96,8 +96,14 @@ fn quantizer(q: u8, side: usize, offset: i64) -> i64 {
 // Visit macroblocks in raster order, filtering vertical edges first.
 pub fn plane(pixels: &mut [u8], stride: usize, side: usize, quantizers: &[u8],
              offset: i64, a: i64, b: i64, strengths: &[u8]) {
+    slice(pixels, stride, side, quantizers, offset, a, b, strengths, 0, quantizers.len(), false);
+}
+
+pub fn slice(pixels: &mut [u8], stride: usize, side: usize, quantizers: &[u8],
+             offset: i64, a: i64, b: i64, strengths: &[u8], first: usize,
+             end: usize, isolated: bool) {
     let cols = stride/side;
-    for index in 0..quantizers.len() {
+    for index in first..end {
         let x = index%cols;
         let y = index/cols;
         let start = (y*stride+x)*side;
@@ -109,7 +115,7 @@ pub fn plane(pixels: &mut [u8], stride: usize, side: usize, quantizers: &[u8],
                 (stride, 1usize, y, cols)
             };
             for k in 0..side/4 {
-                if k == 0 && pos == 0 { continue; }
+                if k == 0 && (pos == 0 || (isolated && index-neighbor < first)) { continue; }
                 let avg = if k == 0 {
                     (quantizer(quantizers[index-neighbor], side, offset)+q+1)/2
                 } else { q };

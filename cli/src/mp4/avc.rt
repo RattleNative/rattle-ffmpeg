@@ -130,21 +130,20 @@ pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Optio
         file.seek(SeekFrom::Start(p.pos)).ok()?;
         file.read_exact(&mut sample).ok()?;
         let mut cursor = 0usize;
-        let mut decoded = false;
+        let mut slices = Vec::new();
         while cursor < sample.len() {
             let nal = next_nal(&sample, width, &mut cursor)?;
             match nal[0] & 31 {
-                1 | 5 if !decoded => {
-                    picture.decode(nal)?;
-                    decoded = true;
+                1 | 5 if slices.len() < picture.capacity() => {
+                    slices.push(nal);
                 }
-                7 if !decoded && nal == &params[0][..] => (),
-                8 if !decoded => picture.replace_pps(nal)?,
+                7 if slices.is_empty() && nal == &params[0][..] => (),
+                8 if slices.is_empty() => picture.replace_pps(nal)?,
                 6 | 9 | 12 => (),
                 _ => return None,
             }
         }
-        if !decoded { return None; }
+        picture.assemble(&slices)?;
         picture.write(&mut output)?;
     }
     output.flush().ok()

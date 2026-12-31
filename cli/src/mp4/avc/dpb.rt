@@ -24,6 +24,11 @@ impl Buffer {
         &mut self.frames[0]
     }
 
+    pub fn replace_idr(&mut self, pixels: Vec<u8>) {
+        self.reset();
+        self.frames[0] = pixels;
+    }
+
     pub fn latest(&self) -> &[u8] {
         &self.frames[self.slots[0]]
     }
