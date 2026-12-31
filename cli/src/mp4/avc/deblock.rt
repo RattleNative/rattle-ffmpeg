@@ -228,7 +228,13 @@ pub fn field_strengths(grid: &[(i64,i64,u8)], counts: &[u8], pitch: usize) -> Ve
 fn edge_strengths(grid: &[(i64,i64,u8)], second: &[(i64,i64,u8)], counts: &[u8],
                   pitch: usize, field: bool) -> Vec<u8> {
     let mut result = Vec::new();
-    for index in 0..grid.len()/16 {
+    append_strengths(&mut result,grid,second,counts,pitch,field,0,grid.len()/16);
+    result
+}
+
+pub fn append_strengths(result: &mut Vec<u8>, grid: &[(i64,i64,u8)], second: &[(i64,i64,u8)],
+                        counts: &[u8], pitch: usize, field: bool, first: usize, end: usize) {
+    for index in first..end {
         let x = index%(pitch/4)*4;
         let y = index/(pitch/4)*4;
         for direction in 0..2 {
@@ -244,7 +250,6 @@ fn edge_strengths(grid: &[(i64,i64,u8)], second: &[(i64,i64,u8)], counts: &[u8],
             }
         }
     }
-    result
 }
 
 // Compare picture identities after reference list mapping. Mixed frame/field

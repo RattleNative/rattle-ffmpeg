@@ -157,13 +157,28 @@ pub fn predict_with_corner(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usi
 pub fn partition(dx: i64, dy: i64, src: &[u8], weights: &super::weight::Table, y: &mut [u8], u: &mut [u8],
              v: &mut [u8], width: usize, vectors: &mut [(i64,i64,u8)], x: usize,
              top: usize, bw: usize, bh: usize, skip: bool, tag: u8, first: usize, chroma_shift: i64) -> Option<()> {
+    let (mx,my) = vector(dx,dy,width,vectors,x,top,bw,bh,skip,tag,first)?;
+    compensate(src,weights,y,u,v,width,x,top,bw,bh,mx,my,tag,chroma_shift);
+    Some(())
+}
+
+pub fn vector(dx: i64, dy: i64, width: usize, vectors: &mut [(i64,i64,u8)], x: usize,
+              top: usize, bw: usize, bh: usize, skip: bool, tag: u8, first: usize) -> Option<(i64,i64)> {
     let (px,py) = predictor(vectors, width/4, x, top, bw, bh, skip, tag, first);
     let (mx,my) = if skip { (px,py) } else {
         if dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767 { return None; }
         (((px+dx+32768) & 65535)-32768, ((py+dy+32768) & 65535)-32768)
     };
     fill(vectors, width/4, x, top, bw, bh, (mx,my,tag));
-    let size = y.len();
+    Some((mx,my))
+}
+
+// A reference can cover a vertical window of the destination picture.
+// The caller adjusts my to the first luma line of that window.
+pub fn compensate(src: &[u8], weights: &super::weight::Table, y: &mut [u8], u: &mut [u8],
+                  v: &mut [u8], width: usize, x: usize, top: usize, bw: usize, bh: usize,
+                  mx: i64, my: i64, tag: u8, chroma_shift: i64) {
+    let size = src.len()/3*2;
     predict(&src[..size], y, width, x, top, bw, bh, 4, mx, my, false);
     predict(&src[size..size+size/4], u, width/2, x, top, bw, bh, 2, mx, my+chroma_shift, false);
     predict(&src[size+size/4..], v, width/2, x, top, bw, bh, 2, mx, my+chroma_shift, false);
@@ -171,7 +186,6 @@ pub fn partition(dx: i64, dy: i64, src: &[u8], weights: &super::weight::Table, y
     weights.apply(index, 0, y, width, x*4, top*4, bw*4, bh*4);
     weights.apply(index, 1, u, width/2, x*2, top*2, bw*2, bh*2);
     weights.apply(index, 2, v, width/2, x*2, top*2, bw*2, bh*2);
-    Some(())
 }
 
 pub fn decode(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: &[usize], weights: &super::weight::Table,
