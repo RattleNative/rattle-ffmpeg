@@ -66,6 +66,13 @@ fn downsample(src: &[u8], width: usize, dst: &mut [u8]) {
     for row in 0..src.len() / (2 * width) {
         let top = &src[row*2*width..];
         let bottom = &top[width..];
+        // FFmpeg n9.1 samples the lower row when chroma shrinks to a single row.
+        let top = if src.len() == 2 * width { bottom } else { top };
+        if width == 2 {
+            // The same single-output rule selects the right column.
+            dst[row] = ((top[1] as u16 + bottom[1] as u16 + 1) >> 1) as u8;
+            continue;
+        }
         let line = &mut dst[row*(width/2)..];
         let mut column = 0usize;
         // One 16-bit lane holds a pair of horizontal neighbors.

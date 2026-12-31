@@ -29,7 +29,7 @@ def compare_raw(w, h, mode):
 def check_raw(folder):
     for w, h in [(2, 2), (14, 10), (32, 16), (66, 18), (640, 360)]:
         compare_raw(w, h, 'nv12')
-    for w, h in [(16, 16), (20, 12), (64, 36), (132, 68), (640, 360)]:
+    for w, h in [(4, 4), (4, 16), (64, 4), (16, 16), (20, 12), (64, 36), (132, 68), (640, 360)]:
         compare_raw(w, h, 'yuv420p')
     for w, h in [(3, 3), (17, 11), (32, 16), (131, 65), (640, 360)]:
         compare_raw(w, h, 'yuv444p')
@@ -50,4 +50,4 @@ def check_raw(folder):
         result = subprocess.run([TOOL, *arguments(w, h)], input=b'', capture_output=True)
         if result.returncode != 2:
             raise AssertionError((w, h))
-    print('NV12, half-size YUV420p, and BT.709 YUV444p match FFmpeg for 5 frame sizes each')
+    print('NV12, half-size YUV420p, and BT.709 YUV444p match FFmpeg across 18 size and format cases')
