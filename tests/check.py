@@ -144,6 +144,9 @@ def check(folder, rounds):
     for name in ['video.mp4', 'signed.mp4', 'fast.mp4']:
         extract(folder / name, video=True)
     extract(folder / 'audio.m4a', valid=False, video=True)
+    check_clip(folder / "video.mp4", "0", "0.8", 0, 24)
+    check_clip(folder / "signed.mp4", "0.8", "1.6", 24, 72)
+    check_clip(folder / "fast.mp4", "2.56", "10", 72, 90)
     extract(folder / 'audio.m4a')
     extract(folder / 'fast.mp4')
     extract(folder / 'video.mp4', valid=False)
