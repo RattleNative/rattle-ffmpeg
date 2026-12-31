@@ -113,7 +113,7 @@ ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=3:d=1 \
 ffmpeg -v error -i main.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp main.yuv -
 ```
 
-The CABAC decoder handles Intra4x4 and Intra16x16 prediction in I and P pictures, including chroma residuals, cropping, and deblocking. Its probability tables follow ITU-T H.264 (August 2021), Tables 9-12 through 9-21, 9-44, and 9-45. P slices support all three CABAC initialization modes, including mixed skipped and coded macroblocks. CABAC I_PCM remains unsupported.
+The CABAC decoder handles Intra4x4 and Intra16x16 prediction in I and P pictures, including chroma residuals, cropping, and deblocking. Its probability tables follow ITU-T H.264 (August 2021), Tables 9-12 through 9-21, 9-44, and 9-45. P slices support all three CABAC initialization modes, including mixed skipped and coded macroblocks. CABAC I_PCM blocks preserve the raw planes and restart arithmetic decoding with the existing probability states.
 
 ### P pictures and short-term references
 
@@ -132,7 +132,7 @@ P pictures require consecutive reference frames. The decoder accepts a replaceme
 - The decoder uses the active reference count from the PPS or slice header. It supports short-term list reordering and selects a reference per partition. Subpartitions within an 8x8 region share its reference.
 - P slices support explicit weights and offsets for Y, Cb, and Cr. The decoder applies these per reference after motion interpolation and before adding residuals.
 - A single-slice all-skip P picture with identity weights shares the filtered pixels of the first picture in the current reference list. Other weights produce a separate picture. Both cases occupy a distinct position in the window.
-- P slices can mix P-skip, inter prediction, Intra4x4, and Intra16x16. Supported inter partitions include 16x16, 16x8, 8x16, and 8x8. Each 8x8 region can also split into 8x4, 4x8, or 4x4 subpartitions. PCM blocks in P slices remain unsupported.
+- P slices can mix P-skip, inter prediction, Intra4x4, and Intra16x16. Supported inter partitions include 16x16, 16x8, 8x16, and 8x8. Each 8x8 region can also split into 8x4, 4x8, or 4x4 subpartitions. CAVLC P slices still exclude PCM blocks.
 - The decoder filters P pictures before using them as references. It derives each edge strength from intra prediction, nonzero luma coefficients, reference picture changes, and motion vector differences. Tests compare filtered and unfiltered output at the one-pixel motion threshold on all three planes.
 - Motion compensation uses quarter-sample luma and eighth-sample chroma interpolation on the coded picture before cropping. Tests exercise all 64 chroma phases, frame number wraparound, reference resets, mixed skip runs, and malformed P slices.
 
@@ -178,7 +178,7 @@ ffmpeg -v error -i mbaff.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvi
 
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **28 of 28 complete streams** in the pinned subset. All 2,816 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **40 of 40 complete streams** in the pinned subset. All 4,010 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The extended run includes three additional CABAC streams that the decoder currently rejects. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 

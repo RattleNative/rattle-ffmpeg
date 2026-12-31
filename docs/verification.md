@@ -1,16 +1,26 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `6fae50c` with a fixed subset of 28 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `ece093e` with a fixed subset of 40 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 28 | 2,816 |
+| Complete byte match and upstream checksum match | 40 | 4,010 |
 | Rejected before successful completion | 0 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/4e52bd2/docs/fate-h264.json) credited 27 streams and 2,726 frames. Both runs used the same 28 inputs and upstream checksum files. All 27 previously passing streams retained their decoded SHA-256 digests.
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/d276950/docs/fate-h264.json) credited 28 streams and 2,816 frames. All 28 retained their decoded SHA-256 digests. The 12 new inputs add 1,194 frames.
 
-The newly passing PAFF stream, `CVPA1_TOSHIBA_B.264`, contains 42 frames and 48 complementary field pairs. The decoder reconstructs all 90 pictures in display order, including leading P pictures and temporal direct B pictures. Two generated 19-frame streams check frame and field reference conversion with and without cropping across picture order count wraps. A six-frame test uses known sample levels to check rounded B prediction against both fields and frames. Five invalid or unsupported variants check field pairing, picture order, and spatial direct rejection.
+| Added inputs | Streams | Frames |
+| --- | ---: | ---: |
+| CANL1 through CANL4 | 8 | 1,034 |
+| CACQP3 and CAQP1 | 2 | 100 |
+| CAPCM1 and CAPCMNL1 | 2 | 60 |
+
+The CAPCM streams exercise CABAC I_PCM blocks and end-of-sequence markers. A separate 16x16 fixture checks all 384 source bytes and rejects short planes, missing restart data, an invalid arithmetic offset, nonzero padding, and an end marker with extra payload.
+
+## Additional coverage
+
+The PAFF stream, `CVPA1_TOSHIBA_B.264`, contains 42 frames and 48 complementary field pairs. The decoder reconstructs all 90 pictures in display order, including leading P pictures and temporal direct B pictures. Two generated 19-frame streams check frame and field reference conversion with and without cropping across picture order count wraps. A six-frame test uses known sample levels to check rounded B prediction against both fields and frames. Five invalid or unsupported variants check field pairing, picture order, and spatial direct rejection.
 
 The two MBAFF streams `CVMA1_TOSHIBA_B` and `CVMANL1_TOSHIBA_B` start with two P pictures that follow the IDR in decode order and precede it in display order. Each ends with an end-of-stream NAL. A separate five-picture test checks the raw planes against known sample values for this ordering, a skipped top macroblock paired with a field-coded bottom macroblock, and a B picture averaging two references.
 
@@ -28,7 +38,7 @@ The generated tests also exercise both entropy modes with row-aligned slices, mi
 
 ## Reproduce the comparison
 
-Build from the repository root using the README instructions. The first comparison downloads about 14 MiB of media plus reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
+Build from the repository root using the README instructions. The first comparison downloads about 18 MiB of media plus reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
 
 ```sh
 ./build.sh
@@ -37,7 +47,19 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and exits successfully only when all 28 streams pass. The legacy `--regression` flag runs the same strict comparison.
+The last command writes `build/fate-h264.json` and exits successfully only when all 40 streams pass. The legacy `--regression` flag runs the same strict comparison.
+
+## Extended comparison
+
+Run `python3 tests/fate_h264.py --extended` to include the [three additional inputs](../tests/fate-h264-extra.sha256) evaluated during this expansion. The command writes `build/fate-h264-extended.json` separately. It applies the same checks and currently exits with status 1 because 40 of 43 streams pass.
+
+| Rejected input | Matching frames before rejection | Feature to investigate |
+| --- | ---: | --- |
+| CABAST3_Sony_E.jsv | 1 of 25 | Mixed I, P, and B slices in one picture |
+| CABASTBR3_Sony_B.jsv | 1 of 25 | Mixed slice types and reference B pictures |
+| CABREF3_Sand_D.264 | 0 of 50 | Field-coded CABAC pictures |
+
+These three inputs remain outside the default regression set. The extended comparison checks local FFmpeg against upstream checksums even when the native decoder emits no frames.
 
 ## What counts as a pass
 
