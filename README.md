@@ -107,7 +107,7 @@ ffmpeg -v error -i fixture.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp decoded.
 
 The middle command runs entirely in Rattle. Use `-` instead of `decoded.yuv` to pipe frames to another tool. Each frame contains the visible Y, U, and V planes after SPS cropping. Output has no audio, header, or timestamps. The decoder reads samples in decode order and emits supported pictures in display order without applying edit-list trimming.
 
-- Use one avc1 track, one initial SPS and PPS, 8-bit 4:2:0, and one picture per sample starting with an IDR picture. Progressive I and P pictures support picture order count types 0, 1, and 2. Coded width and height are limited to 8,192 each.
+- Use one avc1 track, one SPS and one or more picture parameter sets (PPS), 8-bit 4:2:0, and one picture per sample starting with an IDR picture. Progressive I and P pictures support picture order count types 0, 1, and 2. Coded width and height are limited to 8,192 each.
 - A CAVLC IDR slice can mix I_PCM, Intra16x16, and Intra4x4 macroblocks. The decoder supports vertical, horizontal, DC, and plane prediction for Intra16x16 and chroma, plus all nine Intra4x4 luma modes.
 - The decoder reads coded block patterns and uses neighboring coefficient counts to decode CAVLC residuals. It reconstructs luma and chroma DC and AC coefficients using inverse scaling and integer transforms. The CAVLC tables follow [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264/en) (August 2021), Tables 9-5 and 9-7 through 9-10.
 - The in-loop deblocking filter runs on the reconstructed Y, U, and V planes before cropping. It honors the slice alpha and beta offsets. Mode 1 disables filtering. Mode 2 filters edges within each slice and skips edges between slices. If the PPS omits filter controls, the decoder uses mode 0 with zero offsets.
@@ -142,7 +142,7 @@ ffmpeg -v error -i main.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp main.yuv -
 
 The CABAC decoder handles Intra4x4 and Intra16x16 prediction in I and P pictures, including chroma residuals, cropping, and deblocking. Its probability tables follow ITU-T H.264 (August 2021), Tables 9-12 through 9-23, 9-44, and 9-45. P slices support all three CABAC initialization modes, including mixed skipped and coded macroblocks. CABAC I_PCM blocks preserve the raw planes and restart arithmetic decoding with the existing probability states.
 
-### P pictures and short-term references
+### P pictures and reference management
 
 Generate one IDR picture followed by seven P pictures with up to three short-term references. Compare the decoded bytes with FFmpeg.
 
@@ -154,11 +154,20 @@ ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=8:d=1 \
 ffmpeg -v error -i motion.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp motion.yuv -
 ```
 
-Reference pictures require consecutive frame numbers. Baseline streams can include single-slice CAVLC non-reference P pictures with picture order count type 0. These pictures share the next reference frame number and appear in increasing display order without entering the reference buffer. The decoder accepts a replacement PPS before the first slice of a picture when both parameter set IDs match the configured stream. Non-IDR I pictures preserve earlier references. The decoded picture buffer retains up to 16 short-term pictures in a sliding window. Each IDR resets the window. Progressive CAVLC reference P pictures support constrained intra prediction. Long-term references and adaptive reference marking remain unsupported.
+The first slice selects a PPS by ID. All slices of the picture must use the same ID. A sample can add or replace a PPS before its first slice if the PPS refers to the configured SPS. Multiple PPS IDs use the sequential decoder.
+
+The decoded picture buffer retains up to 16 references. Each IDR resets the window. Reference pictures normally use consecutive frame numbers and sliding-window eviction. Progressive Baseline streams also support the following features.
+
+- Adaptive marking can remove short-term and long-term references, promote a picture to a long-term index, set the long-term limit, reset the buffer, or assign the current picture a long-term index. All slices must agree on the commands.
+- Signaled frame number gaps occupy reference list positions. Prediction from a missing picture fails.
+- Reference-only streams with explicit bottom field order counts can reorder up to 16 pending pictures. Use picture order count type 0 or type 1 with explicit deltas and equal top and bottom presentation times.
+- Single-slice CAVLC non-reference P pictures use picture order count type 0 without explicit bottom field counts. They share the next reference frame number and appear in increasing display order without entering the buffer.
+
+Progressive CAVLC reference P pictures also support constrained intra prediction.
 
 - The decoder uses the active reference count from the PPS or slice header. It supports short-term list reordering and selects a reference per partition. Subpartitions within an 8x8 region share its reference.
 - P slices support explicit weights and offsets for Y, Cb, and Cr. The decoder applies these per reference after motion interpolation and before adding residuals.
-- A single-slice all-skip P picture with identity weights shares the filtered pixels of the first picture in the current reference list. Other weights produce a separate picture. Both cases occupy a distinct position in the window.
+- With ordinary sliding-window marking, a single-slice all-skip P picture with identity weights shares the filtered pixels of the first picture in the current reference list. Other weights produce a separate picture. Both cases occupy a distinct position in the window.
 - P slices can mix P-skip, inter prediction, Intra4x4, and Intra16x16. Supported inter partitions include 16x16, 16x8, 8x16, and 8x8. Each 8x8 region can also split into 8x4, 4x8, or 4x4 subpartitions. CAVLC P slices still exclude PCM blocks.
 - The decoder filters P pictures before using them as references. It derives each edge strength from intra prediction, nonzero luma coefficients, reference picture changes, and motion vector differences. Tests compare filtered and unfiltered output at the one-pixel motion threshold on all three planes.
 - Motion compensation uses quarter-sample luma and eighth-sample chroma interpolation on the coded picture before cropping. Tests exercise all 64 chroma phases, frame number wraparound, reference resets, mixed skip runs, and malformed P slices.
@@ -207,7 +216,7 @@ ffmpeg -v error -i mbaff.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvi
 
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **96 of 96 complete streams** in the pinned subset. All 9,289 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The extended comparison includes 18 more streams that the decoder rejects. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **103 of 103 complete streams** in the pinned subset. All 11,001 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The extended comparison includes 11 more streams that the decoder rejects. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 

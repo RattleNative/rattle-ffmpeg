@@ -1,10 +1,10 @@
 {
   "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
   "upstream": "n7.1",
-  "decoder_sha256": "97dbe028630db1741b345929fcff21ab2272176e6a55d33705329c0dd33e014c",
-  "passed": 96,
-  "total": 96,
-  "passed_frames": 9289,
+  "decoder_sha256": "7d9b9ef3d41ac3c43678431a51bde72100e936a461597933b4f706308207027a",
+  "passed": 103,
+  "total": 103,
+  "passed_frames": 11001,
   "cases": [
     {
       "sample": "AUD_MW_E.264",
@@ -709,6 +709,24 @@
       "yuv_sha256": "f0701cf66f6f5085ea55d052eac5959ce95ab407dfe94b390bb018cc71d24745"
     },
     {
+      "sample": "MPS_MW_A.264",
+      "frames": 150,
+      "emitted_bytes": 5702400,
+      "exit_code": 0,
+      "matched_frames": 150,
+      "status": "pass",
+      "yuv_sha256": "df88687fbf9b4938473e3cb6bf4b8ae05ed8ac127b5782045771c5d1a58e4b1f"
+    },
+    {
+      "sample": "MR1_BT_A.h264",
+      "frames": 62,
+      "emitted_bytes": 2356992,
+      "exit_code": 0,
+      "matched_frames": 62,
+      "status": "pass",
+      "yuv_sha256": "006f1add133b34369942f5ccfd350152aecfb010a2e7254ce3d9ef89234f0028"
+    },
+    {
       "sample": "MR1_MW_A.264",
       "frames": 150,
       "emitted_bytes": 5702400,
@@ -716,6 +734,51 @@
       "matched_frames": 150,
       "status": "pass",
       "yuv_sha256": "b788efb703a124088facc6ecdeb9e9974079e9dba6002dce4b50c63764010600"
+    },
+    {
+      "sample": "MR2_MW_A.264",
+      "frames": 300,
+      "emitted_bytes": 11404800,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "efb48cd6ad4529dd1502666d6008a3e1f88fdbb676bf6d6db85de19139522b1a"
+    },
+    {
+      "sample": "MR2_TANDBERG_E.264",
+      "frames": 300,
+      "emitted_bytes": 11404800,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "cb272f4f536d25d4278e6b2ee06405f87e42ae20481fa3d9a0fba159954a3969"
+    },
+    {
+      "sample": "MR3_TANDBERG_B.264",
+      "frames": 300,
+      "emitted_bytes": 11404800,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "99d892b2e7a8fec99f922615b8fa438c7d088c0f7c8d47c1b8230eb3757a624d"
+    },
+    {
+      "sample": "MR4_TANDBERG_C.264",
+      "frames": 300,
+      "emitted_bytes": 11404800,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "f1427d7c68a684eec8d9a2fe95679e9a1bc2d8afaa28ca6894dbcbfd8ad51ee3"
+    },
+    {
+      "sample": "MR5_TANDBERG_C.264",
+      "frames": 300,
+      "emitted_bytes": 11404800,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "f1427d7c68a684eec8d9a2fe95679e9a1bc2d8afaa28ca6894dbcbfd8ad51ee3"
     },
     {
       "sample": "NL1_Sony_D.jsv",
