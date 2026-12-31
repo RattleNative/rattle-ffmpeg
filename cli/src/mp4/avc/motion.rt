@@ -70,6 +70,14 @@ pub fn predict_into(src: &[u8], width: usize, pitch: usize, dst: &mut [u8], stri
     let left = (col*unit) as i64 + (mx >> shift);
     let top = (row*unit) as i64 + (my >> shift);
     let rows = bh*unit;
+    if unit == 4 && span%8 == 0 && (fx != 0 || fy != 0) &&
+        left >= 2 && left+span as i64+3 <= w && top >= 2 && top+rows as i64+3 <= h {
+        for k in 0..span/8 {
+            super::interpolation::luma(src,pitch as usize,(top*pitch+left) as usize+8*k,
+                                       dst,stride,dst_at+8*k,rows,fx as usize,fy as usize,average);
+        }
+        return;
+    }
     if unit == 2 && span == 8 && (fx != 0 || fy != 0) && left >= 0 &&
         left+8 < w && top >= 0 && top+(rows as i64) < h {
         super::interpolation::chroma(src,pitch as usize,(top*pitch+left) as usize,

@@ -1,6 +1,6 @@
 // Eight adjacent pixels. The caller checks the entire filter footprint
 // against the coded dimensions before entering these kernels.
-use core::simd::prelude::{i16x8, u8x8};
+use core::simd::prelude::{i16x8, i32x8, u8x8, SimdOrd};
 
 #[inline(always)]
 fn load(src: &[u8], at: usize) -> i16x8 {
@@ -29,5 +29,70 @@ pub fn chroma(src: &[u8], pitch: usize, start: usize, dst: &mut [u8], stride: us
         let value = (ay*top + by*bottom + i16x8::splat(32)) >> i16x8::splat(6);
         store(dst,dst_at+j*stride,value,average);
         top = bottom;
+    }
+}
+
+// One six-tap pass is in [-2550,10710]. The diagonal pass needs wider
+// lanes and must not round or clip the intermediate horizontal results.
+#[inline(always)]
+fn taps(src: &[u8], at: usize, step: usize) -> i16x8 {
+    let a = load(src,at-2*step) + load(src,at+3*step);
+    let b = load(src,at-step) + load(src,at+2*step);
+    let c = load(src,at) + load(src,at+step);
+    a + i16x8::splat(20)*c - i16x8::splat(5)*b
+}
+
+#[inline(always)]
+fn clip(x: i16x8) -> i16x8 {
+    x.simd_max(i16x8::splat(0)).simd_min(i16x8::splat(255))
+}
+
+#[inline(always)]
+fn rounded(x: i16x8) -> i16x8 {
+    clip((x + i16x8::splat(16)) >> i16x8::splat(5))
+}
+
+#[inline(always)]
+fn mean(x: i16x8, y: i16x8) -> i16x8 {
+    (x + y + i16x8::splat(1)) >> i16x8::splat(1)
+}
+
+pub fn luma(src: &[u8], pitch: usize, start: usize, dst: &mut [u8], stride: usize,
+            dst_at: usize, rows: usize, fx: usize, fy: usize, average: bool) {
+    if fx != 0 && fy != 0 && (fx == 2 || fy == 2) {
+        // Slide the horizontal window by one row per output row.
+        let mut a = taps(src,start-2*pitch,1);
+        let mut b = taps(src,start-pitch,1);
+        let mut c = taps(src,start,1);
+        let mut d = taps(src,start+pitch,1);
+        let mut e = taps(src,start+2*pitch,1);
+        for j in 0..rows {
+            let at = start+j*pitch;
+            let f = taps(src,at+3*pitch,1);
+            let sum = (a+f).cast::<i32>() - i32x8::splat(5)*(b+e).cast::<i32>()
+                      + i32x8::splat(20)*(c+d).cast::<i32>();
+            let center = clip(((sum+i32x8::splat(512)) >> i32x8::splat(10)).cast::<i16>());
+            let value = if fx != 2 { mean(center,rounded(taps(src,at+fx/2,pitch))) }
+                        else if fy != 2 { mean(center,rounded(if fy == 1 { c } else { d })) }
+                        else { center };
+            store(dst,dst_at+j*stride,value,average);
+            a = b;
+            b = c;
+            c = d;
+            d = e;
+            e = f;
+        }
+        return;
+    }
+    for j in 0..rows {
+        let at = start+j*pitch;
+        let value = if fx != 0 && fy != 0 {
+            mean(rounded(taps(src,at+pitch*(fy/2),1)),rounded(taps(src,at+fx/2,pitch)))
+        } else {
+            let step = if fx == 0 { pitch } else { 1usize };
+            let half = rounded(taps(src,at,step));
+            if fx+fy == 2 { half } else { mean(half,load(src,at+step*((fx+fy)/2))) }
+        };
+        store(dst,dst_at+j*stride,value,average);
     }
 }
