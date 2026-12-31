@@ -147,6 +147,7 @@ fn pcm_plane(bits: &mut Bits, plane: &mut [u8], stride: usize,
 #[derive(Drop)]
 struct Header {
     first: usize,
+    whole: bool,
     idr: bool,
     inter: bool,
     identity: (usize,usize,usize,i64,usize),
@@ -221,13 +222,21 @@ impl Picture {
         }
     }
 
-    pub fn capacity(&self) -> usize { self.width*self.height/256 }
+    pub fn capacity(&self) -> usize { self.width*self.height/256 * (if self.fields { 2 } else { 1 }) }
 
     #[unconfined]
     fn assemble<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
         if nals.is_empty() || (self.mbaff && nals.len() != 1) { return None; }
         if !self.fields && nals.len() == 1 { return self.decode(nals[0]); }
-        let size = self.width*self.height;
+        let mut bits = payload(nals[0])?;
+        let mut h = self.header(nals[0], &mut bits)?;
+        if h.first != 0 { return None; }
+        if !self.fields { self.anchor(&h); }
+        let whole = h.whole;
+        let field = self.fields && !whole;
+        let frames = if whole && h.inter { Some(self.buffer.woven(self.width)?) } else { None };
+        let source = if let Some(view) = &frames { view } else { &self.buffer };
+        let size = self.width*self.height*(if whole { 2usize } else { 1usize });
         let mut next = super::intra::zeros(size*3/2);
         let (luma,chroma) = next.split_at_mut(size);
         let (u,v) = chroma.split_at_mut(size/4);
@@ -235,15 +244,11 @@ impl Picture {
         let mut quantizers = Vec::new();
         let mut filters = Vec::new();
         let mut filter = false;
-        let mut bits = payload(nals[0])?;
-        let mut h = self.header(nals[0], &mut bits)?;
-        if h.first != 0 { return None; }
-        if !self.fields { self.anchor(&h); }
         let mut vectors = Vec::new();
         let cabac = self.params.cabac;
         let mut grids = super::arithmetic::history(if cabac { size/256 } else { 0 }, h.inter);
         if h.inter && cabac && self.reorder() { self.colocated.resize(size/16,(0i16,0i16,0u8)); }
-        if self.fields && !h.inter { vectors.resize(size/16, (0i64,0i64,1u8)); }
+        if field && !h.inter { vectors.resize(size/16, (0i64,0i64,1u8)); }
         if h.inter && !cabac { vectors.resize(size/16, (0i64,0i64,0u8)); }
         for i in 1..nals.len()+1 {
             // Look ahead one NAL. The next start bounds this slice, and
@@ -251,7 +256,7 @@ impl Picture {
             let following = if i < nals.len() {
                 let mut data = payload(nals[i])?;
                 let other = self.header(nals[i], &mut data)?;
-                if other.idr != h.idr || other.inter != h.inter || other.identity != h.identity { return None; }
+                if other.whole != whole || other.idr != h.idr || other.inter != h.inter || other.identity != h.identity { return None; }
                 Some((data, other))
             } else { None };
             let end = if let Some(pair) = &following { pair.1.first } else { size/256 };
@@ -267,7 +272,7 @@ impl Picture {
             } else if h.inter {
                 let run = bits.ue()?;
                 let order = &h.order[..h.active];
-                super::motion::slice(&mut bits, &self.buffer, order, &h.weights, luma, u, v,
+                super::motion::slice(&mut bits, source, order, &h.weights, luma, u, v,
                                      self.width, run, h.qp, self.params.chroma_offset, h.first, end,
                                      &mut context, &mut vectors, &mut quantizers)?;
                 if self.reorder() {
@@ -283,7 +288,7 @@ impl Picture {
             filters.push((h.first,end,h.idc,h.a,h.b));
             if let Some((data, other)) = following { bits = data; h = other; }
         }
-        let strengths = if !filter { Vec::new() } else if self.fields {
+        let strengths = if !filter { Vec::new() } else if field {
             super::deblock::field_strengths(&vectors,context.luma_counts(),self.width/4)
         } else if cabac { grids.strengths(self.width) }
                         else { super::deblock::strengths(&vectors, context.luma_counts(), self.width/4) };
@@ -300,10 +305,11 @@ impl Picture {
             // order. Wait for a valid next anchor before releasing the pair.
             if !self.bottom && self.buffer.count() >= 2 { self.write_pair(output)?; }
             self.current_poc = h.identity.2;
-            self.bottom = !self.bottom;
+            self.bottom = field && !self.bottom;
         }
         self.next_frame = h.next_frame;
-        if h.idr { self.buffer.replace_idr(next); }
+        if whole { self.buffer.insert_frame(&next,self.width,h.idr); }
+        else if h.idr { self.buffer.replace_idr(next); }
         else { self.buffer.advance(Some(next), 0); }
         Some(())
     }
@@ -493,8 +499,10 @@ impl Picture {
         let slice = bits.ue()?;
         if bits.ue()? != self.params.pps { return None; }
         let frame = bits.take(self.frame_bits)?;
-        if self.fields {
-            if bits.take(1)? == 0 || (bits.take(1)? != 0) != self.bottom || (idr && self.bottom) {
+        let whole = self.fields && bits.take(1)? == 0;
+        if whole && self.bottom { return None; }
+        if self.fields && !whole {
+            if (bits.take(1)? != 0) != self.bottom || (idr && self.bottom) {
                 return None;
             }
             bits.bottom_field = Some(self.bottom);
@@ -514,13 +522,17 @@ impl Picture {
             let distance = (poc+modulus-self.current_poc)%modulus;
             if distance == 0 || distance > modulus/2 { return None; }
         }
-        let delta = if self.poc_delta || (self.mbaff && self.params.bottom_delta) { bits.se()? } else { 0i64 };
+        let delta = if self.poc_delta || ((self.mbaff || whole) && self.params.bottom_delta) { bits.se()? } else { 0i64 };
+        if whole && delta != 0 { return None; }
         let marking = if !idr {
             if self.max_refs == 0 || !self.params.allow_inter || Some(frame) != self.next_frame { return None; }
             if inter {
                 active = if bits.take(1)? != 0 { bits.ue()? + 1 } else { self.params.default_refs };
                 if active > 16 { return None; }
-                if self.fields {
+                if whole {
+                    if active > self.buffer.count()/2 || bits.take(1)? != 0 { return None; }
+                    for i in 0..active { order[i] = i; }
+                } else if self.fields {
                     if bits.take(1)? != 0 { return None; }
                     self.buffer.field_list(&mut order[..active],self.bottom)?;
                 } else if self.mbaff {
@@ -538,7 +550,7 @@ impl Picture {
             bits.take(2)?
         };
         let next_frame = if marking & 1 != 0 { None }
-                         else if self.fields && !self.bottom { Some(frame) }
+                         else if self.fields && !whole && !self.bottom { Some(frame) }
                          else { Some((frame+1) % (1usize << self.frame_bits)) };
         let identity = (frame,id,poc,delta,marking);
         let init = if inter && self.params.cabac { bits.ue()? } else { 0usize };
@@ -546,7 +558,7 @@ impl Picture {
         let qp = self.params.qp + bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let (idc, a, b) = filter_settings(bits, self.params.filter_control)?;
-        Some(Header { first, idr, inter, identity, next_frame, active, order, weights,
+        Some(Header { first, whole, idr, inter, identity, next_frame, active, order, weights,
                       qp, init, idc, a, b })
     }
 

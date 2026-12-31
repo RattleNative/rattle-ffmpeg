@@ -108,6 +108,7 @@ def check_decode(folder):
     check_b_order(folder)
     check_fields(folder)
     check_field_boundaries(folder)
+    check_paff_references(folder)
     check_mbaff_pairs(folder)
     check_mbaff_x264(folder)
     check_mbaff_inter(folder)
@@ -1323,3 +1324,25 @@ def check_mbaff_order(folder):
         if pipe.returncode != 1 or len(pipe.stdout)%768 or not expected.startswith(pipe.stdout):
             raise AssertionError(('MBAFF rejection emitted incorrect prefix', name))
     print('MBAFF leading P pictures, mixed skips, B averaging, and rejection checks passed')
+
+
+def check_paff_references(folder):
+    for crop in (False, True):
+        first, _ = field_stream(crop)
+        stream = first+field_p(0, 1, 1)
+        # The skipped frame references the woven pair. Both following fields
+        # must recover their own parity from that frame after window eviction.
+        for frame in range(1, 19):
+            n, poc = frame%16, (2*frame)%16
+            if frame%2:
+                header = ue(0)+ue(5)+ue(0)+f'{n:04b}0{poc:04b}'+'000'+se(0)+ue(1)
+                stream += nal(0x41, pack(header+ue(2)+'1'))
+            else:
+                stream += field_p(n, 0, poc)+field_p(n, 1, poc+1)
+        path = folder / f'paff-references-{crop}.mp4'
+        size = 14*20*3//2 if crop else 768
+        compare_motion(path, stream, 19*size)
+        actual = subprocess.check_output(command(path), timeout=10)
+        if actual != actual[:size]*19:
+            raise AssertionError(('PAFF reference conversion changed rows', crop))
+    print('PAFF reference conversions preserve both parities across crop and POC wraps')

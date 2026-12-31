@@ -101,3 +101,59 @@ impl Buffer {
         } else { self.slots[0] = shared; }
     }
 }
+
+// PAFF stores references as fields in reverse decode order. A frame slice
+// needs a view with the rows of each complete pair interleaved per plane.
+impl Buffer {
+    pub fn woven(&self, width: usize) -> Option<Buffer> {
+        if self.count%2 != 0 { return None; }
+        let mut frames = new(0,self.limit/2);
+        for i in 0..self.count/2 {
+            let slot = self.count-2-2*i;
+            let top = self.get(slot+1)?;
+            let bottom = self.get(slot)?;
+            let mut pixels = super::intra::zeros(top.len()*2);
+            for parity in 0..2 {
+                let field = if parity == 0 { top } else { bottom };
+                rows(&mut pixels,field,width,parity);
+            }
+            frames.advance(Some(pixels),0);
+        }
+        Some(frames)
+    }
+
+    pub fn insert_frame(&mut self, pixels: &[u8], width: usize, idr: bool) {
+        let size = pixels.len()/3*2;
+        for parity in 0..2 {
+            let mut field = super::intra::zeros(pixels.len()/2);
+            let mut plane = 0usize;
+            for divisor in [1usize,2,2].iter() {
+                let stride = width / *divisor;
+                let len = size / *divisor / *divisor;
+                for row in 0..len/stride/2 {
+                    let src = plane+(row*2+parity)*stride;
+                    let dst = plane/2+row*stride;
+                    field[dst..dst+stride].copy_from_slice(&pixels[src..src+stride]);
+                }
+                plane += len;
+            }
+            if idr && parity == 0 { self.replace_idr(field); }
+            else { self.advance(Some(field),0); }
+        }
+    }
+}
+
+fn rows(pixels: &mut [u8], field: &[u8], width: usize, parity: usize) {
+    let size = field.len()/3*2;
+    let mut plane = 0usize;
+    for divisor in [1usize,2,2].iter() {
+        let stride = width / *divisor;
+        let len = size / *divisor / *divisor;
+        for row in 0..len/stride {
+            let src = plane+row*stride;
+            let dst = plane*2+(row*2+parity)*stride;
+            pixels[dst..dst+stride].copy_from_slice(&field[src..src+stride]);
+        }
+        plane += len;
+    }
+}
