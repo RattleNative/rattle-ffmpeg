@@ -261,7 +261,7 @@ impl Picture {
         // Accumulate distances across POC wraps, keeping one entry per DPB slot.
         let modulus = 1usize << self.poc_bits;
         let gap = (self.current_poc+modulus-previous)%modulus;
-        self.displayed = if h.idr { 0 } else { self.displayed+gap };
+        self.displayed = if h.idr { modulus/2+1 } else { self.displayed+gap };
         for i in 1..16 {
             self.distances[16-i] = if h.idr { 0 } else { self.distances[15-i]+gap };
         }
@@ -423,10 +423,10 @@ impl Picture {
                 if bits.ue()? == 1 { return self.display_b(slices,output); }
             }
         }
-        // A leading P or B picture can precede an MBAFF IDR in display order.
-        // Keep that IDR pending until another reference sample or end of input.
-        let delay = self.mbaff || (self.reorder() && slices[0][0] & 31 != 5);
-        let keep = if !self.mbaff && delay && self.max_refs >= 3 { 1usize } else { 0usize };
+        // A leading non-reference picture can precede the IDR in display order.
+        let delay = self.mbaff || self.reorder();
+        let keep = if self.reorder() && self.max_refs >= 3 && self.buffer.count() >= 2 &&
+                      slices[0][0]&31 != 5 { 1usize } else { 0usize };
         self.drain(output,keep)?;
         if keep != 0 && self.pending != 0 && self.buffer.presentation(&self.distances)[0]+1 >= self.max_refs {
             return None;
@@ -625,6 +625,31 @@ impl Picture {
         self.write_pixels(output,&pixels)
     }
 
+    #[unconfined]
+    fn leading_p<W: Write + Drop>(&mut self, nal: &[u8], output: &mut W) -> Option<()> {
+        if self.pending != 1 || nal[0] != 1 || self.params.cabac || !self.params.allow_inter { return None; }
+        let mut bits = payload(nal)?;
+        bits.transform_mode = self.params.transform_mode;
+        if bits.ue()? != 0 || !matches!(bits.ue()?,0 | 5) || bits.ue()? != self.params.pps ||
+           Some(bits.take(self.frame_bits)?) != self.next_frame { return None; }
+        let modulus = 1usize << self.poc_bits;
+        let behind = (self.current_poc+modulus-bits.take(self.poc_bits)?)%modulus;
+        if behind == 0 || behind > modulus/2 || behind >= self.displayed { return None; }
+        let active = if bits.take(1)? != 0 { bits.ue()?+1 } else { self.params.default_refs };
+        if active != 1 || bits.take(1)? != 0 { return None; }
+        let mut weights = super::weight::identity();
+        if self.params.weighted { weights.read(&mut bits,1)?; }
+        let qp = self.params.qp+bits.se()?;
+        if qp < 0 || qp > 51 { return None; }
+        let (idc,a,b) = filter_settings(&mut bits,self.params.filter_control)?;
+        let run = bits.ue()?;
+        let mut pixels = super::intra::zeros(self.buffer.latest().len());
+        super::motion::decode(&mut bits,&self.buffer,&[0usize],&weights,&mut pixels,self.width,run,qp,
+                              self.params.chroma_offset,idc != 1,a,b,&mut [])?;
+        self.displayed = behind;
+        self.write_pixels(output,&pixels)
+    }
+
     // Non-reference B pictures may precede one or two pending anchors.
     // The picture order count is relative to the most recent reference, so
     // wraparound does not require an unbounded presentation queue.
@@ -633,6 +658,9 @@ impl Picture {
         if self.params.bipred == 2 && (self.fields || self.mbaff) { return None; }
         if self.fields { return self.display_paff(nals,output); }
         if self.mbaff && nals.len() == 1 { return self.display_mbaff(nals[0],output); }
+        if self.reorder() && self.buffer.count() == 1 && nals.len() == 1 {
+            return self.leading_p(nals[0],output);
+        }
         if !self.reorder() || self.buffer.count() < 2 || self.params.bipred == 1 ||
            !self.params.allow_inter { return None; }
         let mut slices = Vec::new();
