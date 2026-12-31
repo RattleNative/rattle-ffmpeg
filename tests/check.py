@@ -9,7 +9,7 @@ import tempfile
 from time import perf_counter_ns
 
 ROOT = Path(__file__).resolve().parents[1]
-FIELDS = 'stream=index,codec_type,codec_tag_string,width,height:format=size,duration'
+FIELDS = 'stream=index,time_base,codec_type,codec_tag_string,width,height:format=size,duration'
 
 
 def commands(path):

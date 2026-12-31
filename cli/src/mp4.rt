@@ -13,6 +13,7 @@ pub struct Movie {
 
 #[derive(Drop)]
 pub struct Track {
+    pub scale: u64,
     pub video: bool,
     pub tag: [u8; 4],
     pub width: u16,
@@ -75,6 +76,8 @@ fn child(file: &mut File, mut area: Region, name: &[u8]) -> Option<Region> {
 #[unconfined]
 fn track(file: &mut File, area: Region) -> Option<Track> {
     let media = child(file, area, b"mdia")?;
+    let mdhd = child(file, media, b"mdhd")?;
+    let (scale, _) = timing(file, mdhd)?;
     let mut h = [0u8; 12];
     let handler = child(file, media, b"hdlr")?;
     read(file, handler, &mut h)?;
@@ -93,7 +96,7 @@ fn track(file: &mut File, area: Region) -> Option<Track> {
     let mut data = [0u8; 28];
     read(file, entry, &mut data)?;
     Some(Track {
-        video, tag, table,
+        video, tag, table, scale,
         width: u16::from_be_bytes([data[24], data[25]]),
         height: u16::from_be_bytes([data[26], data[27]]),
     })

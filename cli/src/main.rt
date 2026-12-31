@@ -12,9 +12,9 @@ fn print_json(movie: &mp4::Movie) {
         let tag = std::str::from_utf8(&t.tag).unwrap();
         let comma = if i == 0 { "" } else { "," };
         if t.video {
-            println!("{}{{\"index\":{},\"codec_type\":\"{}\",\"codec_tag_string\":\"{}\",\"width\":{},\"height\":{}}}", comma, i, kind, tag, t.width, t.height);
+            println!("{}{{\"index\":{},\"time_base\":\"1/{}\",\"codec_type\":\"{}\",\"codec_tag_string\":\"{}\",\"width\":{},\"height\":{}}}", comma, i, t.scale, kind, tag, t.width, t.height);
         } else {
-            println!("{}{{\"index\":{},\"codec_type\":\"{}\",\"codec_tag_string\":\"{}\"}}", comma, i, kind, tag);
+            println!("{}{{\"index\":{},\"time_base\":\"1/{}\",\"codec_type\":\"{}\",\"codec_tag_string\":\"{}\"}}", comma, i, t.scale, kind, tag);
         }
     }
     println!("],\"format\":{{\"size\":\"{}\",\"duration\":\"{}.{:06}\"}}}}", movie.size, seconds + us / 1000000, us % 1000000);
