@@ -113,6 +113,18 @@ def check(folder, rounds):
     # mvhd duration and ffprobe's aggregate duration may differ for delayed tracks.
     compare_packets(delayed)
     data = av.read_bytes()
+    multi = folder / 'multi.mp4'
+    subprocess.run(ff + ['-i', av, '-map', '0:a', '-map', '0:a', '-c', 'copy', multi],
+                   check=True)
+    extract(multi, valid=False)
+    invalid = folder / 'invalid-audio.mp4'
+    esds = data.index(b'esds', data.index(b'moov'))
+    for offset, value in [(4, 1), (8, 9), (9, 127)]:
+        changed = bytearray(data)
+        changed[esds + offset] = value
+        invalid.write_bytes(changed)
+        extract(invalid, valid=False)
+    print('rejected multiple tracks, video only and 3 malformed audio descriptors')
     large = folder / 'large.mp4'
     # A sparse extended-size free box exercises 64-bit seeks without 4 GiB of I/O.
     with large.open('wb') as f:
