@@ -84,6 +84,7 @@ def check_high(folder):
             assert fraction and (float(fraction[1]) > 0) == (size == 128)
             actual = subprocess.check_output(command(path), timeout=10)
             assert len(actual) == 3*size*size*3//2 and actual == reference(path), path
+        check_truncated8(folder, cabac)
     print('High profile transform flags and 8x8 residuals match x264 I slices')
 
 
@@ -155,3 +156,25 @@ def check_inter8(folder, cabac, init, direct=None):
         first = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b), None)
         raise AssertionError((path.name, first, len(actual)))
     print(f'High profile inter frames match FFmpeg (CABAC={cabac}, init={init}, direct={direct})')
+
+
+def check_truncated8(folder, cabac):
+    # Shorten the final IDR inside its slice. Keep MP4 and NAL lengths
+    # consistent so the entropy decoder sees the truncated payload.
+    src = folder / f'high-x264-{cabac}-128-1.mp4'
+    data = bytearray(src.read_bytes())
+    report = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
+                                      'packet=pos,size', '-of', 'csv=p=0', src], text=True)
+    size, pos = map(int, report.splitlines()[-1].split(','))
+    entry = data.index(b'stsz', data.index(b'moov')) + 16 + 2*4
+    assert int.from_bytes(data[entry:entry+4], 'big') == size
+    assert int.from_bytes(data[pos:pos+4], 'big') == size-4 and data[pos+4] & 31 == 5
+    data[entry:entry+4] = (size//2).to_bytes(4, 'big')
+    data[pos:pos+4] = (size//2-4).to_bytes(4, 'big')
+    bad = folder / f'truncated8-{cabac}.mp4'
+    bad.write_bytes(data)
+    result = subprocess.run(command(bad), capture_output=True, timeout=10)
+    assert result.returncode == 1 and result.stdout == reference(src)[:2*128*128*3//2]
+    dest = bad.with_suffix('.yuv')
+    result = subprocess.run(command(bad, dest), capture_output=True, timeout=10)
+    assert result.returncode == 1 and not dest.exists()
