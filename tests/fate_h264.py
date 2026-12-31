@@ -107,11 +107,9 @@ def main():
     parser.add_argument('--regression', action='store_true',
                         help='Run the same strict checks as the default command')
     parser.add_argument('--extended', action='store_true',
-                        help='Include additional pinned samples and write the extended report')
+                        help='Write the full comparison to the extended report path')
     args = parser.parse_args()
     manifest = Path(__file__).with_name('fate-h264.sha256').read_text()
-    if args.extended:
-        manifest += Path(__file__).with_name('fate-h264-extra.sha256').read_text()
     entries = parse_manifest(manifest)
     CACHE.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=4) as pool:

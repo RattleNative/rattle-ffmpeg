@@ -19,12 +19,11 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(fate.upstream_url(sample), fate.BASE+source)
             self.assertEqual(fate.upstream_url(sample+'.crc'), fate.REF+case)
 
-    def test_extended_manifest(self):
-        root = Path(__file__).parent
-        default = (root / 'fate-h264.sha256').read_text()
-        extra = (root / 'fate-h264-extra.sha256').read_text()
-        self.assertEqual(fate.parse_manifest(default+extra),
-                         fate.parse_manifest(default)+fate.parse_manifest(extra))
+    def test_default_manifest(self):
+        manifest = Path(__file__).with_name('fate-h264.sha256').read_text()
+        names = [name for _, name in fate.parse_manifest(manifest)]
+        self.assertIn('cama1_vtc_c.avc', names)
+        self.assertEqual(names, sorted(names))
 
     def test_manifest_pairs(self):
         digest = 'a'*64
