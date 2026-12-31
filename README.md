@@ -126,7 +126,7 @@ The fast path preflights up to 2,048 video samples and 32 MiB of compressed vide
 
 The decoder supports progressive 8-bit 4:2:0 High profile I, P and non-reference B pictures with 4x4 and 8x8 luma transforms. Both CAVLC and CABAC support all nine Intra8x8 prediction modes. The frame scan and CABAC initialization follow [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264/en), Tables 8-14, 9-16 and 9-24.
 
-Use flat scaling, no transform bypass and equal Cb and Cr quantizer offsets. Progressive B pictures support implicit weights with the reference ordering described below. Disable hierarchical B pictures with `b-pyramid=none`. See the [decode benchmark](docs/decode-bench.md) for reproducible x264 inputs and single-thread and automatic FFmpeg comparisons.
+The decoder accepts flat, default, and custom 4x4 and 8x8 scaling lists in the sequence and picture parameter sets. Use equal Cb and Cr quantizer offsets and disable transform bypass. Progressive B pictures support explicit and implicit weights with the reference ordering described below. Disable hierarchical B pictures with `b-pyramid=none`. See the [decode benchmark](docs/decode-bench.md) for reproducible x264 inputs and single-thread and automatic FFmpeg comparisons.
 
 ### Main profile CABAC
 
@@ -165,7 +165,7 @@ P pictures require consecutive reference frames. The decoder accepts a replaceme
 
 ### Non-reference B pictures
 
-For progressive streams, the decoder supports spatial and temporal direct prediction with CAVLC in Main, Extended and High profiles and with CABAC in Main and High profiles. Use picture order count type 0, at least two short-term reference slots, default reference list ordering for B slices, and either unweighted or implicit weighted biprediction. Explicit B weights remain unsupported. Mixed CABAC pictures containing B slices can become short-term references when they arrive in display order between pending anchors. Pictures made entirely of reference B slices and hierarchical B prediction remain unsupported.
+For progressive streams, the decoder supports spatial and temporal direct prediction with CAVLC in Main, Extended and High profiles and with CABAC in Main and High profiles. Use picture order count type 0, at least two short-term reference slots, default reference list ordering for B slices, and unweighted, implicit, or explicit weighted biprediction. Explicit weights apply separately to luma, Cb, and Cr. A single-slice CAVLC P picture can precede the IDR in display order when it uses the IDR as its only reference. Mixed CABAC pictures containing B slices can become short-term references when they arrive in display order between pending anchors. Pictures made entirely of reference B slices and hierarchical B prediction remain unsupported.
 
 The decoder can hold up to two future reference pictures for display. B pictures must arrive in increasing display order. Each partition can use one reference list or the rounded average of both predictions. Temporal direct prediction scales the colocated motion vector using the distances between pictures. The decoder drains pending pictures at IDR boundaries and at the end of the stream.
 
@@ -207,7 +207,7 @@ ffmpeg -v error -i mbaff.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvi
 
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **49 of 49 complete streams** in the pinned subset. All 4,209 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **57 of 57 complete streams** in the pinned subset. All 4,959 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The extended run also checks three interlaced High profile streams that the decoder currently rejects. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 
