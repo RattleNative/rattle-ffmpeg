@@ -109,6 +109,7 @@ def check_decode(folder):
     check_fields(folder)
     check_field_boundaries(folder)
     check_mbaff_pairs(folder)
+    check_mbaff_x264(folder)
     check_reference_window(folder)
     check_multi(folder)
     check_reference_limit(folder)
@@ -1174,3 +1175,46 @@ def check_mbaff_pairs(folder):
     if reference(path) != expected:
         raise AssertionError('Mixed MBAFF prediction changed display rows')
     print('Horizontal MBAFF prediction preserves rows across both mixed boundaries')
+    # Patch one sample without changing MP4 offsets or sizes.
+    original = path.read_bytes()
+    target = packet[4:]
+    if original.count(target) != 1:
+        raise AssertionError('Missing MBAFF sample')
+    dest = folder / 'bad-pairs.yuv'
+    for name, index, mask in [('field picture', 2, 4), ('PCM alignment', 5, 1),
+                              ('missing stop bit', -1, target[-1])]:
+        damaged = bytearray(target)
+        damaged[index] ^= mask
+        path.write_bytes(original.replace(target, damaged))
+        for output in (dest, '-'):
+            result = subprocess.run(command(path, output), capture_output=True, timeout=5)
+            if result.returncode != 1 or dest.exists() or result.stdout:
+                raise AssertionError(('bad MBAFF sample accepted', name))
+
+
+def check_mbaff_x264(folder):
+    for size, order, options in [('16x32', 'tff', 'deblock=0,0'),
+                                 ('96x64', 'bff', 'no-deblock=1'),
+                                 ('192x108', 'tff', 'deblock=2,1'),
+                                 ('720x480', 'tff', 'deblock=0,0')]:
+        path = folder / f'mbaff-{size}.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                        f'testsrc2=s={size}:r=4:d=1', '-vf', f'interlace=scan={order}:lowpass=off',
+                        '-c:v', 'libx264', '-profile:v', 'main', '-crf', '23', '-x264-params',
+                        f'threads=1:keyint=1:cabac=0:{order}=1:{options}', path],
+                       check=True, timeout=15)
+        trace = subprocess.run(['ffmpeg', '-v', 'info', '-i', path, '-c', 'copy',
+                                '-bsf:v', 'trace_headers', '-f', 'null', '-'],
+                               check=True, capture_output=True, text=True, timeout=15)
+        lines = trace.stderr.splitlines()
+        for field, value in [('mb_adaptive_frame_field_flag', 1), ('field_pic_flag', 0),
+                             ('disable_deblocking_filter_idc', int(options == 'no-deblock=1'))]:
+            if {int(line.split()[-1]) for line in lines if f' {field} ' in line} != {value}:
+                raise AssertionError(('unexpected MBAFF header', size, field))
+        width, height = map(int, size.split('x'))
+        actual = subprocess.check_output(command(path), timeout=10)
+        if len(actual) != width*height*3 or actual != reference(path):
+            raise AssertionError(('MBAFF picture mismatch', size))
+        if size == '192x108' and actual == reference(path, 'all'):
+            raise AssertionError('MBAFF fixture did not exercise filtering')
+    print('MBAFF I pictures match FFmpeg across cropping, field orders, and filter settings')
