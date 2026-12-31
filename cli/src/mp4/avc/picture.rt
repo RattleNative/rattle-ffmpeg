@@ -12,6 +12,7 @@ pub struct Picture {
     bottom: bool,
     pending_field: Vec<u8>,
     pending_b: bool,
+    paired: [bool;2],
     previous_top: Vec<(i16,i16,u8)>,
     previous_bottom: Vec<(i16,i16,u8)>,
     left: usize,
@@ -86,7 +87,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let factor = if interlaced { 2usize } else { 1usize };
     if width > 8192 || height*factor > 8192 { return None; }
     // Separate fields use one DPB entry per field. MBAFF stores full frames.
-    if interlaced && (profile != 77 || (poc_bits == 0 && (mbaff || cycle.is_none())) || (fields && (refs == 0 || refs > 8))) {
+    if interlaced && ((profile != 77 && (profile != 100 || mbaff)) || (poc_bits == 0 && (mbaff || cycle.is_none())) || (fields && (refs == 0 || refs > 8))) {
         return None;
     }
     let direct8 = s.take(1)? != 0;
@@ -105,7 +106,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let top = if mbaff { top*2 } else { top };
     let buffer = super::dpb::new(width * height * 3 / 2, if fields { refs*2 } else { refs });
     Some(Picture { width, height, fields, mbaff, mb_motion: Vec::new(), bottom: false, pending_field: Vec::new(), pending_b: false,
-                   previous_top: Vec::new(), previous_bottom: Vec::new(), left, top, visible_width, visible_height,
+                   paired: [false;2], previous_top: Vec::new(), previous_bottom: Vec::new(), left, top, visible_width, visible_height,
                    frame_bits, poc_bits, poc_delta, cycle, profile, sps: id, max_refs: refs,
                    direct8, pending: 0, older_motion: Vec::new(), current_poc: 0,
                    displayed: 0, distances: [0usize;16], colocated: Vec::new(),
@@ -374,6 +375,9 @@ impl Picture {
             if !self.bottom {
                 let keep = if !h.idr && self.max_refs >= 3 && self.buffer.count() >= 4 { 1usize } else { 0usize };
                 self.drain_pairs(output,keep)?;
+                // Equal top and bottom POCs do not imply frame coding.
+                self.paired[1] = self.paired[0];
+                self.paired[0] = field;
                 if self.pending != 0 {
                     core::mem::swap(&mut self.previous_top,&mut self.colocated);
                     core::mem::swap(&mut self.previous_bottom,&mut self.older_motion);
@@ -514,6 +518,8 @@ impl Picture {
     fn paff_slice(&self, nal: &[u8]) -> Option<(super::bidirectional::Slice,usize)> {
         if self.bottom || self.buffer.count() < 2 || nal[0] != 1 || !self.params.allow_inter { return None; }
         let mut bits = payload(nal)?;
+        bits.transform_mode = self.params.transform_mode;
+        bits.scaling = self.params.scaling;
         let first = bits.ue()?;
         let kind = bits.ue()?;
         let is_b = matches!(kind,1 | 6);
@@ -530,7 +536,8 @@ impl Picture {
         if !field && self.params.bottom_delta && bits.se()? != 0 { return None; }
         let modulus = self.field_modulus();
         let behind = (self.current_poc+modulus-poc)%modulus;
-        if behind <= self.distances[1] || behind > modulus/2 || behind >= self.displayed { return None; }
+        if behind <= self.distances[1] || behind > modulus/2 || behind > self.displayed ||
+           (behind == self.displayed && !(bottom && self.profile == 100)) { return None; }
 
         let spatial = is_b && bits.take(1)? != 0;
         if spatial && !field { return None; }
@@ -573,7 +580,7 @@ impl Picture {
                    other.first <= slices[i-1].first || other.first >= pixels.len()/384 { return None; }
                 slices.push(other);
             }
-            let paired = self.distances[2*future-1] != self.distances[2*future-2];
+            let paired = self.paired[future-1];
             if !paired {
                 for item in slices.iter() { if item.spatial { return None; } }
             }
@@ -820,7 +827,7 @@ impl Picture {
         if self.fields && !idr {
             let modulus = self.field_modulus();
             let distance = (poc+modulus-self.current_poc)%modulus;
-            if distance == 0 || distance > modulus/2 { return None; }
+            if (distance == 0 && !(self.bottom && self.profile == 100)) || distance > modulus/2 { return None; }
         }
         let delta = if (self.poc_delta && !self.fields) || ((self.mbaff || whole) && self.params.bottom_delta) { bits.se()? } else { 0i64 };
         if whole && delta != 0 { return None; }
