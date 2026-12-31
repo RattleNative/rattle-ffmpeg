@@ -22,6 +22,26 @@ uv run tests/preview_bench.py /path/to/hls.js/dist/hls.min.js --hls > hls-30.csv
 uv run tests/preview_bench.py /path/to/hls.js/dist/hls.min.js --hls --long > hls-300.csv
 ```
 
+## 長片索引與記憶體
+
+用 `tests/hls_bench.py` 比較兩個 Rattle 版本，先逐檔比對 SHA-256，再交替執行。Linux 本機讀取已快取的來源，寫入 tmpfs，沒有 fsync。時間包含 CLI 啟動，首段每 0.2 ms 輪詢。RSS 取自 Linux wait4，短工作可能包含啟動器的記憶體高水位，20 MiB 左右的數字只能當上限參考。
+
+* 索引改為線性合併驗證，免排序與複製。一小時低碼率合成片（灰色畫面加靜音，約 5.5 MiB）用來隔離 sample 數量的影響。e70fb2e 到 d9fb57b，七輪中位數的首段從 15.36 降到 5.81 ms，整支 CPU 從 70.78 降到 61.31 ms。1,802 個檔案全部吻合。
+* 改用固定 256 KiB 緩衝區複製媒體。用 300 秒 1080p 測資，d9fb57b 到 dd0744c，四輪中位數，正常兩秒分段 CPU 從 66.40 降到 64.99 ms，152 個檔案吻合。另用 120 秒大分段施壓，峰值 RSS 從 104.31 降到 20.73 MiB，CPU 從 112.91 降到 67.55 ms，五個檔案全部吻合。這個記憶體差幅只適用於大分段。
+
+先保留舊版執行檔為 `build/prior`，再建置新版。用同一台機器重跑兩版，第一輪驗證輸出，不計入統計。
+
+```sh
+ffmpeg -v error -f lavfi -i color=c=gray:s=320x180:r=30 -f lavfi -i anullsrc=r=48000:cl=stereo \
+  -t 3600 -c:v libx264 -preset ultrafast -g 60 -threads 4 -c:a aac build/hour.mp4
+python tests/hls_bench.py build/hour.mp4 --reference build/prior
+ffmpeg -v error -f lavfi -i testsrc2=size=1920x1080:rate=30 -f lavfi -i sine=frequency=440:sample_rate=48000 \
+  -t 30 -c:v libx264 -preset veryfast -crf 21 -g 60 -sc_threshold 0 -c:a aac -ac 2 -b:a 128k build/clip.mp4
+ffmpeg -v error -stream_loop 9 -i build/clip.mp4 -c copy build/long.mp4
+python tests/hls_bench.py build/long.mp4 --reference build/prior --rounds 4
+python tests/hls_bench.py build/long.mp4 --reference build/prior --rounds 4 --interval 120
+```
+
 ## 先前基準實驗（a17fa3f）
 
 以 manekineko 5a592a23fbd 的預覽工作為基準，包含批次轉檔和直接播放。這次只測預覽，沒有改線上服務。
