@@ -22,6 +22,12 @@ uv run tests/preview_bench.py /path/to/hls.js/dist/hls.min.js --hls > hls-30.csv
 uv run tests/preview_bench.py /path/to/hls.js/dist/hls.min.js --hls --long > hls-300.csv
 ```
 
+## 首幀時間戳複測
+
+新版腳本用 `requestVideoFrameCallback` 回傳的 `metadata.mediaTime` 記錄 `position_s`，用來檢查第一個顯示畫格在影片中的位置。舊 CSV 使用回呼當下的播放時鐘 `currentTime`，兩者的數值不能直接比較。`first_s` 仍是從啟動工作到瀏覽器回報首幀的經過時間。
+
+[30 秒影片複測紀錄](hls-30-media-time.csv) 中，FFmpeg 和 Rattle 各跑十輪，首幀的媒體時間都是 0.06667 秒。首幀等待時間中位數分別為 96.15 ms 和 62.13 ms。EVENT 測試允許首段發布花費 60 秒，發布後允許封裝工作再執行 300 秒，逾時會終止並回收子程序。
+
 ## 最佳化後的瀏覽器複測
 
 用 3892de0 再跑相同的 300 秒素材，兩個程式各十輪。[原始紀錄](hls-300-optimized.csv) 的中位數如下。

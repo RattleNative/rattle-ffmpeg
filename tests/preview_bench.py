@@ -82,7 +82,7 @@ HLS = [
 PLAY = """async url => {
     const v = document.querySelector('video');
     const frame = new Promise((resolve, reject) => {
-        v.requestVideoFrameCallback(() => resolve(v.currentTime));
+        v.requestVideoFrameCallback((_, metadata) => resolve(metadata.mediaTime));
         v.onerror = () => reject(v.error.message);
         setTimeout(() => reject('frame timeout'), 15000);
         if (url.endsWith('.m3u8')) {
