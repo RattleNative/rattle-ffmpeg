@@ -1,10 +1,14 @@
-// Convert length-prefixed avc1 samples to an H.264 Annex B byte stream.
+// Read length-prefixed avc1 samples for stream copy or native decoding.
+mod bits;
+mod intra;
+mod picture;
+
 use super::{Movie, Track, child, packets, read};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 #[unconfined]
-fn config(file: &mut File, track: &Track) -> Option<(usize, Vec<u8>, Vec<Vec<u8>>)> {
+fn config(file: &mut File, track: &Track) -> Option<(usize, Vec<Vec<u8>>)> {
     if &track.tag[..] != b"avc1" { return None; }
     let mut entry = track.entry;
     if entry.end - entry.start < 78 { return None; }
@@ -17,7 +21,6 @@ fn config(file: &mut File, track: &Track) -> Option<(usize, Vec<u8>, Vec<Vec<u8>
     read(file, area, &mut buf)?;
     let width = (buf[4] & 3) as usize + 1;
     if buf[0] != 1 || width == 3 { return None; }
-    let mut sets = Vec::new();
     let mut params = Vec::new();
     let mut cursor = 5usize;
     for kind in 7u8..9u8 {
@@ -30,13 +33,11 @@ fn config(file: &mut File, track: &Track) -> Option<(usize, Vec<u8>, Vec<Vec<u8>
             let size = u16::from_be_bytes([buf[cursor], buf[cursor+1]]) as usize;
             cursor += 2;
             if size == 0 || size > len - cursor || buf[cursor] & 0x9f != kind { return None; }
-            sets.extend_from_slice(b"\x00\x00\x00\x01");
-            sets.extend_from_slice(&buf[cursor..cursor+size]);
             params.push(buf[cursor..cursor+size].to_vec());
             cursor += size;
         }
     }
-    Some((width, sets, params))
+    Some((width, params))
 }
 
 fn next_nal<'a>(sample: &'a [u8], width: usize, at: &mut usize) -> Option<&'a [u8]> {
@@ -77,7 +78,12 @@ fn convert(sample: &[u8], width: usize, sets: &[u8], output: &mut Vec<u8>) -> Op
 #[unconfined]
 pub fn extract<W: Write + Drop>(output: W, file: &mut File, movie: &Movie) -> Option<()> {
     let stream = packets::select(movie, true)?;
-    let (width, sets, _) = config(file, &movie.tracks[stream])?;
+    let (width, params) = config(file, &movie.tracks[stream])?;
+    let mut sets = Vec::new();
+    for param in params.iter() {
+        sets.extend_from_slice(b"\x00\x00\x00\x01");
+        sets.extend_from_slice(param);
+    }
     let index = packets::ordered(file, movie, stream, 64 * 1024 * 1024)?;
     let mut input = io::BufReader::new(file);
     let mut out = io::BufWriter::new(output);
@@ -95,17 +101,15 @@ pub fn extract<W: Write + Drop>(output: W, file: &mut File, movie: &Movie) -> Op
     }
     out.flush().ok()
 }
-mod bits;
-mod picture;
+
 
 #[unconfined]
 pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Option<()> {
     let stream = packets::select(movie, true)?;
     let track = &movie.tracks[stream];
-    let (width, _, params) = config(file, track)?;
-    let mut picture = picture::configure(&params)?;
+    let (width, params) = config(file, track)?;
+    let mut picture = picture::configure(&params, track.width as usize, track.height as usize)?;
     let mut output = io::BufWriter::new(sink);
-    if picture.visible_width != track.width as usize || picture.visible_height != track.height as usize { return None; }
     let index = packets::ordered(file, movie, stream, 64 * 1024 * 1024)?;
     let mut sample = Vec::new();
     for p in index.iter() {
@@ -133,4 +137,3 @@ pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Optio
     }
     output.flush().ok()
 }
-mod intra;

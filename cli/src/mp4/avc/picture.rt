@@ -8,8 +8,8 @@ pub struct Picture {
     height: usize,
     left: usize,
     top: usize,
-    pub visible_width: usize,
-    pub visible_height: usize,
+    visible_width: usize,
+    visible_height: usize,
     frame_bits: usize,
     poc_bits: usize,
     pps: usize,
@@ -18,7 +18,7 @@ pub struct Picture {
     pixels: Vec<u8>,
 }
 
-pub fn configure(sets: &[Vec<u8>]) -> Option<Picture> {
+pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize) -> Option<Picture> {
     if sets.len() != 2 { return None; }
     let mut s = payload(&sets[0])?;
     if s.take(8)? != 66 { return None; }
@@ -44,6 +44,7 @@ pub fn configure(sets: &[Vec<u8>]) -> Option<Picture> {
     if left + right >= width || top + bottom >= height { return None; }
     let visible_width = width - left - right;
     let visible_height = height - top - bottom;
+    if visible_width != expected_width || visible_height != expected_height { return None; }
     if s.take(1)? == 0 { s.finish()?; } // VUI does not affect raw sample values.
 
     let mut p = payload(&sets[1])?;
