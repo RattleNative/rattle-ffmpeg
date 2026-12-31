@@ -106,6 +106,7 @@ def check_decode(folder):
         for cabac in (0, 1):
             check_b_frames(folder, direct, cabac)
     check_b_order(folder)
+    check_fields(folder)
     check_reference_window(folder)
     check_multi(folder)
     check_reference_limit(folder)
@@ -1052,3 +1053,52 @@ def check_bad_b_slices(path, first_frame):
         if pipe.returncode != 1 or pipe.stdout not in (b'', first_frame):
             raise AssertionError(('partial B picture emitted', path, name))
     print('Malformed B slices leave no incomplete picture or output file')
+
+
+def field_stream(crop):
+    # Each sample contains a 16x16 field. The frame has 32 luma rows.
+    window = '1'+ue(0)+ue(1)+ue(1)+ue(2) if crop else '0'
+    sps = bytes([77, 0x40, 30]) + pack(ue(0)*4+ue(2)+'0'+ue(0)*2+'001'+window+'01')
+    pps = pack(ue(0)*2+'00'+ue(0)*3+'000'+ue(0)*3+'1001')
+    first = nal(0x67, sps)+nal(0x68, pps)
+    header = ue(0)+ue(7)+ue(0)+'000010'+ue(0)+'000000'+se(0)+ue(1)+ue(25)
+    planes = [bytes(base+8*y+x for y in range(side) for x in range(side))
+              for base, side in [(16, 16), (40, 8), (144, 8)]]
+    first += nal(0x65, pack(header)+b''.join(planes)+b'\x80')
+    return first, planes
+
+
+def field_p(frame, bottom, poc, block=None):
+    header = ue(0)+ue(5)+ue(0)+f'{frame:04b}1{bottom}{poc:04b}'
+    # Default list 0 selects the same parity when available.
+    active = '0' if block is None else '1'+ue(1)
+    data = ue(1) if block is None else block
+    return nal(0x41, pack(header+active+'00'+se(0)+ue(1)+data+'1'))
+
+
+def check_fields(folder):
+    for crop in (False, True):
+        first, planes = field_stream(crop)
+        stream = first + field_p(0, 1, 1)
+        # Select bottom 0 explicitly for top 1, then use same-parity P-skip.
+        opposite = ue(0)+ue(0)+'0'+se(0)*2+ue(0)
+        stream += field_p(1, 0, 2, opposite)+field_p(1, 1, 3)
+        expected = bytearray()
+        for pair in range(2):
+            for plane, side in zip(planes, (16, 8, 8)):
+                # The linear chroma ramp advances by two at a quarter-row shift.
+                bottom = [value+2 if side == 8 and i < 56 else value
+                          for i, value in enumerate(plane)]
+                top = list(plane)
+                if side == 8 and pair:
+                    top = [(3*value+bottom[i-8 if i >= 8 else i]+2)//4
+                           for i, value in enumerate(bottom)]
+                unit = side//8 if crop else 0
+                for row in range(unit, side-2*unit):
+                    for field in (top, bottom):
+                        expected.extend(field[row*side:(row+1)*side-unit])
+        path = folder / f'fields-{crop}.mp4'
+        compare_motion(path, stream, len(expected))
+        if reference(path) != expected:
+            raise AssertionError(('unexpected field weaving or chroma phase', crop))
+    print('Field pairs match independent chroma interpolation, weaving, and crop expectations')
