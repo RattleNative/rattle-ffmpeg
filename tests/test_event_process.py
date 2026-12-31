@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -39,6 +40,38 @@ class EventTests(unittest.TestCase):
         with self.assertRaises(subprocess.TimeoutExpired), self.stalled():
             pass
         self.assertIsNotNone(self.child.returncode)
+
+    def test_late_success_is_reaped_during_playback(self):
+        # Without concurrent supervision this process would exit successfully
+        # before the browser returns and wait(timeout=0) would accept it.
+        args = [sys.executable, '-c', """
+import os, sys, time
+from pathlib import Path
+folder = Path(sys.argv[1])
+(folder / 'pid').write_text(str(os.getpid()))
+(folder / 's0.m4s').write_bytes(b'fragment')
+(folder / 'index.m3u8').touch()
+time.sleep(0.4)
+(folder / 'late-success').touch()
+""", str(self.folder)]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            with event_process(args, self.folder, 0.001, 2, 0.05):
+                pid = int((self.folder / 'pid').read_text())
+                time.sleep(0.6)
+                self.assertFalse((self.folder / 'late-success').exists())
+                with self.assertRaises(ChildProcessError):
+                    os.waitpid(pid, os.WNOHANG)
+
+    def test_slow_playback_allows_timely_completion(self):
+        args = [sys.executable, '-c', """
+import sys
+from pathlib import Path
+folder = Path(sys.argv[1])
+(folder / 's0.m4s').write_bytes(b'fragment')
+(folder / 'index.m3u8').touch()
+""", str(self.folder)]
+        with event_process(args, self.folder, 0.001, 2, 0.2):
+            time.sleep(0.3)
 
     def test_playback_failure_reaps_packager(self):
         self.publish()
