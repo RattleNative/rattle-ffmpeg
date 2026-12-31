@@ -116,7 +116,9 @@ The middle command runs entirely in Rattle. Use `-` instead of `decoded.yuv` to 
 
 ### High profile subset
 
-The decoder accepts progressive 8-bit 4:2:0 High profile streams with 4x4 transforms, flat scaling, no transform bypass and equal Cb and Cr quantizer offsets. Both CAVLC and CABAC use the existing prediction and filtering paths. If the PPS enables 8x8 transforms, only I slices that select 4x4 or 16x16 prediction are supported. Actual 8x8 blocks are rejected. The HLS writer can copy such streams without decoding them.
+The decoder supports progressive 8-bit 4:2:0 High profile I, P and non-reference B pictures with 4x4 and 8x8 luma transforms. Both CAVLC and CABAC support all nine Intra8x8 prediction modes. The frame scan and CABAC initialization follow [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264/en), Tables 8-14, 9-16 and 9-24.
+
+Use flat scaling, no transform bypass and equal Cb and Cr quantizer offsets. B pictures require unweighted biprediction and the reference ordering described below. Ordinary x264 defaults can enable unsupported weighted or hierarchical B pictures. See the [decode benchmark](docs/decode-bench.md) for reproducible x264 inputs and single-thread and automatic FFmpeg comparisons.
 
 ### Main profile CABAC
 
