@@ -13,13 +13,10 @@ pub struct Picture {
     frame_bits: usize,
     poc_bits: usize,
     poc_delta: bool,
-    pps: usize,
-    qp: i64,
-    chroma_offset: i64,
-    filter_control: bool,
-    cabac: bool,
+    profile: usize,
+    sps: usize,
     max_refs: usize,
-    default_refs: usize,
+    params: Parameters,
     next_frame: Option<usize>,
     buffer: super::dpb::Buffer,
 }
@@ -66,13 +63,32 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     if visible_width != expected_width || visible_height != expected_height { return None; }
     if s.take(1)? == 0 { s.finish()?; } // VUI does not affect raw sample values.
 
-    let mut p = payload(&sets[1])?;
+    let params = parameters(&sets[1], profile, id)?;
+    let buffer = super::dpb::new(width * height * 3 / 2, refs);
+    Some(Picture { width, height, left, top, visible_width, visible_height,
+                   frame_bits, poc_bits, poc_delta, profile, sps: id, max_refs: refs,
+                   params, next_frame: None, buffer })
+}
+
+#[derive(Drop)]
+struct Parameters {
+    pps: usize,
+    qp: i64,
+    chroma_offset: i64,
+    filter_control: bool,
+    cabac: bool,
+    default_refs: usize,
+    allow_inter: bool,
+}
+
+fn parameters(nal: &[u8], profile: usize, id: usize) -> Option<Parameters> {
+    let mut p = payload(nal)?;
     let pps = p.ue()?;
     if pps > 255 || p.ue()? != id { return None; }
     let cabac = p.take(1)? == 1;
     if (cabac && profile != 77) || p.take(1)? != 0 || p.ue()? != 0 { return None; }
     let default_refs = p.ue()? + 1;
-    p.ue()?;
+    if default_refs > 32 || p.ue()? >= 32 { return None; }
     let weighted = p.take(1)?;
     p.take(2)?;
     let qp = 26 + p.se()?;
@@ -84,11 +100,8 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let constrained = p.take(1)?;
     if p.take(1)? != 0 { return None; }
     p.finish()?;
-    let buffer = super::dpb::new(width * height * 3 / 2, refs);
-    let max_refs = if weighted == 0 && constrained == 0 { refs } else { 0 };
-    Some(Picture { width, height, left, top, visible_width, visible_height,
-                   frame_bits, poc_bits, poc_delta, pps, qp, chroma_offset, filter_control, cabac,
-                   max_refs, default_refs, next_frame: None, buffer })
+    Some(Parameters { pps, qp, chroma_offset, filter_control, cabac, default_refs,
+                      allow_inter: weighted == 0 && constrained == 0 })
 }
 
 fn pcm_plane(bits: &mut Bits, plane: &mut [u8], stride: usize,
@@ -101,6 +114,15 @@ fn pcm_plane(bits: &mut Bits, plane: &mut [u8], stride: usize,
 }
 
 impl Picture {
+    // A replacement PPS takes effect before the next slice. Its sequence and
+    // picture parameter set IDs must still identify the configured stream.
+    pub fn replace_pps(&mut self, nal: &[u8]) -> Option<()> {
+        let params = parameters(nal, self.profile, self.sps)?;
+        if params.pps != self.params.pps { return None; }
+        self.params = params;
+        Some(())
+    }
+
     #[unconfined]
     pub fn write<W: Write + Drop>(&self, output: &mut W) -> Option<()> {
         if self.width == self.visible_width && self.height == self.visible_height {
@@ -125,18 +147,18 @@ impl Picture {
         let idr = nal[0] & 31 == 5;
         if bits.ue()? != 0 { return None; }
         let slice = bits.ue()?;
-        if bits.ue()? != self.pps { return None; }
+        if bits.ue()? != self.params.pps { return None; }
         let frame = bits.take(self.frame_bits)?;
         let inter = matches!(slice, 0 | 5);
         let mut active = 1usize;
         let mut order = [0usize;16];
         if !idr {
-            if self.max_refs == 0 || Some(frame) != self.next_frame { return None; }
+            if self.max_refs == 0 || !self.params.allow_inter || Some(frame) != self.next_frame { return None; }
             // Output stays in decode order. POC does not select short-term P references.
             bits.take(self.poc_bits)?;
             if self.poc_delta { bits.se()?; }
             if inter {
-                active = if bits.take(1)? != 0 { bits.ue()? + 1 } else { self.default_refs };
+                active = if bits.take(1)? != 0 { bits.ue()? + 1 } else { self.params.default_refs };
                 if active > 16 { return None; }
                 self.buffer.list(&mut bits, &mut order[..active], 1usize << self.frame_bits)?;
             } else if !matches!(slice, 2 | 7) { return None; }
@@ -149,14 +171,14 @@ impl Picture {
             bits.take(1)?;
             self.next_frame = if bits.take(1)? == 0 { Some(1) } else { None };
         }
-        let init = if inter && self.cabac { bits.ue()? } else { 0usize };
+        let init = if inter && self.params.cabac { bits.ue()? } else { 0usize };
         if init > 2 { return None; }
-        let mut qp = self.qp + bits.se()?;
+        let mut qp = self.params.qp + bits.se()?;
         if qp < 0 || qp > 51 { return None; }
-        let idc = if self.filter_control { bits.ue()? } else { 0 };
+        let idc = if self.params.filter_control { bits.ue()? } else { 0 };
         if idc > 2 { return None; }
         // With one slice, mode 2 has no inter-slice boundaries to skip.
-        let (a, b) = if self.filter_control && idc != 1 {
+        let (a, b) = if self.params.filter_control && idc != 1 {
             (2*bits.se()?, 2*bits.se()?)
         } else { (0i64, 0i64) };
         if a < -12 || a > 12 || b < -12 || b > 12 { return None; }
@@ -164,7 +186,7 @@ impl Picture {
         let size = self.width * self.height;
         if inter {
             // An all-skip picture reuses every filtered sample. All edge strengths are zero.
-            if self.cabac {
+            if self.params.cabac {
                 let mut dec = super::cabac::start_p(&mut bits, qp, init)?;
                 let mut leading = 0usize;
                 while dec.bin(&mut bits, 11)? != 0 {
@@ -179,7 +201,7 @@ impl Picture {
                 let mut next = super::intra::zeros(size*3/2);
                 let (luma, chroma) = next.split_at_mut(size);
                 let (u,v) = chroma.split_at_mut(size/4);
-                super::arithmetic::decode(&mut bits, luma, u, v, self.width, qp, self.chroma_offset,
+                super::arithmetic::decode(&mut bits, luma, u, v, self.width, qp, self.params.chroma_offset,
                                          &mut quantizers, Some(&self.buffer), &order[..active],
                                          dec, leading, idc != 1, a, b)?;
                 self.buffer.advance(Some(next), 0);
@@ -195,7 +217,7 @@ impl Picture {
             let mut next = Vec::new();
             next.resize(self.buffer.latest().len(), 0u8);
             super::motion::decode(&mut bits, &self.buffer, &order[..active], &mut next, self.width, run, qp,
-                                  self.chroma_offset, idc != 1, a, b)?;
+                                  self.params.chroma_offset, idc != 1, a, b)?;
             self.buffer.advance(Some(next), 0);
             return Some(());
         }
@@ -207,9 +229,9 @@ impl Picture {
         };
         let (luma, chroma) = pixels.split_at_mut(size);
         let (u, v) = chroma.split_at_mut(size/4);
-        if self.cabac {
+        if self.params.cabac {
             let dec = super::cabac::start(&mut bits, qp)?;
-            super::arithmetic::decode(&mut bits, luma, u, v, self.width, qp, self.chroma_offset,
+            super::arithmetic::decode(&mut bits, luma, u, v, self.width, qp, self.params.chroma_offset,
                                       &mut quantizers, None, &[], dec, 0, false, a, b)?;
         } else {
             let mut context = super::intra::context(size);
@@ -218,7 +240,7 @@ impl Picture {
                     let kind = bits.ue()?;
                     if kind != 25 {
                         context.reconstruct(&mut bits, luma, u, v, self.width, col*16, row*16,
-                                            kind, &mut qp, self.chroma_offset)?;
+                                            kind, &mut qp, self.params.chroma_offset)?;
                         if idc != 1 { quantizers.push(qp as u8); }
                         continue;
                     }
@@ -236,8 +258,8 @@ impl Picture {
         // Intra prediction needs unfiltered neighbors throughout reconstruction.
         if idc != 1 {
             super::deblock::plane(luma, self.width, 16, &quantizers, 0, a, b, &[]);
-            super::deblock::plane(u, self.width/2, 8, &quantizers, self.chroma_offset, a, b, &[]);
-            super::deblock::plane(v, self.width/2, 8, &quantizers, self.chroma_offset, a, b, &[]);
+            super::deblock::plane(u, self.width/2, 8, &quantizers, self.params.chroma_offset, a, b, &[]);
+            super::deblock::plane(v, self.width/2, 8, &quantizers, self.params.chroma_offset, a, b, &[]);
         }
         if !idr { self.buffer.advance(Some(next), 0); }
         Some(())

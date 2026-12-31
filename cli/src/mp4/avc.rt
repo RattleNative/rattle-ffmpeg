@@ -138,7 +138,7 @@ pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Optio
                     decoded = true;
                 }
                 7 if !decoded && nal == &params[0][..] => (),
-                8 if !decoded && nal == &params[1][..] => (),
+                8 if !decoded => picture.replace_pps(nal)?,
                 6 | 9 | 12 => (),
                 _ => return None,
             }
