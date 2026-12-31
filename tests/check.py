@@ -75,6 +75,36 @@ def remux(path):
     print('MP4 packet hashes and timing match', path.name)
 
 
+def padded_chunks(path):
+    """Insert unreferenced bytes between chunks of the generated two-track fixture."""
+    data = bytearray(path.read_bytes())
+    mdat = data.index(b'mdat') - 4
+    moov = data.index(b'moov') - 4
+    entries = []
+    cursor = moov
+    for _ in range(2):
+        table = data.index(b'stco', cursor)
+        count, = struct.unpack_from('>I', data, table + 8)
+        cursor = table + 12 + count * 4
+        for entry in range(table + 12, cursor, 4):
+            pos, = struct.unpack_from('>I', data, entry)
+            entries.append((pos, entry))
+    gap = b'unreferenced-padding' * 16384
+    split = sorted(entries)[len(entries) // 2][0]
+    for pos, entry in entries:
+        if pos >= split:
+            struct.pack_into('>I', data, entry, pos + len(gap))
+    size, = struct.unpack_from('>I', data, mdat)
+    struct.pack_into('>I', data, mdat, size + len(gap))
+    data[split:split] = gap
+    padded = path.with_name('padded.mp4')
+    padded.write_bytes(data)
+    remux(padded)
+    if padded.with_suffix('.copy.mp4').read_bytes() != path.with_suffix('.copy.mp4').read_bytes():
+        raise AssertionError('remux retained unreferenced padding')
+    check_clip(padded, '0.95', '0.5', 24, 48)
+
+
 def compare(path):
     ours, ref = [json.loads(subprocess.check_output(cmd, timeout=10)) for cmd in commands(path)]
     if ours != ref:
@@ -128,6 +158,7 @@ def check(folder, rounds):
     check_outputs(av)
     extract(av)
     remux(av)
+    padded_chunks(av)
     for start, length in [("-1", "1"), ("0", "0"), ("x", "1"), ("1", "0.0000001"),
                           ("", "1"), ("1", "9223372036854775808")]:
         reject_clip(av, start, length, 2)
