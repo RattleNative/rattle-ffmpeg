@@ -35,11 +35,19 @@ def parse_manifest(text):
     return [(digest, name) for name, digest in entries.items()]
 
 
+def upstream_url(name):
+    sample = name.removesuffix('.crc')
+    frext = sample.startswith(('Freh', 'FREXT'))
+    if name.endswith('.crc'):
+        return REF + ('frext-' if frext else '') + Path(sample).stem.lower()
+    return BASE + ('FRext/' if frext else '') + sample
+
+
 def checked_file(entry):
     digest, name = entry
     target = CACHE / name
     if not target.exists():
-        url = REF + name.split('.')[0].lower() if name.endswith('.crc') else BASE + name
+        url = upstream_url(name)
         with urlopen(url, timeout=60) as response:
             data = response.read()
         if sha256(data).hexdigest() != digest:
@@ -99,9 +107,11 @@ def main():
     parser.add_argument('--regression', action='store_true',
                         help='Run the same strict checks as the default command')
     parser.add_argument('--extended', action='store_true',
-                        help='Run all pinned streams and write the extended report')
+                        help='Include pinned interlaced High profile streams')
     args = parser.parse_args()
     manifest = Path(__file__).with_name('fate-h264.sha256').read_text()
+    if args.extended:
+        manifest += Path(__file__).with_name('fate-h264-extra.sha256').read_text()
     entries = parse_manifest(manifest)
     CACHE.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
