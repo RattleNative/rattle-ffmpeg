@@ -73,7 +73,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     if p.take(1)? != 0 { return None; }
     p.finish()?;
     let buffer = super::dpb::new(width * height * 3 / 2, refs);
-    let max_refs = if poc_bits == 0 && weighted == 0 && constrained == 0 { refs } else { 0 };
+    let max_refs = if weighted == 0 && constrained == 0 { refs } else { 0 };
     Some(Picture { width, height, left, top, visible_width, visible_height,
                    frame_bits, poc_bits, pps, qp, chroma_offset, filter_control, cabac,
                    max_refs, default_refs, next_frame: None, buffer })
@@ -110,18 +110,23 @@ impl Picture {
     pub fn decode(&mut self, nal: &[u8]) -> Option<()> {
         if nal[0] & 0x60 == 0 { return None; }
         let mut bits = payload(nal)?;
-        let inter = nal[0] & 31 == 1;
+        let idr = nal[0] & 31 == 5;
         if bits.ue()? != 0 { return None; }
         let slice = bits.ue()?;
         if bits.ue()? != self.pps { return None; }
         let frame = bits.take(self.frame_bits)?;
+        let inter = matches!(slice, 0 | 5);
         let mut active = 1usize;
         let mut order = [0usize;16];
-        if inter {
-            if self.max_refs == 0 || !matches!(slice, 0 | 5) || Some(frame) != self.next_frame { return None; }
-            active = if bits.take(1)? != 0 { bits.ue()? + 1 } else { self.default_refs };
-            if active > 16 { return None; }
-            self.buffer.list(&mut bits, &mut order[..active], 1usize << self.frame_bits)?;
+        if !idr {
+            if self.max_refs == 0 || Some(frame) != self.next_frame { return None; }
+            // Output stays in decode order. POC does not select short-term P references.
+            bits.take(self.poc_bits)?;
+            if inter {
+                active = if bits.take(1)? != 0 { bits.ue()? + 1 } else { self.default_refs };
+                if active > 16 { return None; }
+                self.buffer.list(&mut bits, &mut order[..active], 1usize << self.frame_bits)?;
+            } else if !matches!(slice, 2 | 7) { return None; }
             if bits.take(1)? != 0 { return None; } // Sliding-window marking only.
             self.next_frame = Some((frame+1) % (1usize << self.frame_bits));
         } else {
@@ -164,7 +169,13 @@ impl Picture {
             self.buffer.advance(Some(next), 0);
             return Some(());
         }
-        let (luma, chroma) = self.buffer.reset().split_at_mut(size);
+        // Non-IDR I pictures preserve earlier short-term references.
+        let mut next = Vec::new();
+        let pixels = if idr { self.buffer.reset() } else {
+            next.resize(size*3/2, 0u8);
+            &mut next[..]
+        };
+        let (luma, chroma) = pixels.split_at_mut(size);
         let (u, v) = chroma.split_at_mut(size/4);
         if self.cabac {
             super::arithmetic::decode(&mut bits, luma, u, v, self.width, qp, self.chroma_offset,
@@ -197,6 +208,7 @@ impl Picture {
             super::deblock::plane(u, self.width/2, 8, &quantizers, self.chroma_offset, a, b, &[]);
             super::deblock::plane(v, self.width/2, 8, &quantizers, self.chroma_offset, a, b, &[]);
         }
+        if !idr { self.buffer.advance(Some(next), 0); }
         Some(())
     }
 }
