@@ -3,39 +3,13 @@
 use super::bits::Bits;
 
 fn dc_level(bits: &mut Bits, chroma: bool) -> Option<i64> {
-    // coeff_token for TotalCoeff=0 or TotalCoeff=1 (Table 9-5).
-    let trailing = if chroma {
-        if bits.take(1)? == 1 { true }
-        else {
-            if bits.take(1)? == 1 { return Some(0); }
-            if bits.take(4)? != 7 { return None; }
-            false
-        }
-    } else {
-        if bits.take(1)? != 0 { return Some(0); }
-        if bits.take(1)? != 0 { true }
-        else {
-            if bits.take(4)? != 5 { return None; }
-            false
-        }
-    };
-    let level = if trailing {
-        if bits.take(1)? == 0 { 1i64 } else { -1i64 }
-    } else {
-        let mut prefix = 0usize;
-        while bits.take(1)? == 0 {
-            prefix += 1;
-            if prefix > 19 { return None; }
-        }
-        let code = if prefix < 14 { prefix }
-            else if prefix == 14 { 14 + bits.take(4)? }
-            else { 30 + (1usize << (prefix-3)) - 4096 + bits.take(prefix-3)? };
-        let magnitude = (code / 2 + 2) as i64;
-        if code % 2 == 0 { magnitude } else { -magnitude }
-    };
-    // Only the first coefficient of the DC transform is present.
-    if bits.take(1)? != 1 { return None; }
-    Some(level)
+    let mut values = [0i64;16];
+    let max = if chroma { 4 } else { 16 };
+    super::cavlc::block(bits, 0, max, &mut values)?;
+    for i in 1..16 {
+        if values[i] != 0 { return None; }
+    }
+    Some(values[0])
 }
 
 pub fn reconstruct(bits: &mut Bits, plane: &mut [u8], stride: usize,
