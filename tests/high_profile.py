@@ -28,6 +28,7 @@ def promote(stream, extension):
 
 
 def check_high(folder):
+    check_scaling_lists(folder)
     check_prediction(folder)
     check_pipeline(folder)
     check_post_idr_slots(folder)
@@ -308,3 +309,26 @@ def check_preflight_byte_limit(folder):
         if extra:
             assert b'AVC preflight: reading samples' not in result.stderr
         assert result.returncode == 0 and result.stdout == expected
+
+
+def check_scaling_lists(folder):
+    # x264 writes these lists in the PPS. Verify the encoder kept the request.
+    custom = ','.join(str(8+i) for i in range(16))
+    for cabac in (0, 1):
+        for label, option in [('default', 'cqm=jvt'), ('custom', 'cqm4iy='+custom)]:
+            path = folder / f'scaling-{label}-{cabac}.mp4'
+            subprocess.run([
+                'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=128x80:r=8:d=1',
+                '-c:v', 'libx264', '-qp', '23', '-profile:v', 'high', '-x264-params',
+                f'threads=1:ref=2:bframes=0:weightp=0:psy=0:8x8dct=1:cabac={cabac}:{option}',
+                path], check=True, timeout=10)
+            trace = subprocess.run(['ffmpeg', '-v', 'info', '-i', path, '-c', 'copy',
+                                    '-bsf:v', 'trace_headers', '-f', 'null', '-'],
+                                   capture_output=True, text=True, check=True, timeout=10).stderr
+            assert re.search(r'pic_scaling_matrix_present_flag\s+1 = 1', trace), label
+            if label == 'custom':
+                assert 'delta_scale[15]' in trace
+            expected = reference(path)
+            assert len(expected) == 8*128*80*3//2
+            assert subprocess.check_output(command(path), timeout=10) == expected, (label, cabac)
+    print('High profile default and custom picture scaling lists match FFmpeg')
