@@ -154,6 +154,23 @@ struct Header {
     b: i64,
 }
 
+pub fn intra_block(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
+                   width: usize, col: usize, row: usize, qp: &mut i64, offset: i64,
+                   context: &mut super::intra::Context) -> Option<u8> {
+    let kind = bits.ue()?;
+    if kind != 25 {
+        context.reconstruct(bits, luma, u, v, width, col*16, row*16, kind, qp, offset)?;
+        return Some(*qp as u8);
+    }
+    // PCM uses zero for filtering and preserves the running QP.
+    context.pcm(width, col, row);
+    bits.align()?;
+    pcm_plane(bits, luma, width, col*16, row*16, 16)?;
+    pcm_plane(bits, u, width/2, col*8, row*8, 8)?;
+    pcm_plane(bits, v, width/2, col*8, row*8, 8)?;
+    Some(0)
+}
+
 fn intra_slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
                width: usize, first: usize, end: usize, mut qp: i64, offset: i64,
                context: &mut super::intra::Context, quantizers: &mut Vec<u8>) -> Option<()> {
@@ -161,20 +178,7 @@ fn intra_slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
     for i in first..end {
         let col = i%(width/16);
         let row = i/(width/16);
-        let kind = bits.ue()?;
-        if kind != 25 {
-            context.reconstruct(bits, luma, u, v, width, col*16, row*16,
-                                kind, &mut qp, offset)?;
-            quantizers.push(qp as u8);
-            continue;
-        }
-        // PCM uses zero for filtering and preserves the running QP.
-        quantizers.push(0u8);
-        context.pcm(width, col, row);
-        bits.align()?;
-        pcm_plane(bits, luma, width, col*16, row*16, 16)?;
-        pcm_plane(bits, u, width/2, col*8, row*8, 8)?;
-        pcm_plane(bits, v, width/2, col*8, row*8, 8)?;
+        quantizers.push(intra_block(bits,luma,u,v,width,col,row,&mut qp,offset,context)?);
     }
     bits.finish()
 }
