@@ -1,0 +1,107 @@
+"""Generate local media, check probe output and optionally time both CLIs."""
+import argparse
+import json
+from pathlib import Path
+from statistics import median
+import struct
+import subprocess
+import tempfile
+from time import perf_counter_ns
+
+ROOT = Path(__file__).resolve().parents[1]
+FIELDS = 'stream=index,codec_type,codec_tag_string,width,height:format=size,duration'
+
+
+def commands(path):
+    return [[ROOT / 'build/rffprobe', path],
+            ['ffprobe', '-v', 'error', '-show_entries', FIELDS, '-of', 'json', path]]
+
+
+def compare(path):
+    ours, ref = [json.loads(subprocess.check_output(cmd, timeout=10)) for cmd in commands(path)]
+    if ours != ref:
+        raise AssertionError((path, ours, ref))
+    print('match', path.name)
+
+
+def reject(path):
+    result = subprocess.run(commands(path)[0], capture_output=True, timeout=3)
+    if result.returncode != 1 or result.stdout:
+        raise AssertionError((path, result))
+
+
+def bench(pair, rounds):
+    times = [[], []]
+    for iteration in range(rounds + 2):
+        for i in ((0, 1) if iteration % 2 == 0 else (1, 0)):
+            start = perf_counter_ns()
+            subprocess.run(pair[i], stdout=subprocess.DEVNULL, check=True)
+            elapsed = perf_counter_ns() - start
+            if iteration >= 2:
+                times[i].append(elapsed / 1e6)
+    ours, ref = map(median, times)
+    print(f'{rounds} warm runs, median wall time including process launch')
+    print(f'rffprobe {ours:.3f} ms, ffprobe {ref:.3f} ms, ratio {ref/ours:.2f}x')
+
+
+def check(folder, rounds):
+    av = folder / 'movie.mp4'
+    ff = ['ffmpeg', '-nostdin', '-v', 'error']
+    subprocess.run(ff + ['-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=3',
+                         '-f', 'lavfi', '-i', 'sine=d=3', '-c:v', 'libx264',
+                         '-threads', '2', '-c:a', 'aac', av], check=True)
+    compare(av)
+    for name, flags in [('audio.m4a', ['-vn']), ('video.mp4', ['-an']),
+                        ('fast.mp4', ['-movflags', '+faststart']),
+                        ('fragmented.mp4', ['-movflags', 'frag_keyframe+empty_moov'])]:
+        path = folder / name
+        subprocess.run(ff + ['-i', av, '-c', 'copy', *flags, path], check=True)
+        if name == 'fragmented.mp4':
+            reject(path)
+        else:
+            compare(path)
+
+    data = av.read_bytes()
+    large = folder / 'large.mp4'
+    # A sparse extended-size free box exercises 64-bit seeks without 4 GiB of I/O.
+    with large.open('wb') as f:
+        moov = data.index(b'moov') - 4
+        f.write(data[:moov])
+        f.write(struct.pack('>I4sQ', 1, b'free', 2**32))
+        f.seek(moov + 2**32)
+        f.write(data[moov:])
+        f.write(struct.pack('>I4s', 0, b'free'))
+    compare(large)
+    tail = data.index(b'mvhd')
+    # Expand creation time, modification time and duration for mvhd v1.
+    v1 = bytearray(data)
+    for start in [data.index(b'moov') - 4, tail - 4]:
+        length, = struct.unpack_from('>I', data, start)
+        struct.pack_into('>I', v1, start, length + 12)
+    v1[tail+4] = 1
+    for offset in (20, 12, 8):
+        v1[tail+offset:tail+offset] = bytes(4)
+    version1 = folder / 'version1.mp4'
+    version1.write_bytes(v1)
+    compare(version1)
+    broken = folder / 'bad.mp4'
+    for buf in (b'', data[:7], data[:-1], b'\0\0\0\x07free', b'\0\0\0\x01free',
+                data[:tail-4] + b'\xff'*4 + data[tail:],
+                data[:tail+16] + bytes(4) + data[tail+20:]):
+        broken.write_bytes(buf)
+        reject(broken)
+    reject(folder / 'missing.mp4')
+    print('rejected fragmented, missing and 7 malformed inputs')
+    if rounds:
+        print('Version only')
+        bench([[commands(av)[0][0], '-version'], ['ffprobe', '-version']], rounds)
+        print('MP4 metadata')
+        bench(commands(av), rounds)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--bench', type=int, default=0, metavar='ROUNDS')
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        check(Path(tmp), args.bench)
