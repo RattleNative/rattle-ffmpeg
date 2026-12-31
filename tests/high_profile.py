@@ -2,7 +2,7 @@
 import re
 import subprocess
 
-from avc_decode import command, compare_motion, nal, pack, se, ue
+from avc_decode import command, compare_motion, nal, pack, reference, se, ue
 
 
 def promote(stream, extension):
@@ -50,7 +50,7 @@ def check_high(folder):
     for name, idx, mask in [
             ('chroma', sps+4, 0x10), ('luma-depth', sps+4, 8),
             ('chroma-depth', sps+4, 4), ('bypass', sps+4, 2),
-            ('sequence-scaling', sps+4, 1), ('transform-8x8', last, 8),
+            ('sequence-scaling', sps+4, 1),
             ('picture-scaling', last, 4), ('missing-offset', last, 2),
             ('missing-stop', last, 1)]:
         broken = bytearray(data)
@@ -59,3 +59,24 @@ def check_high(folder):
         bad.write_bytes(broken)
         result = subprocess.run(command(bad), capture_output=True, timeout=5)
         assert result.returncode == 1 and not result.stdout, name
+
+    for cabac in (0, 1):
+        for size, slices in [(32, 1), (32, 2), (128, 1)]:
+            path = folder / f'high-x264-{cabac}-{size}-{slices}.mp4'
+            result = subprocess.run([
+                'ffmpeg', '-v', 'info', '-f', 'lavfi', '-i',
+                f'testsrc2=s={size}x{size}:r=3:d=1', '-c:v', 'libx264', '-qp', '24',
+                '-profile:v', 'high', '-x264-params',
+                f'threads=1:keyint=1:8x8dct=1:cabac={cabac}:slices={slices}', path],
+                check=True, capture_output=True, timeout=10)
+            assert b'profile High,' in result.stderr
+            fraction = re.search(rb'8x8 transform intra:([\d.]+)%', result.stderr)
+            assert fraction and (float(fraction[1]) > 0) == (size == 128)
+            if size == 32:
+                actual = subprocess.check_output(command(path), timeout=10)
+                assert len(actual) == 4608 and actual == reference(path)
+            else:
+                out = folder / 'unsupported.yuv'
+                run = subprocess.run(command(path, out), capture_output=True, timeout=10)
+                assert run.returncode == 1 and not out.exists()
+    print('High profile transform flags match x264 I slices and reject 8x8 blocks')

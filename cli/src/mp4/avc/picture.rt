@@ -108,6 +108,7 @@ struct Parameters {
     filter_control: bool,
     bottom_delta: bool,
     cabac: bool,
+    transform_mode: bool,
     default_refs: usize,
     backward_refs: usize,
     bipred: usize,
@@ -136,12 +137,14 @@ fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool) -> Option
     let filter_control = p.take(1)? != 0;
     let constrained = p.take(1)?;
     if p.take(1)? != 0 { return None; }
+    let mut transform_mode = false;
     if profile == 100 && !p.trailing() {
         // The current reconstruction and filter share a single chroma offset.
-        if p.take(2)? != 0 || p.se()? != chroma_offset { return None; }
+        transform_mode = p.take(1)? != 0;
+        if p.take(1)? != 0 || p.se()? != chroma_offset { return None; }
     }
     p.finish()?;
-    Some(Parameters { pps, qp, chroma_offset, filter_control, bottom_delta, cabac, default_refs, backward_refs, bipred,
+    Some(Parameters { pps, transform_mode, qp, chroma_offset, filter_control, bottom_delta, cabac, default_refs, backward_refs, bipred,
                       weighted: weighted != 0, allow_inter: constrained == 0 })
 }
 
@@ -201,6 +204,7 @@ fn intra_slice(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
         let col = i%(width/16);
         let row = i/(width/16);
         let kind = bits.ue()?;
+        if kind == 0 && bits.transform_mode && bits.take(1)? != 0 { return None; }
         quantizers.push(intra_block(bits,kind,luma,u,v,width,col,row,&mut qp,offset,context)?);
     }
     bits.finish()
@@ -523,6 +527,7 @@ impl Picture {
     // wraparound does not require an unbounded presentation queue.
     #[unconfined]
     pub fn display_b<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
+        if self.params.transform_mode { return None; }
         if self.fields && nals.len() == 1 { return self.display_paff(nals[0],output); }
         if self.mbaff && nals.len() == 1 { return self.display_mbaff(nals[0],output); }
         if !self.reorder() || self.buffer.count() < 2 || self.params.bipred != 0 ||
@@ -588,6 +593,9 @@ impl Picture {
         let idr = nal[0] & 31 == 5;
         let first = bits.ue()?;
         let slice = bits.ue()?;
+        // Only I slices currently parse transform_size_8x8_flag.
+        if self.params.transform_mode && !matches!(slice, 2 | 7) { return None; }
+        bits.transform_mode = self.params.transform_mode;
         if bits.ue()? != self.params.pps { return None; }
         let frame = bits.take(self.frame_bits)?;
         let whole = self.fields && bits.take(1)? == 0;

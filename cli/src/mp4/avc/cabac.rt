@@ -6,7 +6,7 @@ use super::probability::{INTRA, INTER0, INTER1, INTER2, RANGE, LPS};
 pub struct Decoder {
     range: usize,
     offset: usize,
-    states: [usize;276],
+    states: [usize;277],
 }
 
 fn state(m: i64, n: i64, qp: i64) -> usize {
@@ -17,13 +17,16 @@ fn state(m: i64, n: i64, qp: i64) -> usize {
 
 fn initialize(bits: &mut Bits) -> Option<Decoder> {
     bits.cabac_align()?;
-    let mut dec = Decoder { range: 0, offset: 0, states: [0usize;276] };
+    let mut dec = Decoder { range: 0, offset: 0, states: [0usize;277] };
     dec.restart(bits)?;
     Some(dec)
 }
 
 pub fn start(bits: &mut Bits, qp: i64) -> Option<Decoder> {
     let mut dec = initialize(bits)?;
+    // H.264 Table 9-16, I slice context 399 stored in compact slot 276.
+    // Accepted neighbors never use 8x8 transforms, so ctxIdxInc is zero.
+    dec.states[276] = state(31,21,qp);
     for i in 0..276 {
         let (m,n) = INTRA[i];
         dec.states[i] = state(m,n,qp);

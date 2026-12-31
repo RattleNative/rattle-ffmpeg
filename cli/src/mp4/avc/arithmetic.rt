@@ -228,7 +228,10 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
         intra::predict16(luma, width, x, y, pred, first)?;
         (mask,cbp)
     } else {
-        if !inter { modes(dec, bits, &mut history.grid, width/4, x/4, y/4, first)?; }
+        if !inter {
+            if bits.transform_mode && dec.bin(bits, 276)? != 0 { return None; }
+            modes(dec, bits, &mut history.grid, width/4, x/4, y/4, first)?;
+        }
         (0,0)
     };
     let (a,b) = neighbors(&history.chroma_modes, i, cols, 0, 1, first);

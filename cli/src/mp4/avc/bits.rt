@@ -3,6 +3,7 @@
 pub struct Bits {
     data: Vec<u8>,
     at: usize,
+    pub transform_mode: bool,
     pub non_reference: bool,
     pub bottom_field: Option<bool>,
 }
@@ -23,7 +24,7 @@ pub fn payload(nal: &[u8]) -> Option<Bits> {
         zeros = if byte == 0 { zeros+1 } else { 0 };
         data.push(byte);
     }
-    Some(Bits { data, at: 0, non_reference: nal[0] & 96 == 0, bottom_field: None })
+    Some(Bits { data, at: 0, transform_mode: false, non_reference: nal[0] & 96 == 0, bottom_field: None })
 }
 
 impl Bits {

@@ -116,7 +116,7 @@ The middle command runs entirely in Rattle. Use `-` instead of `decoded.yuv` to 
 
 ### High profile subset
 
-The decoder accepts progressive 8-bit 4:2:0 High profile streams with 4x4 transforms, flat scaling, no transform bypass and equal Cb and Cr quantizer offsets. Both CAVLC and CABAC use the existing prediction and filtering paths. A PPS that enables 8x8 transforms is currently rejected. The HLS writer can copy such streams without decoding them.
+The decoder accepts progressive 8-bit 4:2:0 High profile streams with 4x4 transforms, flat scaling, no transform bypass and equal Cb and Cr quantizer offsets. Both CAVLC and CABAC use the existing prediction and filtering paths. If the PPS enables 8x8 transforms, only I slices that select 4x4 or 16x16 prediction are supported. Actual 8x8 blocks are rejected. The HLS writer can copy such streams without decoding them.
 
 ### Main profile CABAC
 
