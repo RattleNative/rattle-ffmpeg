@@ -1,4 +1,3 @@
-CABACI3_Sony_B.jsv
 CVFI1_SVA_C.264
 CVFI1_Sony_D.jsv
 CVMA1_Sony_D.jsv

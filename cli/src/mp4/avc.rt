@@ -146,8 +146,7 @@ pub fn decode<W: Write + Drop>(sink: W, file: &mut File, movie: &Movie) -> Optio
         }
         if slices.is_empty() { return None; }
         if slices[0][0] & 0x60 == 0 {
-            if slices.len() != 1 { return None; }
-            picture.display_b(slices[0], &mut output)?;
+            picture.display_b(&slices, &mut output)?;
             continue;
         }
         picture.present(&slices,&mut output)?;

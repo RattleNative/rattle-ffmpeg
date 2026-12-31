@@ -10,15 +10,16 @@ fn candidate(tag: u8) -> u8 {
     if tag < 2 { 255 } else { tag }
 }
 
-fn direct(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usize) -> (i64,i64,u8) {
+fn direct(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usize, first: usize) -> (i64,i64,u8) {
     let at = y*pitch+x;
-    let left = if x == 0 { 255u8 } else { candidate(grid[at-1].2) };
-    let top = if y == 0 { 255u8 } else { candidate(grid[at-pitch].2) };
-    let right = if y == 0 { 255u8 } else if x+4 < pitch { candidate(grid[at-pitch+4].2) }
-                else if x > 0 { candidate(grid[at-pitch-1].2) } else { 255u8 };
+    let (a,b,c) = super::small::available(x,y,pitch,4,first);
+    let left = if !a { 255u8 } else { candidate(grid[at-1].2) };
+    let top = if !b { 255u8 } else { candidate(grid[at-pitch].2) };
+    let right = if y > 0 && x+4 < pitch && (y/4-1)*(pitch/4)+x/4+1 >= first { candidate(grid[at-pitch+4].2) }
+                else if c { candidate(grid[at-pitch-1].2) } else { 255u8 };
     let tag = left.min(top).min(right);
     if tag == 255 { return (0,0,255); }
-    let (dx,dy) = motion::predictor(grid,pitch,x,y,4,4,false,tag,0);
+    let (dx,dy) = motion::predictor(grid,pitch,x,y,4,4,false,tag,first);
     (dx,dy,tag)
 }
 
@@ -32,7 +33,7 @@ fn index(bits: &mut Bits, active: usize) -> Option<u8> {
 // H.264 Tables 7-14 and 7-18. Decode all reference indices before any MVD.
 fn vectors(bits: &mut Bits, kind: usize, x: usize, y: usize, pitch: usize,
            grids: &mut [Vec<(i64,i64,u8)>;2], active: &[usize;2],
-           colocated: &[(i16,i16,u8)], direct8: bool, use_spatial: bool, scales: &[i64;16], refs: usize,
+           colocated: &[(i16,i16,u8)], direct8: bool, use_spatial: bool, scales: &[i64;16], refs: usize, first: usize,
            decoder: &mut Option<Decoder>, diffs: &mut [Vec<(i64,i64,u8)>;2]) -> Option<()> {
     let groups = if kind == 22 { 4usize } else if kind < 4 { 1usize } else { 2usize };
     let w = if kind == 22 || (kind >= 4 && kind%2 == 1) { 2usize } else { 4usize };
@@ -63,8 +64,9 @@ fn vectors(bits: &mut Bits, kind: usize, x: usize, y: usize, pitch: usize,
                     let at = by*pitch+bx;
                     let grid = &mut diffs[list];
                     let mut ctx = 0usize;
-                    if bx > 0 && grid[at-1].2 != 0 { ctx += 1; }
-                    if by > 0 && grid[at-pitch].2 != 0 { ctx += 2; }
+                    let (left,top,_) = super::small::available(bx,by,pitch,4,first);
+                    if left && grid[at-1].2 != 0 { ctx += 1; }
+                    if top && grid[at-pitch].2 != 0 { ctx += 2; }
                     let n = predicted::reference(dec,bits,active[list],ctx)? as u8;
                     motion::fill(grid,pitch,bx,by,w,h,(0,0,n));
                     2+n
@@ -72,7 +74,7 @@ fn vectors(bits: &mut Bits, kind: usize, x: usize, y: usize, pitch: usize,
             }
         }
     }
-    let mut spatial = [direct(&grids[0],pitch,x,y),direct(&grids[1],pitch,x,y)];
+    let mut spatial = [direct(&grids[0],pitch,x,y,first),direct(&grids[1],pitch,x,y,first)];
     if spatial[0].2 == 255 && spatial[1].2 == 255 {
         spatial = [(0i64,0i64,2u8);2];
     }
@@ -112,12 +114,13 @@ fn vectors(bits: &mut Bits, kind: usize, x: usize, y: usize, pitch: usize,
                 for j in 0..(w*h)/(bw*bh) {
                     let px = bx+j*bw%w;
                     let py = by+j*bw/w*bh;
-                    let (mx,my) = motion::predictor(grid,pitch,px,py,bw,bh,false,tag,0);
+                    let (mx,my) = motion::predictor(grid,pitch,px,py,bw,bh,false,tag,first);
                     let (dx,dy) = if let Some(dec) = decoder {
                         let delta = &mut diffs[list];
                         let at = py*pitch+px;
-                        let a = if px > 0 { delta[at-1] } else { (0i64,0i64,0u8) };
-                        let b = if py > 0 { delta[at-pitch] } else { (0i64,0i64,0u8) };
+                        let (left,top,_) = super::small::available(px,py,pitch,4,first);
+                        let a = if left { delta[at-1] } else { (0i64,0i64,0u8) };
+                        let b = if top { delta[at-pitch] } else { (0i64,0i64,0u8) };
                         let dx = predicted::difference(dec,bits,40,(a.0+b.0) as usize)?;
                         let dy = predicted::difference(dec,bits,47,(a.1+b.1) as usize)?;
                         motion::fill(delta,pitch,px,py,bw,bh,(dx.max(-dx),dy.max(-dy),tag-2));
@@ -141,15 +144,27 @@ fn slot(list: usize, index: usize, count: usize, future: usize) -> usize {
     } else if index < count-future { future+index } else { count-1-index }
 }
 
-pub fn decode(bits: &mut Bits, buffer: &Buffer, dst: &mut [u8], width: usize,
-              active: &[usize;2], colocated: &[(i16,i16,u8)], future: usize, direct8: bool, use_spatial: bool, scales: &[i64;16], mut qp: i64,
-              offset: i64, filter: bool, a: i64, b: i64, mut decoder: Option<Decoder>) -> Option<()> {
+#[derive(Drop)]
+pub struct Slice {
+    pub first: usize,
+    pub bits: Bits,
+    pub spatial: bool,
+    pub active: [usize;2],
+    pub init: usize,
+    pub qp: i64,
+    pub idc: usize,
+    pub a: i64,
+    pub b: i64,
+}
+
+pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usize,
+              colocated: &[(i16,i16,u8)], future: usize, direct8: bool,
+              scales: &[i64;16], offset: i64, cabac: bool) -> Option<()> {
     let size = dst.len()/3*2;
     let count = size/256;
     let pitch = width/4;
     let mut grids = [Vec::new(),Vec::new()];
     for list in 0..2 { grids[list].resize(size/16,(0i64,0i64,0u8)); }
-    let cabac = decoder.is_some();
     let mut diffs = [Vec::new(),Vec::new()];
     if cabac {
         for list in 0..2 { diffs[list].resize(size/16,(0i64,0i64,0u8)); }
@@ -157,59 +172,73 @@ pub fn decode(bits: &mut Bits, buffer: &Buffer, dst: &mut [u8], width: usize,
     let mut context = intra::context(if cabac { 0 } else { size });
     let mut history = arithmetic::history(if cabac { count } else { 0 },false);
     let mut flags = intra::zeros(count);
-    let mut prev = 0usize;
     let mut quantizers = Vec::new();
     let (y,chroma) = dst.split_at_mut(size);
     let (u,v) = chroma.split_at_mut(size/4);
-    let mut run = if cabac { 0usize } else { bits.ue()? };
-    for i in 0..count {
-        if run > count-i { return None; }
-        let col = i%(width/16)*4;
-        let row = i/(width/16)*4;
-        let (skip,kind) = if let Some(dec) = &mut decoder {
-            // Bit 0 marks a coded block, bit 1 marks a non-direct block.
-            let left = if col > 0 { flags[i-1] as usize } else { 0usize };
-            let top = if row > 0 { flags[i-width/16] as usize } else { 0usize };
-            let skipped = dec.bin(bits,24+(left&1)+(top&1))? != 0;
-            let mode = if skipped { 0usize } else { dec.b_kind(bits,(left>>1)+(top>>1))? };
-            flags[i] = if skipped { 0 } else if mode == 0 { 1 } else { 3 };
-            (skipped,mode)
-        } else if run != 0 { run -= 1; (true,0usize) } else { (false,bits.ue()?) };
-        if kind >= 23 {
-            if !cabac { context.reconstruct(bits,y,u,v,width,col*4,row*4,kind-23,&mut qp,offset)?; }
-            for list in 0..2 { motion::fill(&mut grids[list],pitch,col,row,4,4,(0,0,1)); }
-        } else {
-            vectors(bits,kind,col,row,pitch,&mut grids,active,colocated,direct8,use_spatial,scales,buffer.count()+1-future,&mut decoder,&mut diffs)?;
-            for by in row..row+4 {
-                for bx in col..col+4 {
-                    let mut average = false;
-                    for list in 0..2 {
-                        let (mx,my,tag) = grids[list][by*pitch+bx];
-                        if tag == 255 { continue; }
-                        if tag < 2 || (tag-2) as usize >= buffer.count() { return None; }
-                        let n = (tag-2) as usize;
-                        let slot = slot(list,n,buffer.count(),future);
-                        let src = buffer.get(slot)?;
-                        motion::predict(&src[..size],y,width,bx,by,1,1,4,mx,my,average);
-                        motion::predict(&src[size..size+size/4],u,width/2,bx,by,1,1,2,mx,my,average);
-                        motion::predict(&src[size+size/4..],v,width/2,bx,by,1,1,2,mx,my,average);
-                        average = true;
+    let mut filter = false;
+    for index in 0..slices.len() {
+        let end = if index+1 == slices.len() { count } else { slices[index+1].first };
+        let slice = &mut slices[index];
+        let first = slice.first;
+        let bits = &mut slice.bits;
+        let active = &slice.active;
+        let use_spatial = slice.spatial;
+        let mut qp = slice.qp;
+        let mut prev = 0usize;
+        context.first = first;
+        if slice.idc != 1 { filter = true; }
+        let mut decoder = if cabac { Some(super::cabac::start_inter(bits,qp,slice.init)?) }
+                          else { None };
+        let mut run = if cabac { 0usize } else { bits.ue()? };
+        for i in first..end {
+            if run > end-i { return None; }
+            let col = i%(width/16)*4;
+            let row = i/(width/16)*4;
+            let (skip,kind) = if let Some(dec) = &mut decoder {
+                // Bit 0 marks a coded block, bit 1 marks a non-direct block.
+                let left = if col > 0 && i > first { flags[i-1] as usize } else { 0usize };
+                let top = if i >= first+width/16 { flags[i-width/16] as usize } else { 0usize };
+                let skipped = dec.bin(bits,24+(left&1)+(top&1))? != 0;
+                let mode = if skipped { 0usize } else { dec.b_kind(bits,(left>>1)+(top>>1))? };
+                flags[i] = if skipped { 0 } else if mode == 0 { 1 } else { 3 };
+                (skipped,mode)
+            } else if run != 0 { run -= 1; (true,0usize) } else { (false,bits.ue()?) };
+            if kind >= 23 {
+                if !cabac { context.reconstruct(bits,y,u,v,width,col*4,row*4,kind-23,&mut qp,offset)?; }
+                for list in 0..2 { motion::fill(&mut grids[list],pitch,col,row,4,4,(0,0,1)); }
+            } else {
+                vectors(bits,kind,col,row,pitch,&mut grids,active,colocated,direct8,use_spatial,scales,buffer.count()+1-future,first,&mut decoder,&mut diffs)?;
+                for by in row..row+4 {
+                    for bx in col..col+4 {
+                        let mut average = false;
+                        for list in 0..2 {
+                            let (mx,my,tag) = grids[list][by*pitch+bx];
+                            if tag == 255 { continue; }
+                            if tag < 2 || (tag-2) as usize >= buffer.count() { return None; }
+                            let n = (tag-2) as usize;
+                            let slot = slot(list,n,buffer.count(),future);
+                            let src = buffer.get(slot)?;
+                            motion::predict(&src[..size],y,width,bx,by,1,1,4,mx,my,average);
+                            motion::predict(&src[size..size+size/4],u,width/2,bx,by,1,1,2,mx,my,average);
+                            motion::predict(&src[size+size/4..],v,width/2,bx,by,1,1,2,mx,my,average);
+                            average = true;
+                        }
                     }
                 }
+                if !cabac && !skip { context.inter(bits,y,u,v,width,col*4,row*4,&mut qp,offset)?; }
             }
-            if !cabac && !skip { context.inter(bits,y,u,v,width,col*4,row*4,&mut qp,offset)?; }
+            if let Some(dec) = &mut decoder {
+                if skip { prev = 0; } else {
+                    let result = arithmetic::residual(dec,bits,&mut history,y,u,v,width,i,first,kind<23,32,qp,prev,offset)?;
+                    qp = result.0;
+                    prev = result.1;
+                }
+                if dec.terminate(bits)? != (i+1 == end) { return None; }
+            } else if !skip && i+1 < end { run = bits.ue()?; }
+            quantizers.push(qp as u8);
         }
-        if let Some(dec) = &mut decoder {
-            if skip { prev = 0; } else {
-                let result = arithmetic::residual(dec,bits,&mut history,y,u,v,width,i,0,kind<23,32,qp,prev,offset)?;
-                qp = result.0;
-                prev = result.1;
-            }
-            if dec.terminate(bits)? != (i+1 == count) { return None; }
-        } else if !skip && i+1 < count { run = bits.ue()?; }
-        quantizers.push(qp as u8);
+        if cabac { bits.cabac_finish()?; } else { bits.finish()?; }
     }
-    if cabac { bits.cabac_finish()?; } else { bits.finish()?; }
     if filter {
         for list in 0..2 {
             for item in grids[list].iter_mut() {
@@ -220,9 +249,15 @@ pub fn decode(bits: &mut Bits, buffer: &Buffer, dst: &mut [u8], width: usize,
         }
         let counts = if cabac { history.luma_counts() } else { context.luma_counts() };
         let strengths = deblock::paired_strengths(&grids[0],&grids[1],counts,pitch);
-        deblock::plane(y,width,16,&quantizers,0,a,b,&strengths);
-        deblock::plane(u,width/2,8,&quantizers,offset,a,b,&strengths);
-        deblock::plane(v,width/2,8,&quantizers,offset,a,b,&strengths);
+        for index in 0..slices.len() {
+            let slice = &slices[index];
+            if slice.idc == 1 { continue; }
+            let end = if index+1 == slices.len() { count } else { slices[index+1].first };
+            let (first,a,b,within) = (slice.first,slice.a,slice.b,slice.idc == 2);
+            deblock::slice(y,width,16,&quantizers,0,a,b,&strengths,first,end,within);
+            deblock::slice(u,width/2,8,&quantizers,offset,a,b,&strengths,first,end,within);
+            deblock::slice(v,width/2,8,&quantizers,offset,a,b,&strengths,first,end,within);
+        }
     }
     Some(())
 }
