@@ -5,6 +5,7 @@ mod picture;
 mod vlc;
 mod cavlc;
 mod transform;
+mod small;
 
 use super::{Movie, Track, child, packets, read};
 use std::fs::File;
