@@ -12,11 +12,19 @@ import fate_h264 as fate
 class ManifestTest(unittest.TestCase):
     def test_upstream_paths(self):
         for sample, source, case in [
+                ('cama1_vtc_c.avc', 'cama1_vtc_c.avc', 'cama1_vtc_c'),
                 ('CVWP2_TOSHIBA_E.264', 'CVWP2_TOSHIBA_E.264', 'cvwp2_toshiba_e'),
                 ('Freh1_B.264', 'FRext/Freh1_B.264', 'frext-freh1_b'),
                 ('FREXT02_JVC_C.264', 'FRext/FREXT02_JVC_C.264', 'frext-frext02_jvc_c')]:
             self.assertEqual(fate.upstream_url(sample), fate.BASE+source)
             self.assertEqual(fate.upstream_url(sample+'.crc'), fate.REF+case)
+
+    def test_extended_manifest(self):
+        root = Path(__file__).parent
+        default = (root / 'fate-h264.sha256').read_text()
+        extra = (root / 'fate-h264-extra.sha256').read_text()
+        self.assertEqual(fate.parse_manifest(default+extra),
+                         fate.parse_manifest(default)+fate.parse_manifest(extra))
 
     def test_manifest_pairs(self):
         digest = 'a'*64
