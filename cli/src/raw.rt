@@ -1,5 +1,6 @@
 // Raw frames have no headers. Reuse one input buffer across all frames.
-use core::simd::prelude::{u8x16, u16x8};
+use core::simd::prelude::{u16x16, u8x32};
+use core::simd::ToBytes;
 use std::io::{Read, Write};
 
 #[derive(Clone, Copy, Drop)]
@@ -54,15 +55,7 @@ pub fn parse() -> Option<(String, Spec, String)> {
 }
 
 fn interleave(u: &[u8], v: &[u8], uv: &mut [u8]) {
-    let mut x = 0usize;
-    while x + 16 <= u.len() {
-        let a = u8x16::from_slice(&u[x..]);
-        let b = u8x16::from_slice(&v[x..]);
-        a.shuffle(b, [0,16,1,17,2,18,3,19,4,20,5,21,6,22,7,23]).copy_to_slice(&mut uv[2*x..]);
-        a.shuffle(b, [8,24,9,25,10,26,11,27,12,28,13,29,14,30,15,31]).copy_to_slice(&mut uv[2*x+16..]);
-        x += 16;
-    }
-    for i in x..u.len() {
+    for i in 0..u.len() {
         uv[2*i] = u[i];
         uv[2*i+1] = v[i];
     }
@@ -75,16 +68,16 @@ fn downsample(src: &[u8], width: usize, dst: &mut [u8]) {
         let bottom = &top[width..];
         let line = &mut dst[row*(width/2)..];
         let mut column = 0usize;
-        while column + 8 <= width / 2 {
-            let a = u8x16::from_slice(&top[column*2..]);
-            let b = u8x16::from_slice(&bottom[column*2..]);
-            let left = a.swizzle([0,2,4,6,8,10,12,14]).cast::<u16>() +
-                       b.swizzle([0,2,4,6,8,10,12,14]).cast::<u16>();
-            let right = a.swizzle([1,3,5,7,9,11,13,15]).cast::<u16>() +
-                        b.swizzle([1,3,5,7,9,11,13,15]).cast::<u16>();
-            let avg = (left + right + u16x8::splat(2)) >> u16x8::splat(2);
+        // One 16-bit lane holds a pair of horizontal neighbors.
+        while column + 16 <= width / 2 {
+            let a = u16x16::from_le_bytes(u8x32::from_slice(&top[column*2..]));
+            let b = u16x16::from_le_bytes(u8x32::from_slice(&bottom[column*2..]));
+            let mask = u16x16::splat(255);
+            let left = (a & mask) + (b & mask);
+            let right = (a >> u16x16::splat(8)) + (b >> u16x16::splat(8));
+            let avg = (left + right + u16x16::splat(2)) >> u16x16::splat(2);
             avg.cast::<u8>().copy_to_slice(&mut line[column..]);
-            column += 8;
+            column += 16;
         }
         for x in column..width/2 {
             let i = x * 2;
