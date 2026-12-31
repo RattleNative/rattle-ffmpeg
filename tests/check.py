@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from time import perf_counter_ns
 from clip import check_clip, reject_clip
-from hls import check_hls, reject_hls
+from hls import check_hls, check_layouts, reject_hls
 from outputs import check_outputs
 from raw import check_raw
 from avc_decode import check_decode
@@ -106,6 +106,7 @@ def padded_chunks(path):
     if padded.with_suffix('.copy.mp4').read_bytes() != path.with_suffix('.copy.mp4').read_bytes():
         raise AssertionError('remux retained unreferenced padding')
     check_clip(padded, '0.95', '0.5', 24, 48)
+    check_hls(padded, "0.8", [24, 24, 24, 18])
 
 
 def compare(path):
@@ -171,6 +172,7 @@ def check(folder, rounds):
     check_clip(av, "0.799999", "0.000002", 0, 48)
     check_clip(av, "0.95", "0.5", 24, 48)
     check_hls(av, "0.8", [24, 24, 24, 18])
+    check_layouts(av)
     reject_hls(av, "0", 2)
     extract(av, video=True)
     for name, flags in [('audio.m4a', ['-vn']), ('video.mp4', ['-an']),

@@ -60,3 +60,22 @@ def reject_hls(src, interval, code):
     dest = src.with_suffix('.rejected')
     result = subprocess.run(command(src, dest, interval), capture_output=True, timeout=5)
     assert result.returncode == code and not dest.exists(), result
+
+
+def check_layouts(src):
+    # A valid input may put audio first even though fragment data starts with video.
+    reverse = src.with_name('audio-first.mp4')
+    subprocess.run(['ffmpeg', '-v', 'error', '-i', src, '-map', '0:a', '-map', '0:v',
+                    '-c', 'copy', reverse], check=True, timeout=10)
+    check_hls(reverse, '0.8', [24, 24, 24, 18])
+
+    data = src.read_bytes()
+    first = data.index(b'stco', data.index(b'moov')) + 12
+    second = data.index(b'stco', first) + 12
+    for name, start, replacement in [
+            ('cross-track', second, data[first:first+4]),
+            ('outside-media', first, bytes(4)),
+            ('reversed-chunks', first, data[first+4:first+8] + data[first:first+4])]:
+        broken = src.with_name(name + '.mp4')
+        broken.write_bytes(data[:start] + replacement + data[start+len(replacement):])
+        reject_hls(broken, '0.8', 1)
