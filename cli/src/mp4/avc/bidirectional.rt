@@ -34,7 +34,7 @@ fn index(bits: &mut Bits, active: usize) -> Option<u8> {
 pub fn vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y: usize, pitch: usize,
            grids: &mut [Vec<(i64,i64,u8)>;2], active: &[usize;2],
            colocated: &[(i16,i16,u8)], direct8: bool, use_spatial: bool, scales: &[i64;16], refs: usize, first: usize,
-           decoder: &mut Option<Decoder>, diffs: &mut [Vec<(i64,i64,u8)>;2]) -> Option<()> {
+           corners: &[(i64,i64,u8)], decoder: &mut Option<Decoder>, diffs: &mut [Vec<(i64,i64,u8)>;2]) -> Option<()> {
     let groups = if kind == 22 { 4usize } else if kind < 4 { 1usize } else { 2usize };
     let w = if kind == 22 || (kind >= 4 && kind%2 == 1) { 2usize } else { 4usize };
     let h = if kind >= 4 && kind%2 == 0 { 2usize } else { 4usize };
@@ -117,7 +117,10 @@ pub fn vectors(bits: &mut Bits, kind: usize, p_kind: Option<usize>, x: usize, y:
                 for j in 0..(w*h)/(bw*bh) {
                     let px = bx+j*bw%w;
                     let py = by+j*bw/w*bh;
-                    let (mx,my) = motion::predictor(grid,pitch,px,py,bw,bh,false,tag,first);
+                    let diagonal = if px == x && py > y && !corners.is_empty() {
+                        Some(corners[4*list+py-y])
+                    } else { None };
+                    let (mx,my) = motion::predict_with_corner(grid,pitch,px,py,bw,bh,false,tag,first,diagonal);
                     let (dx,dy) = if let Some(dec) = decoder {
                         let delta = &mut diffs[list];
                         let at = py*pitch+px;
@@ -211,7 +214,7 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                 for list in 0..2 { motion::fill(&mut grids[list],pitch,col,row,4,4,(0,0,1)); }
             } else {
                 vectors(bits,kind,None,col,row,pitch,&mut grids,active,colocated,direct8,use_spatial,
-                        scales,buffer.count()+1-future,first,&mut decoder,&mut diffs)?;
+                        scales,buffer.count()+1-future,first,&[],&mut decoder,&mut diffs)?;
                 for by in row..row+4 {
                     for bx in col..col+4 {
                         let mut average = false;
