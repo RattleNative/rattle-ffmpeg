@@ -1,0 +1,149 @@
+// Walk bounded ISO BMFF boxes without loading media payloads or sample tables.
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+
+#[derive(Drop)]
+pub struct Movie {
+    pub size: u64,
+    pub ticks: u64,
+    pub scale: u64,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Drop)]
+pub struct Track {
+    pub video: bool,
+    pub tag: [u8; 4],
+    pub width: u16,
+    pub height: u16,
+}
+
+#[derive(Copy, Clone, Drop)]
+struct Region {
+    start: u64,
+    end: u64,
+}
+
+fn word(b: &[u8]) -> u32 {
+    u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+}
+
+fn wide(b: &[u8]) -> u64 {
+    ((word(b) as u64) << 32) | (word(&b[4..]) as u64)
+}
+
+#[unconfined]
+fn read(file: &mut File, area: Region, buf: &mut [u8]) -> Option<()> {
+    if buf.len() as u64 > area.end - area.start { return None; }
+    file.seek(SeekFrom::Start(area.start)).ok()?;
+    file.read_exact(buf).ok()
+}
+
+// Size zero extends to EOF, and is accepted only at the top level.
+#[unconfined]
+fn next_box(file: &mut File, area: &mut Region, top: bool) -> Option<([u8; 4], Region)> {
+    let mut h = [0u8; 8];
+    read(file, *area, &mut h)?;
+    let tag = [h[4], h[5], h[6], h[7]];
+    let mut size = word(&h) as u64;
+    let available = area.end - area.start;
+    let mut header = 8u64;
+    if size == 1 {
+        read(file, Region { start: area.start + 8, end: area.end }, &mut h)?;
+        header = 16;
+        size = wide(&h);
+    } else if size == 0 && top {
+        size = available;
+    }
+    if size < header || size > available { return None; }
+    let body = Region { start: area.start + header, end: area.start + size };
+    area.start = body.end;
+    Some((tag, body))
+}
+
+#[unconfined]
+fn child(file: &mut File, mut area: Region, name: &[u8]) -> Option<Region> {
+    while area.start < area.end {
+        let (tag, body) = next_box(file, &mut area, false)?;
+        if &tag[..] == name { return Some(body); }
+    }
+    None
+}
+
+#[unconfined]
+fn track(file: &mut File, area: Region) -> Option<Track> {
+    let media = child(file, area, b"mdia")?;
+    let mut h = [0u8; 12];
+    let handler = child(file, media, b"hdlr")?;
+    read(file, handler, &mut h)?;
+    let video = &h[8..] == b"vide";
+    if !video && &h[8..] != b"soun" { return None; }
+    let info = child(file, media, b"minf")?;
+    let table = child(file, info, b"stbl")?;
+    let mut desc = child(file, table, b"stsd")?;
+    read(file, desc, &mut h[..8])?;
+    if word(&h[4..]) != 1 { return None; }
+    desc.start += 8;
+    let (tag, entry) = next_box(file, &mut desc, false)?;
+    for c in tag.iter() {
+        if *c < 32 || *c > 126 || *c == 34 || *c == 92 { return None; }
+    }
+    let mut data = [0u8; 28];
+    read(file, entry, &mut data)?;
+    Some(Track {
+        video, tag,
+        width: u16::from_be_bytes([data[24], data[25]]),
+        height: u16::from_be_bytes([data[26], data[27]]),
+    })
+}
+
+#[unconfined]
+fn timing(file: &mut File, area: Region) -> Option<(u64, u64)> {
+    let mut h = [0u8; 32];
+    read(file, area, &mut h[..20])?;
+    let (scale, ticks) = match h[0] {
+        0 => (word(&h[12..]), word(&h[16..]) as u64),
+        1 => {
+            read(file, area, &mut h)?;
+            (word(&h[20..]), wide(&h[24..]))
+        },
+        _ => return None,
+    };
+    if scale == 0 || ticks == 0 || ticks == u64::MAX || (h[0] == 0 && ticks == 4294967295) {
+        return None;
+    }
+    Some((scale as u64, ticks))
+}
+
+#[unconfined]
+pub fn probe(file: &mut File) -> Option<Movie> {
+    let size = file.seek(SeekFrom::End(0)).ok()?;
+    let mut root = Region { start: 0, end: size };
+    let mut movie = None;
+    while root.start < size {
+        let (tag, body) = next_box(file, &mut root, true)?;
+        if &tag[..] == b"moof" { return None; }
+        if &tag[..] == b"moov" {
+            if movie.is_some() { return None; }
+            movie = Some(body);
+        }
+    }
+    let mut area = movie?;
+    let mut clock = None;
+    let mut tracks = Vec::new();
+    while area.start < area.end {
+        let (tag, body) = next_box(file, &mut area, false)?;
+        if &tag[..] == b"mvex" { return None; }
+        if &tag[..] == b"mvhd" {
+            if clock.is_some() { return None; }
+            clock = Some(timing(file, body)?);
+        }
+        if &tag[..] == b"trak" {
+            if tracks.len() >= 256 { return None; }
+            tracks.push(track(file, body)?);
+        }
+    }
+    if tracks.is_empty() { return None; }
+    let (scale, ticks) = clock?;
+    Some(Movie { size, ticks, scale, tracks })
+}
