@@ -27,6 +27,10 @@ def compare(path):
     ours, ref = [json.loads(subprocess.check_output(cmd, timeout=10)) for cmd in commands(path)]
     if ours != ref:
         raise AssertionError((path, ours, ref))
+    compare_packets(path)
+
+
+def compare_packets(path):
     packets, reference = [json.loads(subprocess.check_output(cmd, timeout=10))['packets']
                           for cmd in packet_commands(path)]
     fields = ['stream_index', 'pos', 'size', 'dts', 'pts']
@@ -80,6 +84,12 @@ def check(folder, rounds):
         else:
             compare(path)
 
+    delayed = folder / 'delayed.mp4'
+    subprocess.run(ff + ['-i', av, '-itsoffset', '0.25', '-i', av, '-map', '0:v',
+                         '-map', '1:a', '-movie_timescale', '1000', '-c', 'copy', delayed],
+                   check=True)
+    # mvhd duration and ffprobe's aggregate duration may differ for delayed tracks.
+    compare_packets(delayed)
     data = av.read_bytes()
     large = folder / 'large.mp4'
     # A sparse extended-size free box exercises 64-bit seeks without 4 GiB of I/O.

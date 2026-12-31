@@ -34,27 +34,50 @@ fn load(file: &mut File, area: Region, kind: &[u8]) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-// Handle a single unit-rate media edit, including AAC priming and B-frame delay.
+// One unit-rate media edit may follow an empty edit that delays the track.
+// Segment durations use movie ticks, while media_time uses track ticks.
+fn edit_offset(h: &[u8], movie_scale: u64, scale: u64) -> Option<i64> {
+    let stride = match word(h) {
+        0 => 12usize,
+        0x01000000 => 20usize,
+        _ => return None,
+    };
+    let count = word(&h[4..]) as usize;
+    if count == 0 || count > 2 || h.len() != 8 + count * stride { return None; }
+    let mut delay = 0i64;
+    for i in 0..count {
+        let entry = &h[8 + i * stride..];
+        if word(&entry[stride-4..]) != 65536 { return None; }
+        let (duration, ticks) = if stride == 12 {
+            (word(entry) as u64, word(&entry[4..]).cast_signed() as i64)
+        } else {
+            (wide(entry), wide(&entry[8..]).cast_signed())
+        };
+        if i + 1 == count {
+            if ticks < 0 { return None; }
+            return Some(delay - ticks);
+        }
+        if ticks != -1 { return None; }
+        let scaled = duration.checked_mul(scale)?.checked_add(movie_scale / 2)? / movie_scale;
+        if scaled > i64::MAX as u64 { return None; }
+        delay = scaled as i64;
+    }
+    None
+}
+
 #[unconfined]
-fn edit_start(file: &mut File, mut track: Region) -> Option<i64> {
+fn edit_start(file: &mut File, mut track: Region, movie_scale: u64, scale: u64) -> Option<i64> {
     let mut start = None;
     while track.start < track.end {
         let (tag, body) = next_box(file, &mut track, false)?;
         if &tag[..] == b"edts" {
             if start.is_some() { return None; }
             let edit = super::child(file, body, b"elst")?;
-            let mut h = [0u8; 28];
+            let mut h = [0u8; 48];
             let len = (edit.end - edit.start) as usize;
-            if len != 20 && len != 28 { return None; }
+            if len < 8 || len > h.len() { return None; }
             read(file, edit, &mut h[..len])?;
-            if word(&h[4..]) != 1 || word(&h[len-4..]) != 65536 { return None; }
-            let ticks = if word(&h) == 0 && len == 20 {
-                word(&h[12..]).cast_signed() as i64
-            } else if word(&h) == 0x01000000 && len == 28 {
-                wide(&h[16..]).cast_signed()
-            } else { return None; };
-            if ticks < 0 { return None; }
-            start = Some(-ticks);
+            start = Some(edit_offset(&h[..len], movie_scale, scale)?);
         }
     }
     Some(start.unwrap_or(0))
@@ -199,7 +222,7 @@ fn expand(file: &mut File, mut table: Region, stream: usize, start: i64, out: &m
 pub fn index(file: &mut File, movie: &Movie) -> Option<Vec<Packet>> {
     let mut packets = Vec::new();
     for (i, track) in movie.tracks.iter().enumerate() {
-        let start = edit_start(file, track.container)?;
+        let start = edit_start(file, track.container, movie.scale, track.scale)?;
         expand(file, track.table, i, start, &mut packets)?;
     }
     packets.as_mut_slice().sort_unstable_by_key(|p| p.pos);
