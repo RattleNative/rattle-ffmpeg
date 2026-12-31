@@ -15,8 +15,9 @@ fn rescale(ticks: i64, from: i64, to: i64) -> Option<i64> {
 }
 
 fn bounds(index: &[Packet], stream: usize, scale: i64, start: i64, length: i64) -> Option<Span> {
-    let request = rescale(start, 1000000, scale)?;
-    let stop = rescale(start.checked_add(length)?, 1000000, scale)?;
+    // Round outward so a sub-tick request cannot lose either adjacent GOP.
+    let request = start.checked_mul(scale)? / 1000000;
+    let stop = start.checked_add(length)?.checked_mul(scale)?.checked_add(999999)? / 1000000;
     let mut first = None;
     let mut next = None;
     let mut last = 0i64;

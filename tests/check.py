@@ -126,6 +126,7 @@ def check(folder, rounds):
     compare(av)
     extract(av)
     remux(av)
+    check_clip(av, "0.799999", "0.000002", 0, 48)
     check_clip(av, "0.95", "0.5", 24, 48)
     extract(av, video=True)
     for name, flags in [('audio.m4a', ['-vn']), ('video.mp4', ['-an']),
