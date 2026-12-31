@@ -130,7 +130,7 @@ struct Parameters {
     default_refs: usize,
     backward_refs: usize,
     bipred: usize,
-    allow_inter: bool,
+    constrained: bool,
     weighted: bool,
 }
 
@@ -169,7 +169,7 @@ fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool,
     }
     p.finish()?;
     Some(Parameters { scaling, pps, transform_mode, qp, chroma_offset, filter_control, bottom_delta, cabac, default_refs, backward_refs, bipred,
-                      weighted: weighted != 0, allow_inter: constrained == 0 })
+                      weighted: weighted != 0, constrained: constrained != 0 })
 }
 
 fn pcm_plane(bits: &mut Bits, plane: &mut [u8], stride: usize,
@@ -548,7 +548,7 @@ impl Picture {
     }
 
     fn paff_slice(&self, nal: &[u8]) -> Option<(super::bidirectional::Slice,usize)> {
-        if self.bottom || self.buffer.count() < 2 || nal[0] != 1 || !self.params.allow_inter { return None; }
+        if self.bottom || self.buffer.count() < 2 || nal[0] != 1 || self.params.constrained { return None; }
         let mut bits = payload(nal)?;
         bits.transform_mode = self.params.transform_mode;
         bits.scaling = self.params.scaling;
@@ -643,7 +643,7 @@ impl Picture {
     // B pictures use one or two future anchors and default list ordering.
     #[unconfined]
     fn display_mbaff<W: Write + Drop>(&mut self, nal: &[u8], output: &mut W) -> Option<()> {
-        if self.pending == 0 || nal[0] != 1 || !self.params.allow_inter || !self.direct8 { return None; }
+        if self.pending == 0 || nal[0] != 1 || self.params.constrained || !self.direct8 { return None; }
         let mut bits = payload(nal)?;
         bits.transform_mode = self.params.transform_mode;
         bits.scaling = self.params.scaling;
@@ -691,7 +691,7 @@ impl Picture {
     fn display_p<W: Write + Drop>(&mut self, nal: &[u8], output: &mut W) -> Option<()> {
         let baseline = self.profile == 66;
         if self.poc_bits == 0 || self.buffer.count() == 0 || (!baseline && self.pending != 1) ||
-           nal[0] != 1 || self.params.cabac || !self.params.allow_inter { return None; }
+           nal[0] != 1 || self.params.cabac || self.params.constrained { return None; }
         let mut bits = payload(nal)?;
         bits.transform_mode = self.params.transform_mode;
         bits.scaling = self.params.scaling;
@@ -734,7 +734,7 @@ impl Picture {
             return self.display_p(nals[0],output);
         }
         if !self.reorder() || self.buffer.count() < 2 ||
-           !self.params.allow_inter { return None; }
+           self.params.constrained { return None; }
         let mut slices = Vec::new();
         let mut poc = 0usize;
         let mut last = 0usize;
@@ -895,7 +895,11 @@ impl Picture {
         let delta = if (self.poc_delta && !self.fields) || ((self.mbaff || whole) && bits.bottom_field.is_none() && self.params.bottom_delta) { bits.se()? } else { 0i64 };
         if whole && delta != 0 { return None; }
         let marking = if !idr {
-            if self.max_refs == 0 || !self.params.allow_inter || Some(frame) != self.next_frame { return None; }
+            if self.max_refs == 0 || Some(frame) != self.next_frame { return None; }
+            if self.params.constrained {
+                if self.params.cabac || self.fields || self.mbaff { return None; }
+                bits.constrained = true;
+            }
             if inter {
                 active = if bits.take(1)? != 0 { bits.ue()? + 1 } else { self.params.default_refs };
                 if active > 16 { return None; }

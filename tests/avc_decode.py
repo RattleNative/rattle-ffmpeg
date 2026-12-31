@@ -102,6 +102,7 @@ def check_decode(folder):
     check_rejections(folder)
     check_skip(folder)
     check_motion(folder)
+    check_constrained_intra(folder)
     check_weights(folder)
     check_weighted_fade(folder)
     check_poc_cycle(folder)
@@ -393,10 +394,10 @@ def se(value):
     return ue(2*abs(value) - int(value > 0))
 
 
-def motion_stream(cols, rows, refs=1):
+def motion_stream(cols, rows, refs=1, constrained=0):
     sps = bytes([66, 0xc0, 30]) + pack(ue(0)*2 + ue(2) + ue(refs) + '0' +
                                        ue(cols-1) + ue(rows-1) + '11001')
-    pps = pack(ue(0)*2 + '00' + ue(0)*3 + '000' + ue(0)*3 + '1001')
+    pps = pack(ue(0)*2 + '00' + ue(0)*3 + '000' + ue(0)*3 + f'1{constrained}01')
     return nal(0x67, sps) + nal(0x68, pps)
 
 
@@ -433,6 +434,29 @@ def compare_motion(path, stream, size):
         mismatch = next((i for i, pair in enumerate(zip(actual, expected))
                          if pair[0] != pair[1]), None)
         raise AssertionError(('motion mismatch', path.name, len(actual), mismatch))
+
+
+def check_constrained_intra(folder):
+    # A skipped left neighbor supplies constant samples only when unconstrained.
+    header = ue(0)+ue(7)+ue(0)+'0000'+ue(0)+'00'+se(0)+ue(1)
+    idr = nal(0x65, pack(header+ue(25))+bytes([42])*384+
+              pack(ue(25))+bytes([201])*384+b'\x80')
+
+    def planes(right):
+        return b''.join((bytes([42])*side+bytes([right])*side)*side for side in (16, 8, 8))
+
+    for constrained in (0, 1):
+        first = motion_stream(2, 1, constrained=constrained)+idr
+        expected = planes(201)+planes(128 if constrained else 42)
+        for side, block in [(4, ue(5)+'1'*16+ue(0)+ue(3)),
+                            (16, ue(8)+ue(0)+se(0)+'1')]:
+            stream = first+p_slice(1, ue(1)+block)
+            compare_ordered_planes(folder / f'constrained-{constrained}-{side}.mp4',
+                                   stream, expected)
+    for name, kind, chroma in [('luma', 7, 0), ('chroma', 8, 1)]:
+        block = ue(1)+ue(kind)+ue(chroma)+se(0)+'1'
+        reject_packet(folder, motion_stream(2, 1, constrained=1)+idr,
+                      'constrained horizontal '+name, p_slice(1, block))
 
 
 def check_motion(folder):

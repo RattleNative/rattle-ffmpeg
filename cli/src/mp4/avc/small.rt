@@ -16,12 +16,25 @@ pub fn available(x: usize, y: usize, stride: usize, side: usize, first: usize) -
     (left,top,corner)
 }
 
-pub fn modes(bits: &mut Bits, grid: &mut [u8], stride: usize, x: usize, y: usize, first: usize, eight: bool) -> Option<()> {
+// Constrained prediction excludes inter neighbors from sample and mode
+// prediction only. Entropy contexts still see every block in the slice.
+// Edges are ordered left, top, top-left, top-right.
+pub fn samples(x: usize, y: usize, stride: usize, side: usize, first: usize,
+               edges: &[bool;4]) -> (bool,bool,bool) {
+    let (left,top,corner) = available(x,y,stride,side,first);
+    let west = x%side == 0;
+    let north = y%side == 0;
+    let diagonal = if west && north { edges[2] } else if west { edges[0] }
+                   else if north { edges[1] } else { true };
+    (left && (!west || edges[0]),top && (!north || edges[1]),corner && diagonal)
+}
+
+pub fn modes(bits: &mut Bits, grid: &mut [u8], stride: usize, x: usize, y: usize, first: usize, eight: bool, edges: &[bool;4]) -> Option<()> {
     let step = if eight { 2usize } else { 1usize };
     for i in 0..16/(step*step) {
         let (bx, by) = position(i*step*step);
         let at = (y+by)*stride + x+bx;
-        let (left,top,_) = available(x+bx,y+by,stride,4,first);
+        let (left,top,_) = samples(x+bx,y+by,stride,4,first,edges);
         let pred = if !left || !top { 2u8 }
                    else { grid[at-1].min(grid[at-stride]) };
         let mode = if bits.take(1)? == 1 { pred } else {
@@ -50,9 +63,9 @@ fn diagonal(line: &[i64;26], x: usize, y: usize, reverse: bool, side: usize) -> 
 }
 
 pub fn predict(plane: &mut [u8], stride: usize, x: usize, y: usize,
-               block: usize, mode: u8, first: usize, side: usize) -> Option<()> {
-    let (left,top,corner) = available(x,y,stride,16,first);
-    if !corner && matches!(mode, 4 | 5 | 6) { return None; }
+               block: usize, mode: u8, first: usize, side: usize, edges: &[bool;4]) -> Option<()> {
+    let (left,top,corner) = samples(x,y,stride,16,first,edges);
+    if !(corner && left && top) && matches!(mode, 4 | 5 | 6) { return None; }
     if !top && !matches!(mode, 1 | 2 | 8) { return None; }
     if !left && !matches!(mode, 0 | 2 | 3 | 7) { return None; }
     let at = y*stride+x;
@@ -62,7 +75,7 @@ pub fn predict(plane: &mut [u8], stride: usize, x: usize, y: usize,
         for j in 0..side { line[side-1-j] = plane[at+j*stride-1] as i64; }
     }
     if top {
-        let extend = x+2*side > stride || if side == 8 { block == 3 }
+        let extend = x+2*side > stride || (y%16 == 0 && (x+side)%16 == 0 && !edges[3]) || if side == 8 { block == 3 }
                      else { matches!(block, 3 | 7 | 11 | 13 | 15) };
         for i in 0..2*side {
             line[side+1+i] = if extend && i >= side { line[2*side] }

@@ -264,7 +264,7 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
         let mask = 15*dec.bin(bits, if p { base+1 } else { 6 })?;
         let cbp = if dec.bin(bits, if p { base+2 } else { 7 })? == 0 { 0usize } else { 1+dec.bin(bits, if p { base+2 } else { 8 })? };
         let pred = 1+2*dec.bin(bits, if p { base+3 } else { 9 })?+dec.bin(bits, if p { base+3 } else { 10 })?;
-        intra::predict16(luma, width, x, y, pred, first)?;
+        intra::predict16(luma, width, x, y, pred, first, &[true;4])?;
         (mask,cbp)
     } else {
         if !inter {
@@ -281,8 +281,8 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
     if !inter {
         let mode = chroma_mode(dec, bits, a+b)?;
         if mode != 0 { history.chroma_modes[i] = 1; }
-        intra::predict8(u, width/2, x/2, y/2, mode, first)?;
-        intra::predict8(v, width/2, x/2, y/2, mode, first)?;
+        intra::predict8(u, width/2, x/2, y/2, mode, first, &[true;4])?;
+        intra::predict8(v, width/2, x/2, y/2, mode, first, &[true;4])?;
     }
     let (mask,cbp) = if large { (mask,cbp) } else { pattern(dec, bits, &history.patterns, i, cols, first)? };
     if inter && bits.transform_mode && mask != 0 && allow8 {
@@ -313,7 +313,7 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
         let at = py/4*(width/4)+px/4;
         if eight {
             if k%4 != 0 { continue; }
-            if !inter { small::predict(luma, width, px, py, k/4, history.grid[at], first, 8)?; }
+            if !inter { small::predict(luma, width, px, py, k/4, history.grid[at], first, 8, &[true;4])?; }
             if mask & (1usize << (k/4)) != 0 {
                 let mut block8 = [0i64;64];
                 dec.block8(bits, &mut block8)?;
@@ -325,7 +325,7 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
             }
             continue;
         }
-        if !inter && !large { small::predict(luma, width, px, py, k, history.grid[at], first, 4)?; }
+        if !inter && !large { small::predict(luma, width, px, py, k, history.grid[at], first, 4, &[true;4])?; }
         if mask & (1usize << (k/4)) != 0 {
             let cat = if large { 1usize } else { 2usize };
             block(dec, bits, cat, &mut history.ya, at, width/4, missing, first, &mut coeff)?;
