@@ -80,6 +80,7 @@ def check_decode(folder):
     check_residuals(folder)
     check_texture(folder)
     check_quantizers(folder)
+    check_mixed_pcm(folder)
     check_rejections(folder)
 
 
@@ -193,3 +194,22 @@ def check_quantizers(folder):
             if len(actual) != len(source) or actual != reference(path):
                 raise AssertionError(('quantizer mismatch', qp, w, h))
     print('48 noise frames across eight quantizer settings match FFmpeg')
+
+
+def check_mixed_pcm(folder):
+    # One PCM macroblock and three Intra16x16 blocks with no residual.
+    # The first two DC tokens use nC=16 from the neighboring PCM block.
+    sps = bytes([66, 0xc0, 30]) + pack(ue(0)*2 + ue(2) + ue(1) + '0' + ue(1)*2 + '11001')
+    pps = pack(ue(0)*2 + '00' + ue(0)*3 + '000' + ue(0)*3 + '1001')
+    header = ue(0) + ue(7) + ue(0) + '0000' + ue(0) + '00' + ue(0) + ue(1)
+    mb = ue(3) + ue(0) + ue(0)
+    pcm = random.Random(37).randbytes(384)
+    tail = (mb + '000011')*2 + mb + '1' + '1'
+    slice_data = pack(header + ue(25)) + pcm + pack(tail)
+    stream = nal(0x67, sps) + nal(0x68, pps) + nal(0x65, slice_data)
+    path = folder / 'mixed-pcm.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', path],
+                   input=stream, check=True, timeout=10)
+    actual = subprocess.check_output(command(path), timeout=10)
+    if len(actual) != 1536 or actual != reference(path):
+        raise AssertionError('Mixed PCM context mismatch')

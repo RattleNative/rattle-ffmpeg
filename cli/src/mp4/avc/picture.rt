@@ -108,19 +108,15 @@ impl Picture {
         let (luma, chroma) = self.pixels.split_at_mut(size);
         let (u, v) = chroma.split_at_mut(size/4);
         let mut context = super::intra::context(size);
-        let mut pcm = false;
         for row in 0..self.height/16 {
             for col in 0..self.width/16 {
                 let kind = bits.ue()?;
-                if row == 0 && col == 0 {
-                    pcm = kind == 25;
-                }
-                if pcm != (kind == 25) { return None; }
-                if !pcm {
+                if kind != 25 {
                     context.reconstruct(&mut bits, luma, u, v, self.width, col*16, row*16,
                                         kind, &mut qp, self.chroma_offset)?;
                     continue;
                 }
+                context.pcm(self.width, col, row);
                 bits.align()?;
                 pcm_plane(&mut bits, luma, self.width, col*16, row*16, 16)?;
                 pcm_plane(&mut bits, u, self.width/2, col*8, row*8, 8)?;
