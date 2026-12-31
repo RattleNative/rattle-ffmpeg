@@ -1,20 +1,22 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `1e05ad0` with a fixed subset of 60 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `7ba1abf` with a fixed subset of 79 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 60 | 5,091 |
+| Complete byte match and upstream checksum match | 79 | 6,005 |
 | Rejected before successful completion | 0 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/89d30a7/docs/fate-h264.json) credited 57 streams and 4,959 frames. All 57 retained their decoded SHA-256 digests. The three previously rejected interlaced High profile streams now contribute 132 frames to the default comparison.
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/8c8b891/docs/fate-h264.json) credited 60 streams and 5,091 frames. All 60 retained their decoded SHA-256 digests. The 19 additional streams contribute 914 frames.
 
-| Newly passing input | Decoder coverage | Frames |
-| --- | --- | ---: |
-| FREXT01_JVC_D.264 | High profile MBAFF with CABAC | 16 |
-| FREXT02_JVC_C.264 | High profile MBAFF with CAVLC | 16 |
-| Freh7_B.264 | High profile CABAC field pairs with equal picture order counts | 100 |
+| Additional inputs | Streams | Frames |
+| --- | ---: | ---: |
+| Sony and Toshiba MBAFF CABAC streams | 5 | 219 |
+| NL, NLMQ, SL, and SVA streams | 13 | 595 |
+| NRF_MW_E.264 with Baseline non-reference P pictures | 1 | 100 |
+
+A handcrafted Baseline stream selects an older reference and switches back to the default list across a picture order count wrap. The test checks every plane against known values and FFmpeg. It also rejects repeated and backward picture order counts, a frame number gap, an unavailable reference, and an anchor that precedes the latest displayed picture.
 
 Eighteen eight-frame x264 streams exercise Main profile CABAC and High profile CAVLC and CABAC. Each combination covers both field orders with intra-only, P, and spatial direct B pictures in separate runs. Four truncated High profile streams check that the decoder preserves the valid output prefix on stdout and leaves no partial output file. A handcrafted field pair checks that equal picture order counts preserve alternating rows. A bottom field with a lower count must fail.
 
@@ -46,7 +48,7 @@ The generated tests also exercise both entropy modes with row-aligned slices, mi
 
 ## Reproduce the comparison
 
-Build from the repository root using the README instructions. The first comparison downloads about 31 MiB of media plus reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
+Build from the repository root using the README instructions. The first comparison downloads about 36 MiB of media and reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
 
 ```sh
 ./build.sh
@@ -55,9 +57,17 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and exits successfully only when all 60 streams pass. The legacy `--regression` flag runs the same strict comparison.
+The last command writes `build/fate-h264.json` and exits successfully only when all 79 streams pass. The legacy `--regression` flag runs the same strict comparison.
 
-The `--extended` option writes `build/fate-h264-extended.json`. Both modes now cover the same 60 inputs and produce identical reports.
+### Extended comparison
+
+Run `python3 tests/fate_h264.py --extended` to include [seven additional inputs](../tests/fate-h264-extra.sha256) and write `build/fate-h264-extended.json`. The recorded run exits with status 1. It matches **79 of 86 streams** and rejects the following seven. Each emitted prefix matches FFmpeg exactly.
+
+| Inputs | Unsupported feature | Matched frames per stream |
+| --- | --- | ---: |
+| CAMA3_Sand_E and CAMANL3_Sand_E | MBAFF temporal direct prediction | 1 of 50 |
+| CAMANL2_TOSHIBA_B and CVMANL2_TOSHIBA_B | MBAFF temporal direct prediction | 3 of 90 |
+| cama1_vtc_c, cama2_vtc_b, and cama3_vtc_b | Separate fields mixed with MBAFF frames | 0 of 4 |
 
 ## What counts as a pass
 

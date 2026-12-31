@@ -154,7 +154,7 @@ ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=8:d=1 \
 ffmpeg -v error -i motion.mp4 -an -pix_fmt yuv420p -f rawvideo - | cmp motion.yuv -
 ```
 
-P pictures require consecutive reference frames. The decoder accepts a replacement PPS before the first slice of a picture when both parameter set IDs match the configured stream. Non-IDR I pictures preserve earlier references. The decoded picture buffer retains up to 16 short-term pictures in a sliding window. Each IDR resets the window. Constrained intra prediction, long-term references, and adaptive reference marking are unsupported.
+Reference pictures require consecutive frame numbers. Baseline streams can include single-slice CAVLC non-reference P pictures with picture order count type 0. These pictures share the next reference frame number and appear in increasing display order without entering the reference buffer. The decoder accepts a replacement PPS before the first slice of a picture when both parameter set IDs match the configured stream. Non-IDR I pictures preserve earlier references. The decoded picture buffer retains up to 16 short-term pictures in a sliding window. Each IDR resets the window. Constrained intra prediction, long-term references, and adaptive reference marking are unsupported.
 
 - The decoder uses the active reference count from the PPS or slice header. It supports short-term list reordering and selects a reference per partition. Subpartitions within an 8x8 region share its reference.
 - P slices support explicit weights and offsets for Y, Cb, and Cr. The decoder applies these per reference after motion interpolation and before adding residuals.
@@ -207,7 +207,7 @@ ffmpeg -v error -i mbaff.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvi
 
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **60 of 60 complete streams** in the pinned subset. All 5,091 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **79 of 79 complete streams** in the pinned subset. All 6,005 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The extended comparison includes seven additional interlaced streams that the decoder rejects. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 
