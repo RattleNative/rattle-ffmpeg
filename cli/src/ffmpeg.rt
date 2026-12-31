@@ -3,7 +3,7 @@ mod mp4;
 mod raw;
 
 #[derive(Drop)]
-enum Output { Adts, AnnexB, Mp4, Clip(i64, i64), Raw(raw::Spec) }
+enum Output { Decode, Adts, AnnexB, Mp4, Clip(i64, i64), Raw(raw::Spec) }
 
 fn micros(text: &str) -> Option<i64> {
     let mut value = 0i64;
@@ -44,7 +44,18 @@ fn input() -> Option<(String, Output, String)> {
     } else {
         match args.next()?.as_str() {
             "-vn" => (Output::Adts, "-c:a", "adts"),
-            "-an" => (Output::AnnexB, "-c:v", "h264"),
+            "-an" => match args.next()?.as_str() {
+                "-c:v" => (Output::AnnexB, "", "h264"),
+                "-pix_fmt" => {
+                    for word in ["yuv420p", "-f", "rawvideo"].iter() {
+                        if args.next()?.as_str() != *word { return None; }
+                    }
+                    let dest = args.next()?;
+                    if args.next().is_some() { return None; }
+                    return Some((path, Output::Decode, dest));
+                }
+                _ => return None,
+            },
             "-c" => (Output::Mp4, "", "mp4"),
             _ => return None,
         }
@@ -133,6 +144,11 @@ fn process<W: std::io::Write + Drop>(sink: W, input: &mut Option<std::fs::File>,
     let movie = &metadata;
     match output {
         Output::Raw(_) => None,
+        Output::Decode => {
+            let result = mp4::avc::decode(sink, file, movie);
+            if result.is_none() { eprintln!("Expected supported Baseline IDR pictures. Check the bitstream and output."); }
+            result
+        }
         Output::Adts => mp4::aac::extract(sink, file, movie),
         Output::AnnexB => mp4::avc::extract(sink, file, movie),
         Output::Clip(start, length) => mp4::clip::cut(sink, file, movie, start, length),
@@ -143,6 +159,7 @@ fn process<W: std::io::Write + Drop>(sink: W, input: &mut Option<std::fs::File>,
 #[unconfined]
 fn help() {
     println!("Usage: rffmpeg -i FILE.mp4 -vn -c:a copy [ -f adts ] OUTPUT.aac");
+    println!("       rffmpeg -i FILE.mp4 -an -pix_fmt yuv420p -f rawvideo OUTPUT");
     println!("       rffmpeg -i FILE.mp4 -an -c:v copy [ -f h264 ] OUTPUT.h264");
     println!("       rffmpeg -i FILE.mp4 -c copy [ -f mp4 ] OUTPUT.mp4");
     println!("       rffmpeg -ss START -i FILE.mp4 -t LENGTH -c copy [ -f mp4 ] OUTPUT.mp4");

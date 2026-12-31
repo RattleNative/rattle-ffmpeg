@@ -96,3 +96,39 @@ pub fn extract<W: Write + Drop>(output: W, file: &mut File, movie: &Movie) -> Op
     out.flush().ok()
 }
 mod bits;
+mod picture;
+
+#[unconfined]
+pub fn decode<W: Write + Drop>(mut output: W, file: &mut File, movie: &Movie) -> Option<()> {
+    let stream = packets::select(movie, true)?;
+    let track = &movie.tracks[stream];
+    let (width, _, params) = config(file, track)?;
+    let mut picture = picture::configure(&params)?;
+    if picture.width != track.width as usize || picture.height != track.height as usize { return None; }
+    let index = packets::ordered(file, movie, stream, 64 * 1024 * 1024)?;
+    let mut sample = Vec::new();
+    for p in index.iter() {
+        if p.stream != stream { continue; }
+        sample.resize(p.size as usize, 0u8);
+        file.seek(SeekFrom::Start(p.pos)).ok()?;
+        file.read_exact(&mut sample).ok()?;
+        let mut cursor = 0usize;
+        let mut decoded = false;
+        while cursor < sample.len() {
+            let nal = next_nal(&sample, width, &mut cursor)?;
+            match nal[0] & 31 {
+                5 if !decoded => {
+                    picture.decode(nal)?;
+                    decoded = true;
+                }
+                7 if !decoded && nal == &params[0][..] => (),
+                8 if !decoded && nal == &params[1][..] => (),
+                6 | 9 | 12 => (),
+                _ => return None,
+            }
+        }
+        if !decoded { return None; }
+        output.write_all(&picture.pixels).ok()?;
+    }
+    output.flush().ok()
+}

@@ -55,3 +55,15 @@ def pcm_fixture(folder):
 def reference(path):
     return subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', '-i', path,
                                     '-an', '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-'], timeout=10)
+
+
+def command(path, output='-'):
+    return [TOOL, '-i', path, '-an', '-pix_fmt', 'yuv420p', '-f', 'rawvideo', output]
+
+
+def check_decode(folder):
+    path, expected = pcm_fixture(folder)
+    actual = subprocess.check_output(command(path), timeout=10)
+    if actual != expected or actual != reference(path):
+        raise AssertionError('I_PCM decoding mismatch')
+    print('I_PCM planes match source and FFmpeg')

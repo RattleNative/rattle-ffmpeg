@@ -1,0 +1,88 @@
+// Progressive 8-bit Baseline pictures with one IDR slice per sample.
+use super::bits::{Bits, payload};
+
+#[derive(Drop)]
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    frame_bits: usize,
+    poc_bits: usize,
+    pps: usize,
+    qp: i64,
+    pub pixels: Vec<u8>,
+}
+
+pub fn configure(sets: &[Vec<u8>]) -> Option<Picture> {
+    if sets.len() != 2 { return None; }
+    let mut s = payload(&sets[0])?;
+    if s.take(8)? != 66 { return None; }
+    s.take(16)?; // Constraint flags and level.
+    let id = s.ue()?;
+    let frame_bits = s.ue()? + 4;
+    let poc_bits = match s.ue()? {
+        0 => s.ue()? + 4,
+        2 => 0,
+        _ => return None,
+    };
+    if id > 31 || frame_bits > 16 || poc_bits > 16 { return None; }
+    s.ue()?; // Maximum reference frames.
+    s.take(1)?;
+    let width = (s.ue()? + 1) * 16;
+    let height = (s.ue()? + 1) * 16;
+    if width > 8192 || height > 8192 || s.take(1)? != 1 { return None; }
+    s.take(1)?; // Direct 8x8 inference.
+    if s.take(1)? != 0 { return None; }
+    if s.take(1)? == 0 { s.finish()?; } // VUI does not affect raw sample values.
+
+    let mut p = payload(&sets[1])?;
+    let pps = p.ue()?;
+    if pps > 255 || p.ue()? != id || p.take(2)? != 0 || p.ue()? != 0 { return None; }
+    p.ue()?;
+    p.ue()?;
+    p.take(3)?;
+    let qp = 26 + p.se()?;
+    p.se()?;
+    p.se()?;
+    if qp < 0 || qp > 51 || p.take(1)? != 1 { return None; }
+    p.take(1)?;
+    if p.take(1)? != 0 { return None; }
+    p.finish()?;
+    let mut pixels = Vec::new();
+    pixels.resize(width * height * 3 / 2, 0u8);
+    Some(Picture { width, height, frame_bits, poc_bits, pps, qp, pixels })
+}
+
+fn pcm_plane(bits: &mut Bits, plane: &mut [u8], stride: usize,
+             x: usize, y: usize, side: usize) -> Option<()> {
+    for row in y..y+side {
+        let at = row * stride + x;
+        bits.bytes(&mut plane[at..at+side])?;
+    }
+    Some(())
+}
+
+impl Picture {
+    pub fn decode(&mut self, nal: &[u8]) -> Option<()> {
+        if nal[0] & 0x60 == 0 { return None; }
+        let mut bits = payload(nal)?;
+        if bits.ue()? != 0 || !matches!(bits.ue()?, 2 | 7) || bits.ue()? != self.pps { return None; }
+        if bits.take(self.frame_bits)? != 0 || bits.ue()? > 65535 { return None; }
+        bits.take(self.poc_bits)?;
+        bits.take(2)?; // IDR reference marking.
+        let qp = self.qp + bits.se()?;
+        if qp < 0 || qp > 51 || bits.ue()? != 1 { return None; }
+        let size = self.width * self.height;
+        let (luma, chroma) = self.pixels.split_at_mut(size);
+        let (u, v) = chroma.split_at_mut(size/4);
+        for row in 0..self.height/16 {
+            for col in 0..self.width/16 {
+                if bits.ue()? != 25 { return None; }
+                bits.align()?;
+                pcm_plane(&mut bits, luma, self.width, col*16, row*16, 16)?;
+                pcm_plane(&mut bits, u, self.width/2, col*8, row*8, 8)?;
+                pcm_plane(&mut bits, v, self.width/2, col*8, row*8, 8)?;
+            }
+        }
+        bits.finish()
+    }
+}
