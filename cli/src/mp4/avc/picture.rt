@@ -192,6 +192,7 @@ struct Header {
     inter: bool,
     uniform: bool,
     identity: (usize,usize,usize,i64,usize),
+    ops: Vec<(usize,usize,usize)>,
     next_frame: Option<usize>,
     active: usize,
     order: [usize;16],
@@ -304,7 +305,8 @@ impl Picture {
         if h.first != 0 { return None; }
         let parity = bits.bottom_field;
         let field = parity.is_some();
-        if !field && !self.fields && nals.len() == 1 { return self.decode(bits,h); }
+        let managed = self.profile == 66 && (self.buffer.marked() || !h.ops.is_empty() || h.identity.4 & 1 != 0);
+        if !managed && !field && !self.fields && nals.len() == 1 { return self.decode(bits,h); }
         if !self.fields && self.mb_first_bottom.is_none() { self.anchor(&h); }
         let whole = h.whole;
         let frames = if whole && h.inter { Some(self.buffer.woven(self.width)?) } else { None };
@@ -335,6 +337,10 @@ impl Picture {
                 let mut data = payload(nals[i])?;
                 let other = self.header(nals[i], &mut data)?;
                 if other.whole != whole || other.idr != h.idr || other.identity != h.identity { return None; }
+                if other.ops.len() != h.ops.len() { return None; }
+                for j in 0..h.ops.len() {
+                    if other.ops[j] != h.ops[j] { return None; }
+                }
                 uniform = uniform || other.uniform;
                 changed = changed || other.inter != h.inter;
                 if changed && (!mixed || uniform) { return None; }
@@ -434,8 +440,13 @@ impl Picture {
         }
         self.next_frame = h.next_frame;
         if whole { self.buffer.insert_frame(&next,self.width,h.idr); }
-        else if h.idr { self.buffer.replace_idr(next); }
-        else { self.buffer.advance(Some(next), 0); }
+        else if h.idr {
+            self.buffer.replace_idr(next);
+            if managed && h.identity.4 & 1 != 0 { self.buffer.long_idr(); }
+        } else {
+            if managed { self.buffer.mark(&h.ops,1usize << self.frame_bits)?; }
+            self.buffer.advance(Some(next), 0);
+        }
         Some(())
     }
 
@@ -923,6 +934,7 @@ impl Picture {
         }
         let delta = if (self.poc_delta && !self.fields) || ((self.mbaff || whole) && bits.bottom_field.is_none() && self.params.bottom_delta) { bits.se()? } else { 0i64 };
         if whole && delta != 0 { return None; }
+        let mut ops = Vec::new();
         let marking = if !idr {
             if self.max_refs == 0 || Some(frame) != self.next_frame { return None; }
             if self.params.constrained {
@@ -946,13 +958,19 @@ impl Picture {
                 }
                 if self.params.weighted { weights.read(bits, active)?; }
             } else if !matches!(slice, 2 | 7) { return None; }
-            if bits.take(1)? != 0 { return None; } // Sliding-window marking only.
+            if bits.take(1)? != 0 {
+                if self.profile != 66 { return None; }
+                ops = super::dpb::commands(bits)?;
+            }
             0usize
         } else {
             if !matches!(slice, 2 | 7) || frame != 0 { return None; }
             bits.take(2)?
         };
-        let next_frame = if marking & 1 != 0 { None }
+        let mut reset = false;
+        for op in ops.iter() { reset = reset || op.0 == 5; }
+        let next_frame = if reset { Some(1usize) }
+                         else if marking & 1 != 0 && self.profile != 66 { None }
                          else if bits.bottom_field.is_some() && !self.bottom && self.mb_first_bottom.is_none() { Some(frame) }
                          else { Some((frame+1) % (1usize << self.frame_bits)) };
         let identity = (frame,id,poc,delta,marking);
@@ -961,7 +979,7 @@ impl Picture {
         let qp = self.params.qp + bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let (idc, a, b) = filter_settings(bits, self.params.filter_control)?;
-        Some(Header { first, whole, idr, inter, uniform: slice >= 5, identity, next_frame, active, order, weights,
+        Some(Header { first, whole, idr, inter, uniform: slice >= 5, identity, ops, next_frame, active, order, weights,
                       qp, init, idc, a, b })
     }
 

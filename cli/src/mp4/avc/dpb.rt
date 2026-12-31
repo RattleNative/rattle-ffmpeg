@@ -1,4 +1,4 @@
-// Short-term pictures in descending PicNum order for consecutive frame numbers.
+// Reference pictures in reverse decode order.
 // Each entry represents a picture even when all its samples match another entry.
 #[derive(Drop)]
 pub struct Buffer {
@@ -6,6 +6,8 @@ pub struct Buffer {
     slots: [usize;16],
     count: usize,
     limit: usize,
+    names: [usize;16],
+    long_limit: usize,
 }
 
 pub fn new(size: usize, limit: usize) -> Buffer {
@@ -13,11 +15,119 @@ pub fn new(size: usize, limit: usize) -> Buffer {
     pixels.resize(size, 0u8);
     let mut frames = Vec::new();
     frames.push(pixels);
-    Buffer { frames, slots: [0usize;16], count: 0, limit }
+    Buffer { frames, names: [0usize;16], long_limit: 0, slots: [0usize;16], count: 0, limit }
+}
+
+// Interpreted after the last slice, so every slice sees the original references.
+// Keep the terminating zero to distinguish adaptive marking from a sliding window.
+pub fn commands(bits: &mut super::bits::Bits) -> Option<Vec<(usize,usize,usize)>> {
+    let mut ops = Vec::new();
+    loop {
+        let op = bits.ue()?;
+        if op > 6 || ops.len() >= 67 { return None; }
+        let arg = if matches!(op,1 | 2 | 3 | 4 | 6) { bits.ue()? } else { 0usize };
+        let index = if op == 3 { bits.ue()? } else { 0usize };
+        ops.push((op,arg,index));
+        if op == 0 { return Some(ops); }
+    }
+}
+
+// A short-term name is the distance from the next frame number. Long-term
+// names sort after every possible short-term distance, in index order.
+const LONG: usize = 65537;
+
+impl Buffer {
+    pub fn marked(&self) -> bool { self.names[0] != 0 }
+
+    pub fn long_idr(&mut self) {
+        self.names[0] = LONG;
+        self.long_limit = 1;
+    }
+
+    fn find(&self, name: usize) -> Option<usize> {
+        for i in 0..self.count {
+            if self.names[i] == name { return Some(i); }
+        }
+        None
+    }
+
+    fn discard_long(&mut self, index: usize) {
+        if let Some(i) = self.find(LONG+index) { self.names[i] = 0; }
+    }
+
+    pub fn mark(&mut self, ops: &[(usize,usize,usize)], modulus: usize) -> Option<()> {
+        if !self.marked() {
+            for i in 0..self.count { self.names[i] = i+1; }
+        }
+        let mut current = 1usize;
+        let mut reset = false;
+        if ops.is_empty() && self.count == self.limit {
+            // The oldest short-term picture can be newer than a retained long-term one.
+            let mut oldest = 0usize;
+            for i in 0..self.count {
+                if self.names[i] < LONG { oldest = oldest.max(self.names[i]); }
+            }
+            if oldest == 0 { return None; }
+            let at = self.find(oldest)?;
+            self.names[at] = 0;
+        }
+        for item in ops.iter() {
+            let (op,arg,index) = *item;
+            if op == 0 { break; }
+            if reset { return None; }
+            if op == 1 || op == 3 {
+                if arg >= modulus { return None; }
+                let at = self.find(arg+1)?;
+                if op == 1 { self.names[at] = 0; }
+                else {
+                    if index >= self.long_limit { return None; }
+                    self.discard_long(index);
+                    self.names[at] = LONG+index;
+                }
+            } else if op == 2 {
+                if arg >= self.long_limit { return None; }
+                let at = self.find(LONG+arg)?;
+                self.names[at] = 0;
+            } else if op == 4 {
+                if arg > self.limit || current >= LONG+arg { return None; }
+                self.long_limit = arg;
+                for i in 0..self.count {
+                    if self.names[i] >= LONG+arg { self.names[i] = 0; }
+                }
+            } else if op == 5 {
+                if current >= LONG { return None; }
+                self.names = [0usize;16];
+                self.long_limit = 0;
+                reset = true;
+            } else {
+                if current >= LONG || arg >= self.long_limit { return None; }
+                self.discard_long(arg);
+                current = LONG+arg;
+            }
+        }
+        // Compact slot identities, not pixel storage. Advance inserts the new
+        // picture at slot zero and can recycle any unreferenced allocation.
+        let mut names = [0usize;16];
+        names[0] = current;
+        let mut kept = 0usize;
+        for i in 0..self.count {
+            let name = self.names[i];
+            if name == 0 { continue; }
+            if kept+1 >= self.limit || name == modulus { return None; }
+            names[kept+1] = if name < LONG { name+1 } else { name };
+            self.slots[kept] = self.slots[i];
+            kept += 1;
+        }
+        self.names = names;
+        self.count = kept;
+        Some(())
+    }
 }
 
 impl Buffer {
     pub fn reset(&mut self) -> &mut [u8] {
+        self.names = [0usize;16];
+        self.long_limit = 0;
         self.frames.truncate(1);
         self.slots[0] = 0;
         self.count = 1;
@@ -70,26 +180,43 @@ impl Buffer {
     // the current picture. Commands 0 and 1 subtract and add modulo MaxPicNum.
     pub fn list(&self, bits: &mut super::bits::Bits, order: &mut [usize], modulus: usize) -> Option<()> {
         for i in 0..order.len() { order[i] = i; }
+        if self.marked() {
+            let mut slots = [0usize;16];
+            for i in 0..self.count {
+                let mut j = i;
+                while j > 0 && self.names[slots[j-1]] > self.names[i] {
+                    slots[j] = slots[j-1];
+                    j -= 1;
+                }
+                slots[j] = i;
+            }
+            for i in 0..order.len().min(self.count) { order[i] = slots[i]; }
+        }
         if bits.take(1)? == 0 { return Some(()); }
         let mut distance = 0usize;
         let mut pos = 0usize;
         loop {
             let op = bits.ue()?;
             if op == 3 { return Some(()); }
-            if op > 1 || pos >= order.len() { return None; }
-            let delta = bits.ue()? + 1;
-            if delta > modulus { return None; }
-            distance = if op == 0 { (distance+delta)%modulus }
-                       else { (distance+modulus-delta)%modulus };
-            // A full window can contain the same frame_num from the preceding cycle.
-            if distance == 0 { distance = modulus; }
-            if distance > self.count { return None; }
-            // Insert at pos and remove the matching entry from the remaining tail.
-            let mut carry = distance-1;
+            if op > 2 || pos >= order.len() { return None; }
+            let arg = bits.ue()?;
+            let selected = if op == 2 {
+                if arg >= self.long_limit { return None; }
+                self.find(LONG+arg)?
+            } else {
+                let delta = arg+1;
+                if delta > modulus { return None; }
+                distance = if op == 0 { (distance+delta)%modulus }
+                           else { (distance+modulus-delta)%modulus };
+                if distance == 0 { distance = modulus; }
+                if self.marked() { self.find(distance)? }
+                else if distance <= self.count { distance-1 } else { return None; }
+            };
+            let mut carry = selected;
             for j in pos..order.len() {
                 let old = order[j];
                 order[j] = carry;
-                if old == distance-1 { break; }
+                if old == selected { break; }
                 carry = old;
             }
             pos += 1;

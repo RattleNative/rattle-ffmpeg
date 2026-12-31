@@ -124,6 +124,7 @@ def check_decode(folder):
     check_mbaff_order(folder)
     check_mbaff_initial_fields(folder)
     check_reference_window(folder)
+    check_adaptive_marking(folder)
     check_multi(folder)
     check_reference_limit(folder)
     check_shared_reference_filter(folder)
@@ -670,6 +671,42 @@ def check_vector_threshold(folder):
             if changed != (dx == 4):
                 raise AssertionError(('unexpected motion threshold', dx, start))
     print('Motion filtering starts at four quarter samples on all three planes')
+
+
+def check_adaptive_marking(folder):
+    def pcm(frame, level, marking):
+        header = ue(0)+ue(7)+ue(0)+f'{frame:04b}'
+        header += (ue(0) if frame == 0 else '')+marking+se(0)+ue(1)+ue(25)
+        return nal(0x65 if frame == 0 else 0x41, pack(header)+bytes([level])*384+b'\x80')
+
+    def ops(*values):
+        return '1'+''.join(map(ue, values))+ue(0)
+
+    def skip(frame, marking='0', long_index=None):
+        header = ue(0)+ue(5)+ue(0)+f'{frame:04b}0'
+        header += '0' if long_index is None else '1'+ue(2)+ue(long_index)+ue(3)
+        return nal(0x41, pack(header+marking+se(0)+ue(1)+ue(1)+'1'))
+
+    first = motion_stream(1, 1, refs=3)+pcm(0, 40, '00')
+    # Promote the IDR to long-term index 1 and store picture 2 at index 0.
+    pair = first+pcm(1, 80, ops(4, 2, 3, 0, 1))
+    full = pair+pcm(2, 120, ops(6, 0))
+    # Read the old IDR before removing the other two references, then reset.
+    data = full+skip(3, ops(2, 0, 1, 1), 1)+skip(4, ops(5))+skip(1)
+    compare_ordered_planes(folder / 'adaptive-marking.mp4', data,
+                           b''.join(bytes([v])*384 for v in (40, 80, 120, 40, 40, 40)))
+    long_idr = motion_stream(1, 1, refs=2)+pcm(0, 36, '01')
+    data = long_idr+pcm(1, 92, '0')+pcm(2, 164, '0')+skip(3, long_index=0)
+    compare_ordered_planes(folder / 'long-idr.mp4', data,
+                           b''.join(bytes([v])*384 for v in (36, 92, 164, 36)))
+    for name, marking in [('unknown command', ops(7)), ('missing short reference', ops(1, 1)),
+                          ('missing long reference', ops(2, 0)), ('invalid promotion', ops(3, 0, 0)),
+                          ('oversized long list', ops(4, 4)), ('duplicate reset', ops(5, 5)),
+                          ('unavailable long index', ops(6, 0))]:
+        reject_packet(folder, first, name, skip(1, marking))
+    reject_packet(folder, full, 'overfull reference buffer', skip(3, ops()))
+    reject_packet(folder, pair, 'unassigned long index', skip(2, long_index=0))
+    print('Adaptive marking, long-term list selection, sliding eviction, and resets match FFmpeg')
 
 
 def check_reference_window(folder):
