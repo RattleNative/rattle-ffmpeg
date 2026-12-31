@@ -40,25 +40,26 @@ fn quarter(src: &[u8], w: i64, h: i64, x: i64, y: i64, fx: i64, fy: i64) -> i64 
 }
 
 fn predict(src: &[u8], dst: &mut [u8], stride: usize, col: usize, row: usize,
-               side: usize, mx: i64, my: i64) {
+            bw: usize, bh: usize, unit: usize, mx: i64, my: i64) {
+    let span = bw*unit;
     let w = stride as i64;
     let h = (src.len()/stride) as i64;
-    let shift = if side == 16 { 2usize } else { 3usize };
+    let shift = if unit == 4 { 2usize } else { 3usize };
     let mask = (1i64 << shift)-1;
     let fx = mx & mask;
     let fy = my & mask;
-    let left = (col*side) as i64 + (mx >> shift);
-    for j in 0..side {
-        let at = (row*side+j)*stride + col*side;
-        let y = (row*side+j) as i64 + (my >> shift);
-        if fx == 0 && fy == 0 && left >= 0 && left+side as i64 <= w {
+    let left = (col*unit) as i64 + (mx >> shift);
+    for j in 0..bh*unit {
+        let at = (row*unit+j)*stride + col*unit;
+        let y = (row*unit+j) as i64 + (my >> shift);
+        if fx == 0 && fy == 0 && left >= 0 && left+span as i64 <= w {
             let start = (y.max(0).min(h-1)*w+left) as usize;
-            dst[at..at+side].copy_from_slice(&src[start..start+side]);
+            dst[at..at+span].copy_from_slice(&src[start..start+span]);
             continue;
         }
-        for i in 0..side {
+        for i in 0..span {
             let x = left+i as i64;
-            let value = if side == 16 {
+            let value = if unit == 4 {
                 quarter(src,w,h,x,y,fx,fy)
             } else {
                 let a = (8-fx)*sample(src,w,h,x,y) + fx*sample(src,w,h,x+1,y);
@@ -84,7 +85,7 @@ fn fill(grid: &mut [(i64,i64,u8)], pitch: usize, x: usize, y: usize,
 }
 
 fn predictor(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usize,
-             w: usize, skip: bool) -> (i64,i64) {
+             w: usize, h: usize, skip: bool) -> (i64,i64) {
     let i = y*pitch+x;
     let empty = (0i64,0i64,0u8);
     let a = if x > 0 { grid[i-1] } else { empty };
@@ -94,10 +95,37 @@ fn predictor(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usize,
                 (b.2 == 2 && b.0 == 0 && b.1 == 0)) { return (0,0); }
     let mut c = if x+w < pitch { grid[i-pitch+w] } else { empty };
     if c.2 == 0 && x > 0 { c = grid[i-pitch-1]; }
+    // Special predictors for 16x8 and 8x16 partitions (section 8.4.1.3).
+    if w == 4 && h == 2 {
+        let preferred = if y%4 == 0 { b } else { a };
+        if preferred.2 == 2 { return (preferred.0,preferred.1); }
+    }
+    if w == 2 && h == 4 {
+        let preferred = if x%4 == 0 { a } else { c };
+        if preferred.2 == 2 { return (preferred.0,preferred.1); }
+    }
     if a.2 == 2 && b.2 != 2 && c.2 != 2 { return (a.0,a.1); }
     if b.2 == 2 && a.2 != 2 && c.2 != 2 { return (b.0,b.1); }
     if c.2 == 2 && a.2 != 2 && b.2 != 2 { return (c.0,c.1); }
     (median(a.0,b.0,c.0), median(a.1,b.1,c.1))
+}
+
+fn partition(bits: &mut super::bits::Bits, src: &[u8], y: &mut [u8], u: &mut [u8],
+             v: &mut [u8], width: usize, vectors: &mut [(i64,i64,u8)], x: usize,
+             top: usize, bw: usize, bh: usize, skip: bool) -> Option<()> {
+    let (px,py) = predictor(vectors, width/4, x, top, bw, bh, skip);
+    let (mx,my) = if skip { (px,py) } else {
+        let dx = bits.se()?;
+        let dy = bits.se()?;
+        if dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767 { return None; }
+        (((px+dx+32768) & 65535)-32768, ((py+dy+32768) & 65535)-32768)
+    };
+    fill(vectors, width/4, x, top, bw, bh, (mx,my,2));
+    let size = y.len();
+    predict(&src[..size], y, width, x, top, bw, bh, 4, mx, my);
+    predict(&src[size..size+size/4], u, width/2, x, top, bw, bh, 2, mx, my);
+    predict(&src[size+size/4..], v, width/2, x, top, bw, bh, 2, mx, my);
+    Some(())
 }
 
 pub fn decode(bits: &mut super::bits::Bits, src: &[u8], dst: &mut [u8], width: usize,
@@ -116,31 +144,22 @@ pub fn decode(bits: &mut super::bits::Bits, src: &[u8], dst: &mut [u8], width: u
         let col = i%cols;
         let row = i/cols;
         let skip = run != 0;
-        if !skip {
-            let kind = bits.ue()?;
-            if kind >= 5 {
-                context.reconstruct(bits, y, u, v, width, col*16, row*16, kind-5, &mut qp, offset)?;
-                if filter { quantizers.push(qp as u8); }
-                fill(&mut vectors, width/4, col*4, row*4, 4, 4, (0,0,1));
-                if i+1 < count { run = bits.ue()?; }
-                continue;
-            }
-            if kind != 0 { return None; }
+        let kind = if skip { run -= 1; 0usize } else { bits.ue()? };
+        if kind >= 5 {
+            context.reconstruct(bits, y, u, v, width, col*16, row*16, kind-5, &mut qp, offset)?;
+            if filter { quantizers.push(qp as u8); }
+            fill(&mut vectors, width/4, col*4, row*4, 4, 4, (0,0,1));
+            if i+1 < count { run = bits.ue()?; }
+            continue;
         }
-        let (px,py) = predictor(&vectors, width/4, col*4, row*4, 4, skip);
-        let (mx,my) = if run != 0 {
-            run -= 1;
-            (px,py)
-        } else {
-            let dx = bits.se()?;
-            let dy = bits.se()?;
-            if dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767 { return None; }
-            (((px+dx+32768) & 65535)-32768, ((py+dy+32768) & 65535)-32768)
-        };
-        fill(&mut vectors, width/4, col*4, row*4, 4, 4, (mx,my,2));
-        predict(&src[..size], y, width, col, row, 16, mx, my);
-        predict(&src[size..size+size/4], u, width/2, col, row, 8, mx, my);
-        predict(&src[size+size/4..], v, width/2, col, row, 8, mx, my);
+        if kind > 2 { return None; }
+        let bw = if kind == 2 { 2usize } else { 4usize };
+        let bh = if kind == 1 { 2usize } else { 4usize };
+        for part in 0..16/(bw*bh) {
+            let x = col*4+part*bw%4;
+            let top = row*4+(part*bw/4)*bh;
+            partition(bits, src, y, u, v, width, &mut vectors, x, top, bw, bh, skip)?;
+        }
         if !skip {
             context.inter(bits, y, u, v, width, col*16, row*16, &mut qp, offset)?;
             if i+1 < count { run = bits.ue()?; }

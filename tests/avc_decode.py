@@ -93,6 +93,7 @@ def check_decode(folder):
     check_inter_residuals(folder)
     check_mixed_motion(folder)
     check_p_filter(folder)
+    check_partitions(folder)
     check_motion_rejections(folder)
 
 
@@ -448,7 +449,7 @@ def check_motion_rejections(folder):
         ('frame gap', p_slice(2, ue(1))),
         ('skip overflow', p_slice(1, ue(2))),
         ('trailing blocks', p_slice(1, ue(1) + ue(1))),
-        ('split partition', p_slice(1, ue(0) + ue(1) + '11111')),
+        ('truncated partition', p_slice(1, ue(0) + ue(1) + '11')),
         ('truncated vector', p_slice(1, ue(0) + ue(0))),
         ('invalid pattern', p_slice(1, prefix + ue(48))),
         ('invalid QP delta', p_slice(1, prefix + ue(1) + se(26))),
@@ -496,3 +497,17 @@ def check_p_filter(folder):
         if len(actual) != 8*size or actual != expected:
             raise AssertionError(('P filter mismatch', qp))
     print('Filtered P pictures match FFmpeg across quantizers and slice offsets')
+
+
+def check_partitions(folder):
+    stream = motion_stream(3, 2) + motion_idr(6, 88)
+    rng = random.Random(135)
+    for frame in range(1, 5):
+        blocks = ''
+        for i in range(6):
+            kind = 1 + (i+frame)%2
+            differences = ''.join(se(rng.randint(-9, 9)) for _ in range(4))
+            blocks += ue(0) + ue(kind) + differences + ue(0)
+        stream += p_slice(frame, blocks)
+    compare_motion(folder / 'partitions.mp4', stream, 5*6*384)
+    print('Alternating 16x8 and 8x16 motion partitions match FFmpeg')
