@@ -87,14 +87,23 @@ fn main() -> u8 {
         eprintln!("Invalid arguments. Run rffmpeg --help for usage.");
         return 2;
     };
+    let mut source = if path.as_str() == "-" && matches!(output, Output::Raw(_)) {
+        None
+    } else {
+        let Ok(file) = std::fs::File::open(&path) else {
+            eprintln!("Cannot open {}", path);
+            return 1;
+        };
+        Some(file)
+    };
     let result = if dest.as_str() == "-" {
-        process(std::io::stdout(), &path, output)
+        process(std::io::stdout(), &mut source, output)
     } else {
         let Ok(target) = std::fs::File::create_new(&dest) else {
             eprintln!("Cannot create {}. Choose a new, writable output path.", dest);
             return 1;
         };
-        let copied = process(target, &path, output);
+        let copied = process(target, &mut source, output);
         if copied.is_none() && std::fs::remove_file(&dest).is_err() {
             eprintln!("Could not remove incomplete output: {}", dest);
         }
@@ -108,14 +117,19 @@ fn main() -> u8 {
 }
 
 #[unconfined]
-fn process<W: std::io::Write + Drop>(sink: W, path: &str, output: Output) -> Option<()> {
+fn process<W: std::io::Write + Drop>(sink: W, input: &mut Option<std::fs::File>,
+                                     output: Output) -> Option<()> {
     if let Output::Raw(spec) = output {
-        if path == "-" { return raw::convert(std::io::stdin(), sink, spec); }
-        return raw::convert(std::fs::File::open(path).ok()?, sink, spec);
+        return match input.as_mut() {
+            Some(file) => raw::convert(file, sink, spec),
+            None => raw::convert(std::io::stdin(), sink, spec),
+        };
     }
-    let mut input = std::fs::File::open(path).ok()?;
-    let file = &mut input;
-    let metadata = mp4::probe(file)?;
+    let file = input.as_mut()?;
+    let Some(metadata) = mp4::probe(file) else {
+        eprintln!("Invalid or unsupported MP4 input.");
+        return None;
+    };
     let movie = &metadata;
     match output {
         Output::Raw(_) => None,
