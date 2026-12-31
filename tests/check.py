@@ -23,15 +23,20 @@ def packet_commands(path):
              '-of', 'json', path]]
 
 
-def extract(path, valid=True):
+def extraction_commands(path):
     args = ['-i', path, '-vn', '-c:a', 'copy', '-f', 'adts', '-']
-    result = subprocess.run([ROOT / 'build/rffmpeg', *args], capture_output=True, timeout=10)
+    return [[ROOT / 'build/rffmpeg', *args], ['ffmpeg', '-v', 'error', *args]]
+
+
+def extract(path, valid=True):
+    ours, reference = extraction_commands(path)
+    result = subprocess.run(ours, capture_output=True, timeout=10)
     if not valid:
         if result.returncode != 1 or result.stdout:
             raise AssertionError((path, result.returncode, len(result.stdout)))
         return
     result.check_returncode()
-    ref = subprocess.check_output(['ffmpeg', '-v', 'error', *args], timeout=10)
+    ref = subprocess.check_output(reference, timeout=10)
     if not ref or result.stdout != ref:
         raise AssertionError((path, len(result.stdout), len(ref)))
     print('AAC byte match', path.name, len(ref))
@@ -77,7 +82,7 @@ def bench(pair, rounds):
                 times[i].append(elapsed / 1e6)
     ours, ref = map(median, times)
     print(f'{rounds} warm runs, median wall time including process launch')
-    print(f'rffprobe {ours:.3f} ms, ffprobe {ref:.3f} ms, ratio {ref/ours:.2f}x')
+    print(f'{Path(pair[0][0]).name} {ours:.3f} ms, {pair[1][0]} {ref:.3f} ms, ratio {ref/ours:.2f}x')
 
 
 def check(folder, rounds):
@@ -213,6 +218,9 @@ def check(folder, rounds):
         compare(audio)
         print('10-minute AAC packet listing')
         bench(packet_commands(audio), rounds)
+        extract(audio)
+        print('10-minute AAC to ADTS')
+        bench(extraction_commands(audio), rounds)
 
 
 if __name__ == '__main__':
