@@ -71,15 +71,6 @@ def compare(name, tmp):
     if run.returncode == 1:
         if run.stdout == expected[:len(run.stdout)] and len(run.stdout) in boundaries:
             return dict(result, status='rejected')
-        # Some B-picture streams emit reference pictures in decode order before
-        # rejection. Verify the exact bytes at their known display positions.
-        positions = {
-            'CABA3_Sony_C.jsv': [0, 3, 6],
-            'CABACI3_Sony_B.jsv': [0, 3, 6],
-        }.get(name)
-        if positions and run.stdout == b''.join(expected[boundaries[i]:boundaries[i+1]]
-                                                for i in positions):
-            return dict(result, status='rejected', display_indices=positions)
     if run.returncode or run.stdout != expected:
         return dict(result, status='mismatch', first_byte=first_difference(run.stdout, expected))
     return dict(result, status='pass', yuv_sha256=sha256(expected).hexdigest())

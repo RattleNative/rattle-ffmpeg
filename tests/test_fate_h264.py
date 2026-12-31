@@ -29,9 +29,8 @@ class ComparisonTest(unittest.TestCase):
         def check(data, code):
             return self.compare(data, code, b''.join(frames), 'CABACI3_Sony_B.jsv', frames)
 
-        rejected = check(prefix, 1)
-        self.assertEqual(rejected['status'], 'rejected')
-        self.assertEqual(rejected['display_indices'], [0, 3, 6])
+        self.assertEqual(check(frames[0], 1)['status'], 'rejected')
+        self.assertEqual(check(prefix, 1)['status'], 'mismatch')
         self.assertEqual(check(prefix, 0)['status'], 'mismatch')
         self.assertEqual(check(prefix[:-1]+b'x', 1)['status'], 'mismatch')
 
