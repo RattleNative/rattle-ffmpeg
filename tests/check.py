@@ -19,7 +19,7 @@ def commands(path):
 
 def packet_commands(path):
     return [[ROOT / 'build/rffprobe', '-show_packets', path],
-            ['ffprobe', '-v', 'error', '-show_entries', 'packet=stream_index,pos,size,flags',
+            ['ffprobe', '-v', 'error', '-show_entries', 'packet=stream_index,pos,size,flags,dts',
              '-of', 'json', path]]
 
 
@@ -29,12 +29,15 @@ def compare(path):
         raise AssertionError((path, ours, ref))
     packets, reference = [json.loads(subprocess.check_output(cmd, timeout=10))['packets']
                           for cmd in packet_commands(path)]
-    fields = ['stream_index', 'pos', 'size']
+    fields = ['stream_index', 'pos', 'size', 'dts']
     expected = [{k: p[k] for k in fields} for p in reference]
     for row, packet in zip(expected, reference):
         row['key_frame'] = 'K' in packet['flags']
     expected.sort(key=lambda p: int(p['pos']))
     if packets != expected:
+        for actual, target in zip(packets, expected):
+            if actual != target:
+                raise AssertionError((path, actual, target))
         raise AssertionError((path, len(packets), len(expected)))
     print('match', path.name, len(packets), 'packets')
 
@@ -129,6 +132,10 @@ def check(folder, rounds):
         broken.write_bytes(buf)
         reject(broken)
     for tag, offset, value in [
+            (b'stts', 12, 0),           # empty time run
+            (b'stts', 12, 91),          # too many timestamps
+            (b'stts', 12, 89),          # missing timestamp
+            (b'elst', 8, 2),            # unsupported edit sequence
             (b'stss', 12, 0),           # sample numbers begin at one
             (b'stss', 16, 1),           # duplicate sync sample
             (b'stss', 16, 1000),        # nonexistent sample
@@ -144,7 +151,7 @@ def check(folder, rounds):
         struct.pack_into('>I', modified, data.index(tag, moov) + offset, value)
         broken.write_bytes(modified)
         reject(broken, '-show_packets')
-    print('rejected 11 invalid sample tables')
+    print('rejected 15 invalid sample tables')
     reject(folder / 'missing.mp4')
     print('rejected fragmented, missing and 7 malformed inputs')
     if rounds:

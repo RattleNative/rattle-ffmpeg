@@ -19,6 +19,7 @@ pub struct Track {
     pub width: u16,
     pub height: u16,
     table: Region,
+    container: Region,
 }
 
 #[derive(Copy, Clone, Drop)]
@@ -96,7 +97,7 @@ fn track(file: &mut File, area: Region) -> Option<Track> {
     let mut data = [0u8; 28];
     read(file, entry, &mut data)?;
     Some(Track {
-        video, tag, table, scale,
+        video, tag, table, scale, container: area,
         width: u16::from_be_bytes([data[24], data[25]]),
         height: u16::from_be_bytes([data[26], data[27]]),
     })

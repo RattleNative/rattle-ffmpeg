@@ -7,6 +7,7 @@ const LIMIT: usize = 2000000;
 #[derive(Drop)]
 pub struct Packet {
     pub stream: usize,
+    pub dts: i64,
     pub key: bool,
     pub pos: u64,
     pub size: u64,
@@ -28,9 +29,54 @@ fn load(file: &mut File, area: Region, header: usize, stride: usize) -> Option<V
     Some(buf)
 }
 
+// Handle a single unit-rate media edit, including AAC priming and B-frame delay.
 #[unconfined]
-fn expand(file: &mut File, mut table: Region, stream: usize, out: &mut Vec<Packet>) -> Option<()> {
+fn edit_start(file: &mut File, mut track: Region) -> Option<i64> {
+    let mut start = None;
+    while track.start < track.end {
+        let (tag, body) = next_box(file, &mut track, false)?;
+        if &tag[..] == b"edts" {
+            if start.is_some() { return None; }
+            let edit = super::child(file, body, b"elst")?;
+            let mut h = [0u8; 28];
+            let len = (edit.end - edit.start) as usize;
+            if len != 20 && len != 28 { return None; }
+            read(file, edit, &mut h[..len])?;
+            if word(&h[4..]) != 1 || word(&h[len-4..]) != 65536 { return None; }
+            let ticks = if word(&h) == 0 && len == 20 {
+                word(&h[12..]).cast_signed() as i64
+            } else if word(&h) == 0x01000000 && len == 28 {
+                wide(&h[16..]).cast_signed()
+            } else { return None; };
+            if ticks < 0 { return None; }
+            start = Some(-ticks);
+        }
+    }
+    Some(start.unwrap_or(0))
+}
+
+fn decode_times(table: &[u8], packets: &mut [Packet], mut dts: i64) -> Option<()> {
+    let mut i = 0usize;
+    let mut cursor = 8usize;
+    while cursor < table.len() {
+        let n = word(&table[cursor..]) as usize;
+        let delta = word(&table[cursor+4..]) as i64;
+        if n == 0 || n > packets.len() - i { return None; }
+        for _ in 0..n {
+            packets[i].dts = dts;
+            dts = dts.checked_add(delta)?;
+            i += 1;
+        }
+        cursor += 8;
+    }
+    if i != packets.len() { return None; }
+    Some(())
+}
+
+#[unconfined]
+fn expand(file: &mut File, mut table: Region, stream: usize, start: i64, out: &mut Vec<Packet>) -> Option<()> {
     let base = out.len();
+    let mut times = None;
     let mut sync = None;
     let mut sizes = None;
     let mut offsets = None;
@@ -38,6 +84,10 @@ fn expand(file: &mut File, mut table: Region, stream: usize, out: &mut Vec<Packe
     let mut stride = 4usize;
     while table.start < table.end {
         let (tag, body) = next_box(file, &mut table, false)?;
+        if &tag[..] == b"stts" {
+            if times.is_some() { return None; }
+            times = Some(load(file, body, 8, 8)?);
+        }
         if &tag[..] == b"stss" {
             if sync.is_some() { return None; }
             sync = Some(load(file, body, 8, 4)?);
@@ -81,7 +131,7 @@ fn expand(file: &mut File, mut table: Region, stream: usize, out: &mut Vec<Packe
             for _ in 0..n {
                 let size = if fixed == 0 { word(&sizes[12 + sample * 4..]) } else { fixed };
                 if size == 0 { return None; }
-                out.push(Packet { stream, key: sync.is_none(), pos, size: size as u64 });
+                out.push(Packet { stream, dts: 0, key: sync.is_none(), pos, size: size as u64 });
                 pos = pos.checked_add(size as u64)?;
                 sample += 1;
             }
@@ -89,6 +139,7 @@ fn expand(file: &mut File, mut table: Region, stream: usize, out: &mut Vec<Packe
         }
     }
     if sample != count { return None; }
+    decode_times(&times?, &mut out[base..], start)?;
     // Without stss every sample is a sync sample. Entries are one-based.
     if let Some(entries) = sync {
         let mut previous = 0usize;
@@ -108,7 +159,8 @@ fn expand(file: &mut File, mut table: Region, stream: usize, out: &mut Vec<Packe
 pub fn index(file: &mut File, movie: &Movie) -> Option<Vec<Packet>> {
     let mut packets = Vec::new();
     for (i, track) in movie.tracks.iter().enumerate() {
-        expand(file, track.table, i, &mut packets)?;
+        let start = edit_start(file, track.container)?;
+        expand(file, track.table, i, start, &mut packets)?;
     }
     packets.as_mut_slice().sort_unstable_by_key(|p| p.pos);
     let mut region = 0usize;
