@@ -11,7 +11,9 @@ def arguments(width, height, path='-', dest='-', mode='nv12'):
         return ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{width}x{height}',
                 '-i', path, '-vf', 'scale=out_color_matrix=bt709:out_range=tv',
                 '-pix_fmt', mode, '-f', 'rawvideo', dest]
-    filters = ['-vf', 'scale=iw/2:ih/2:flags=area'] if mode == 'yuv420p' else []
+    filters = ['-vf', 'scale=iw/2:ih/2:flags=area'] if mode in ('yuv420p', 'half-nv12') else []
+    if mode == 'half-nv12':
+        mode = 'nv12'
     return ['-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', f'{width}x{height}',
             '-i', path, *filters, '-pix_fmt', mode, '-f', 'rawvideo', dest]
 
@@ -31,6 +33,7 @@ def check_raw(folder):
         compare_raw(w, h, 'nv12')
     for w, h in [(4, 4), (4, 16), (64, 4), (16, 16), (20, 12), (64, 36), (132, 68), (640, 360)]:
         compare_raw(w, h, 'yuv420p')
+        compare_raw(w, h, 'half-nv12')
     for w, h in [(3, 3), (17, 11), (32, 16), (131, 65), (640, 360)]:
         compare_raw(w, h, 'yuv444p')
     path = folder / 'frames.yuv'
@@ -50,4 +53,4 @@ def check_raw(folder):
         result = subprocess.run([TOOL, *arguments(w, h)], input=b'', capture_output=True)
         if result.returncode != 2:
             raise AssertionError((w, h))
-    print('NV12, half-size YUV420p, and BT.709 YUV444p match FFmpeg across 18 size and format cases')
+    print('Raw transforms match FFmpeg across 26 size and format cases')

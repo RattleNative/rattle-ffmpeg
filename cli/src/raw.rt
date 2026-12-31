@@ -4,7 +4,7 @@ use core::simd::ToBytes;
 use std::io::{Read, Write};
 
 #[derive(Clone, Copy, Drop)]
-enum Mode { Nv12, Half, Bt709 }
+enum Mode { Nv12, Half, HalfNv12, Bt709 }
 
 #[derive(Drop)]
 pub struct Spec {
@@ -46,7 +46,11 @@ pub fn parse() -> Option<(String, Spec, String)> {
         }
         _ => return None,
     };
-    for arg in [format, "-f", "rawvideo"].iter() {
+    let output = args.next()?;
+    let mode = if matches!(mode, Mode::Half) && output.as_str() == "nv12" {
+        Mode::HalfNv12
+    } else if output.as_str() == format { mode } else { return None; };
+    for arg in ["-f", "rawvideo"].iter() {
         if args.next()?.as_str() != *arg { return None; }
     }
     let dest = args.next()?;
@@ -99,6 +103,43 @@ fn downsample(src: &[u8], width: usize, dst: &mut [u8]) {
     }
 }
 
+// Interleave the averaged U and V lanes directly into the output frame.
+fn half_uv(u: &[u8], v: &[u8], width: usize, dst: &mut [u8]) {
+    if width == 2 || u.len() == 2 * width {
+        // Preserve the single-output sampling rule on either axis.
+        for x in 0..dst.len()/2 {
+            let i = if u.len() == 4 { 3 } else if width == 2 { x * 4 + 1 } else { width + x * 2 };
+            let step = if width == 2 && u.len() == 4 { 0 } else if width == 2 { 2 } else { 1 };
+            dst[2*x] = ((u[i] as u16 + u[i+step] as u16 + 1) >> 1) as u8;
+            dst[2*x+1] = ((v[i] as u16 + v[i+step] as u16 + 1) >> 1) as u8;
+        }
+        return;
+    }
+    for row in 0..dst.len()/width {
+        let a = &u[row*2*width..];
+        let b = &v[row*2*width..];
+        let line = &mut dst[row*width..];
+        let mut x = 0usize;
+        while x + 32 <= width {
+            let cu = average16(&a[x..], &a[x+width..]);
+            let cv = average16(&b[x..], &b[x+width..]);
+            (cu | (cv << u16x16::splat(8))).to_le_bytes().copy_to_slice(&mut line[x..]);
+            x += 32;
+        }
+        while x < width {
+            line[x] = average(a, width, x);
+            line[x+1] = average(b, width, x);
+            x += 2;
+        }
+    }
+}
+
+#[inline(always)]
+fn average(src: &[u8], width: usize, i: usize) -> u8 {
+    let sum = src[i] as u16 + src[i+1] as u16 + src[i+width] as u16 + src[i+width+1] as u16;
+    ((sum + 2) >> 2) as u8
+}
+
 // Limited-range BT.709 with Q15 coefficients. The bias matches rounding
 // to a six-bit fractional intermediate and then to eight-bit output.
 fn bt709(rgb: &[u8], y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
@@ -121,7 +162,7 @@ pub fn convert<R: Read + Drop, W: Write + Drop>(mut input: R, mut output: W, spe
     let mut result = Vec::new();
     let size = match spec.mode {
         Mode::Nv12 => pixels / 2,
-        Mode::Half => frame.len() / 4,
+        Mode::Half | Mode::HalfNv12 => frame.len() / 4,
         Mode::Bt709 => frame.len(),
     };
     result.resize(size, 0u8);
@@ -137,12 +178,16 @@ pub fn convert<R: Read + Drop, W: Write + Drop>(mut input: R, mut output: W, spe
         } else {
             let (y, chroma) = frame.split_at(pixels);
             let (u, v) = chroma.split_at(pixels / 4);
-            if matches!(spec.mode, Mode::Half) {
+            if matches!(spec.mode, Mode::Half | Mode::HalfNv12) {
                 let (luma, chroma) = result.split_at_mut(pixels / 4);
-                let (cu, cv) = chroma.split_at_mut(pixels / 16);
                 downsample(y, spec.width, luma);
-                downsample(u, spec.width / 2, cu);
-                downsample(v, spec.width / 2, cv);
+                if matches!(spec.mode, Mode::HalfNv12) {
+                    half_uv(u, v, spec.width / 2, chroma);
+                } else {
+                    let (cu, cv) = chroma.split_at_mut(pixels / 16);
+                    downsample(u, spec.width / 2, cu);
+                    downsample(v, spec.width / 2, cv);
+                }
             } else {
                 interleave(u, v, &mut result);
                 output.write_all(y).ok()?;
