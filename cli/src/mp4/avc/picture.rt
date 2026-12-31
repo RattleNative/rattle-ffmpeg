@@ -397,7 +397,10 @@ impl Picture {
         if bits.ue()? != self.params.pps || Some(bits.take(self.frame_bits)?) != self.next_frame ||
            bits.take(1)? != 0 { return None; }
         let poc = bits.take(self.poc_bits)?;
-        if self.params.bottom_delta && bits.se()? != 1 { return None; }
+        if self.params.bottom_delta {
+            let delta = bits.se()?;
+            if delta < -1 || delta > 1 { return None; }
+        }
         let modulus = 1usize << self.poc_bits;
         let behind = (self.current_poc+modulus-poc)%modulus;
         if behind == 0 || behind > modulus/2 || behind >= self.displayed { return None; }
@@ -414,7 +417,7 @@ impl Picture {
         let (idc,a,b) = filter_settings(&mut bits,self.params.filter_control)?;
         let mut pixels = super::intra::zeros(self.buffer.latest().len());
         super::mbaff::decode(&mut bits,&mut pixels,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
-                             Some(&self.buffer),[forward,backward],&mut self.mb_motion,false)?;
+                             Some(&self.buffer),[forward,backward],&mut self.mb_motion,None)?;
         self.displayed = behind;
         self.write_pixels(output,&pixels)
     }
@@ -566,7 +569,7 @@ impl Picture {
             if inter {
                 let mut next = super::intra::zeros(size*3/2);
                 super::mbaff::decode(&mut bits,&mut next,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
-                                     Some(&self.buffer),[active,0],&mut self.mb_motion,true)?;
+                                     Some(&self.buffer),[active,0],&mut self.mb_motion,Some(h.identity.3))?;
                 self.buffer.advance(Some(next),0);
                 return Some(());
             }
@@ -620,7 +623,7 @@ impl Picture {
         };
         if self.mbaff {
             super::mbaff::decode(&mut bits,pixels,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
-                                 None,[0,0],&mut self.mb_motion,false)?;
+                                 None,[0,0],&mut self.mb_motion,None)?;
             if !idr { self.buffer.advance(Some(next),0); }
             return Some(());
         }

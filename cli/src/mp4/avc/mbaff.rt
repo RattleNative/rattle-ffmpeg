@@ -163,7 +163,7 @@ impl Block {
 
 pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
               offset: i64, filter: bool, a: i64, b: i64, buffer: Option<&Buffer>,
-              active: [usize;2], colocated: &mut Vec<u8>, retain: bool) -> Option<()> {
+              active: [usize;2], colocated: &mut Vec<u8>, anchor_delta: Option<i64>) -> Option<()> {
     let size = pixels.len()/3*2;
     let (y,chroma) = pixels.split_at_mut(size);
     let (u,v) = chroma.split_at_mut(size/4);
@@ -186,7 +186,7 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
         }
         for list in 0..2 { tiles[list].resize(96,(0i64,0i64,0u8)); }
         if lists == 2 { still.resize(96,(0i16,0i16,0u8)); }
-        if retain { colocated.resize(size/16,0u8); }
+        if anchor_delta.is_some() { colocated.resize(size/16,0u8); }
     }
     let cols = width/16;
     let mut run = if inter { bits.ue()? } else { 0usize };
@@ -245,10 +245,11 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
                         // Table 8-8 maps each direct quadrant to the colocated
                         // partition in the nearest future reference frame.
                         let other = colocated[pair*32] & 1 != 0;
+                        let parity = (colocated[pair*32] & 2) as usize/2;
                         for j in 0..4 {
                             let row = if field == other { member*4+j }
                                       else if field { j*2 }
-                                      else { member*2+j/2 };
+                                      else { parity*4+member*2+j/2 };
                             for i in 0..4 {
                                 still[(ty+j)*pitch+tx+i].2 = colocated[pair*32+row*4+i] & 128;
                             }
@@ -269,9 +270,12 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
                             let at = index*16+j*4+i;
                             let mv = tiles[list][(ty+j)*pitch+tx+i];
                             vectors[list][at] = mv;
-                            if retain {
+                            if let Some(delta) = anchor_delta {
                                 let zero = mv.2 == 2 && mv.0 >= -1 && mv.0 <= 1 && mv.1 >= -1 && mv.1 <= 1;
-                                colocated[at] = fields[pair] | if zero { 128u8 } else { 0u8 };
+                                // For frame prediction against a field pair the
+                                // closest future field wins, with ties going to bottom.
+                                let parity = if delta <= 0 { 2u8 } else { 0u8 };
+                                colocated[at] = fields[pair] | parity | if zero { 128u8 } else { 0u8 };
                             }
                         }
                     }
