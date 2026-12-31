@@ -162,19 +162,20 @@ impl Picture {
     pub fn assemble(&mut self, nals: &[&[u8]]) -> Option<()> {
         if nals.is_empty() { return None; }
         if nals.len() == 1 { return self.decode(nals[0]); }
-        if self.params.cabac { return None; }
         let size = self.width*self.height;
         let mut next = super::intra::zeros(size*3/2);
         let (luma,chroma) = next.split_at_mut(size);
         let (u,v) = chroma.split_at_mut(size/4);
-        let mut context = super::intra::context(size);
+        let mut context = super::intra::context(if self.params.cabac { 0 } else { size });
         let mut quantizers = Vec::new();
         let mut filters = Vec::new();
         let mut bits = payload(nals[0])?;
         let mut h = self.header(nals[0], &mut bits)?;
         if h.first != 0 { return None; }
         let mut vectors = Vec::new();
-        if h.inter { vectors.resize(size/16, (0i64,0i64,0u8)); }
+        let cabac = self.params.cabac;
+        let mut grids = super::arithmetic::history(if cabac { size/256 } else { 0 }, h.inter);
+        if h.inter && !cabac { vectors.resize(size/16, (0i64,0i64,0u8)); }
         for i in 1..nals.len()+1 {
             // Look ahead one NAL. The next start bounds this slice, and
             // rbsp_trailing_bits must follow exactly that many macroblocks.
@@ -186,7 +187,15 @@ impl Picture {
             } else { None };
             let end = if let Some(pair) = &following { pair.1.first } else { size/256 };
             if end <= h.first || end > size/256 { return None; }
-            if h.inter {
+            if cabac {
+                let dec = if h.inter { super::cabac::start_p(&mut bits, h.qp, h.init)? }
+                          else { super::cabac::start(&mut bits, h.qp)? };
+                let buffer = if h.inter { Some(&self.buffer) } else { None };
+                super::arithmetic::slice(&mut bits, luma, u, v, self.width, h.qp,
+                                         self.params.chroma_offset, &mut quantizers,
+                                         buffer, &h.order[..h.active], &h.weights, dec, None,
+                                         &mut grids, h.first, end)?;
+            } else if h.inter {
                 let run = bits.ue()?;
                 let order = &h.order[..h.active];
                 super::motion::slice(&mut bits, &self.buffer, order, &h.weights, luma, u, v,
@@ -200,7 +209,8 @@ impl Picture {
             filters.push((h.first,end,h.idc,h.a,h.b));
             if let Some((data, other)) = following { bits = data; h = other; }
         }
-        let strengths = super::deblock::strengths(&vectors, context.luma_counts(), self.width/4);
+        let strengths = if cabac { grids.strengths(self.width) }
+                        else { super::deblock::strengths(&vectors, context.luma_counts(), self.width/4) };
         for rule in filters.iter() {
             let (first,last,idc,a,b) = *rule;
             if idc == 1 { continue; }

@@ -73,7 +73,11 @@ def compare(name, tmp):
             return dict(result, status='rejected')
         # Some B-picture streams emit reference pictures in decode order before
         # rejection. Verify the exact bytes at their known display positions.
-        positions = {'CABA3_SVA_B.264': [0, 2], 'CABA3_Sony_C.jsv': [0, 3, 6]}.get(name)
+        positions = {
+            'CABA3_SVA_B.264': [0, 2],
+            'CABA3_Sony_C.jsv': [0, 3, 6],
+            'CABACI3_Sony_B.jsv': [0, 3, 6],
+        }.get(name)
         if positions and run.stdout == b''.join(expected[boundaries[i]:boundaries[i+1]]
                                                 for i in positions):
             return dict(result, status='rejected', display_indices=positions)

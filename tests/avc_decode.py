@@ -83,6 +83,7 @@ def check_decode(folder):
     check_cabac_skip(folder)
     check_cabac_texture(folder)
     check_cabac_inter(folder)
+    check_slices(folder)
     check_tiles(folder)
     check_residuals(folder)
     check_texture(folder)
@@ -846,3 +847,27 @@ def check_weighted_fade(folder):
     if len(data) != 16*320*180*3//2 or data != reference(path):
         raise AssertionError('Weighted CABAC fade mismatch')
     print('Weighted CABAC fade matches FFmpeg across 16 pictures')
+
+
+def check_slices(folder):
+    # 12 macroblocks per row, seven coded rows including bottom padding.
+    for i, settings in enumerate(['slices=4', 'slice-max-mbs=17',
+                                  'slice-max-mbs=9:no-deblock=1', 'slice-max-mbs=1']):
+        for cabac in (0, 1):
+            path = folder / f'slices-{i}-{cabac}.mp4'
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                            'testsrc2=s=192x108:r=8:d=1', '-c:v', 'libx264',
+                            '-profile:v', 'main', '-crf', '22', '-x264-params',
+                            f'threads=1:bframes=0:ref=3:scenecut=0:weightp=0:cabac={cabac}:{settings}',
+                            path], check=True, timeout=15)
+            trace = subprocess.run(['ffmpeg', '-v', 'info', '-i', path, '-c', 'copy',
+                                    '-bsf:v', 'trace_headers', '-f', 'null', '-'],
+                                   check=True, capture_output=True, text=True, timeout=15)
+            starts = [int(line.split()[-1]) for line in trace.stderr.splitlines()
+                      if 'first_mb_in_slice' in line]
+            if starts.count(0) != 8 or len(starts) < 8*4 or (i and not any(x%12 for x in starts)):
+                raise AssertionError(('unexpected slice layout', settings))
+            actual = subprocess.check_output(command(path), timeout=10)
+            if len(actual) != 8*192*108*3//2 or actual != reference(path):
+                raise AssertionError(('slice mismatch', settings, cabac))
+    print('CAVLC and CABAC multi-slice I/P pictures match FFmpeg down to one block per slice')
