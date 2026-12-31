@@ -48,7 +48,9 @@ impl Buffer {
             if delta > modulus { return None; }
             distance = if op == 0 { (distance+delta)%modulus }
                        else { (distance+modulus-delta)%modulus };
-            if distance == 0 || distance > self.count { return None; }
+            // A full window can contain the same frame_num from the preceding cycle.
+            if distance == 0 { distance = modulus; }
+            if distance > self.count { return None; }
             // Insert at pos and remove the matching entry from the remaining tail.
             let mut carry = distance-1;
             for j in pos..order.len() {

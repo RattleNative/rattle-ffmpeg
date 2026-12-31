@@ -635,7 +635,8 @@ def check_reference_limit(folder):
     for frame in range(1, 16):
         stream += p_slice(frame, inter_block(3, -2))
     oldest = ue(0)*2 + ue(15) + se(0)*2 + ue(0)
-    for frame in range(16, 33):
+    stream += p_slice(16, ue(1), changes=ue(0)+ue(15))
+    for frame in range(17, 33):
         stream += p_slice(frame, oldest, active=16)
     path = folder / 'sixteen-references.mp4'
     compare_motion(path, stream, 33*384)
