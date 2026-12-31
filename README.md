@@ -1,6 +1,6 @@
 # rattle-ffmpeg
 
-以 Rattle 從零實作影音工具。使用 `rffprobe` 讀取本機 MP4 / M4A 的部分中繼資料和封包索引，輸出 JSON。使用 `rffmpeg` 抽取 AAC-LC 音軌或 H.264 影像。執行時不呼叫 FFmpeg，也不解碼影格。
+以 Rattle 從零實作影音工具。使用 `rffprobe` 讀取本機 MP4 / M4A 的部分中繼資料和封包索引，輸出 JSON。使用 `rffmpeg` 重新封裝 MP4，或抽取 AAC-LC 音軌和 H.264 影像。執行時不呼叫 FFmpeg，也不解碼影格。
 
 ## 建置和執行
 
@@ -9,6 +9,7 @@
 ```sh
 ./build.sh
 ./build/rffprobe video.mp4
+./build/rffmpeg -i video.mp4 -c copy -f mp4 - > faststart.mp4
 ./build/rffmpeg -i video.mp4 -an -c:v copy -f h264 - > video.h264
 ./build/rffmpeg -i video.mp4 -vn -c:a copy -f adts - > audio.aac
 ```
@@ -58,6 +59,16 @@ ffprobe -v error -show_entries stream=index,time_base,codec_type,codec_tag_strin
 - 支援 stsz、stsc、stco / co64、stts、ctts v0/v1、stss。沒有 stss 時將所有 sample 標為同步點。沒有 ctts 時 PTS 等於 DTS。
 - 支援無編輯清單、單一正常速率媒體段，以及前面加一段空白延遲。只校正時間起點，不依片段長度裁切。format.duration 取自 mvhd，延遲音軌的整片時長可能和 ffprobe 推算值不同。
 - 索引最多容納 200 萬筆非空 sample，並檢查每筆都位於 mdat 內且互不重疊。檔案最多支援 4096 個 mdat。一般資訊查詢不展開封包表。
+
+## MP4 重新封裝
+
+```sh
+./build/rffmpeg -i video.mp4 -c copy -f mp4 - > faststart.mp4
+```
+
+輸出依序是 ftyp、moov、mdat。把索引移到影音資料之前，播放器可先取得軌道資訊。保留原本的軌道、時間表、編輯清單和編碼資料，依檔案位置緊密排列封包並重算 stco 或 co64。略過 free、skip、wide 和未被樣本表引用的影音資料。moov 內的中繼資料仍會保留。
+
+目前只支援已有完整索引、未加密的本機 MP4，沿用輸入檔的 moov 結構。ftyp 內容最多 64 KiB，moov 內容最多 64 MiB。不會自動把超過 32 位元範圍的 stco 升級成 co64。遇到無法處理的頂層 box 或樣本表會停止。請將標準輸出寫入新檔，確認結束碼為 0 後再使用。測試透過 ffprobe 逐包比對 SHA-256、大小、時間戳、長度與旗標。
 
 ## 原生 H.264 抽取
 
