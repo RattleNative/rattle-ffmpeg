@@ -1,0 +1,113 @@
+// CABAC syntax and reconstruction for progressive Main profile IDR slices.
+use super::{cabac, intra, small, transform};
+use super::bits::Bits;
+use super::cabac::Decoder;
+
+fn neighbors(flags: &[u8], at: usize, pitch: usize, missing: usize) -> (usize,usize) {
+    let left = if at%pitch == 0 { missing } else { flags[at-1] as usize };
+    let top = if at < pitch { missing } else { flags[at-pitch] as usize };
+    (left,top)
+}
+
+fn block(dec: &mut Decoder, bits: &mut Bits, cat: usize, flags: &mut [u8],
+         at: usize, pitch: usize, coeff: &mut [i64;16]) -> Option<()> {
+    let (left,top) = neighbors(flags, at, pitch, 1);
+    flags[at] = dec.block(bits, cat, left+2*top, coeff)?;
+    Some(())
+}
+
+fn chroma_mode(dec: &mut Decoder, bits: &mut Bits, ctx: usize) -> Option<usize> {
+    if dec.bin(bits, 64+ctx)? == 0 { return Some(0); }
+    if dec.bin(bits, 67)? == 0 { return Some(1); }
+    Some(2+dec.bin(bits, 67)?)
+}
+
+fn delta(dec: &mut Decoder, bits: &mut Bits, prev: usize) -> Option<i64> {
+    if dec.bin(bits, 60+prev)? == 0 { return Some(0); }
+    let mut code = 1i64;
+    if dec.bin(bits, 62)? != 0 {
+        code = 2;
+        while dec.bin(bits, 63)? != 0 {
+            code += 1;
+            if code > 52 { return None; }
+        }
+    }
+    if code%2 == 0 { Some(-(code/2)) } else { Some((code+1)/2) }
+}
+
+fn chroma(dec: &mut Decoder, bits: &mut Bits, plane: &mut [u8], stride: usize,
+          x: usize, y: usize, mode: usize, qp: usize, ac: bool, dc: &[i64;16],
+          flags: &mut [u8]) -> Option<()> {
+    intra::predict8(plane, stride, x, y, mode)?;
+    for k in 0..4 {
+        let px = x+4*(k%2);
+        let py = y+4*(k/2);
+        let mut coeff = [0i64;16];
+        if ac {
+            block(dec, bits, 4, flags, py/4*(stride/4)+px/4, stride/4, &mut coeff)?;
+        }
+        transform::add(plane, stride, py*stride+px, qp, &mut coeff, Some(dc[k]));
+    }
+    Some(())
+}
+
+pub fn decode(bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
+              width: usize, mut qp: i64, offset: i64, quantizers: &mut Vec<u8>) -> Option<()> {
+    let mut dec = cabac::start(bits, qp)?;
+    let count = luma.len()/256;
+    let cols = width/16;
+    let mut kinds = intra::zeros(count);
+    let mut chroma_modes = intra::zeros(count);
+    let mut yd = intra::zeros(count);
+    let mut ud = intra::zeros(count);
+    let mut vd = intra::zeros(count);
+    let mut ya = intra::zeros(count*16);
+    let mut ua = intra::zeros(count*4);
+    let mut va = intra::zeros(count*4);
+    let mut prev = 0usize;
+    for i in 0..count {
+        let x = (i%cols)*16;
+        let y = (i/cols)*16;
+        let (left,top) = neighbors(&kinds, i, cols, 0);
+        if dec.bin(bits, 3+left+top)? == 0 || dec.terminate(bits)? { return None; }
+        kinds[i] = 1;
+        let ac = dec.bin(bits, 6)? != 0;
+        let cbp = if dec.bin(bits, 7)? == 0 { 0usize } else { 1+dec.bin(bits, 8)? };
+        let pred = 1+2*dec.bin(bits, 9)?+dec.bin(bits, 10)?;
+        let (a,b) = neighbors(&chroma_modes, i, cols, 0);
+        let mode = chroma_mode(&mut dec, bits, a+b)?;
+        if mode != 0 { chroma_modes[i] = 1; }
+        let change = delta(&mut dec, bits, prev)?;
+        if change > 25 { return None; }
+        prev = if change == 0 { 0 } else { 1 };
+        qp = (qp+change+52)%52;
+        quantizers.push(qp as u8);
+        let mut dc = [0i64;16];
+        intra::predict16(luma, width, x, y, pred)?;
+        block(&mut dec, bits, 0, &mut yd, i, cols, &mut dc)?;
+        transform::luma_dc(&mut dc, qp as usize);
+        for k in 0..16 {
+            let (bx,by) = small::position(k);
+            let px = x+4*bx;
+            let py = y+4*by;
+            let mut coeff = [0i64;16];
+            if ac {
+                block(&mut dec, bits, 1, &mut ya, py/4*(width/4)+px/4, width/4, &mut coeff)?;
+            }
+            transform::add(luma, width, py*width+px, qp as usize, &mut coeff, Some(dc[by*4+bx]));
+        }
+        let cq = intra::chroma_qp(qp+offset);
+        let mut du = [0i64;16];
+        let mut dv = [0i64;16];
+        if cbp != 0 {
+            block(&mut dec, bits, 3, &mut ud, i, cols, &mut du)?;
+            block(&mut dec, bits, 3, &mut vd, i, cols, &mut dv)?;
+            transform::chroma_dc(&mut du, cq);
+            transform::chroma_dc(&mut dv, cq);
+        }
+        chroma(&mut dec, bits, u, width/2, x/2, y/2, mode, cq, cbp == 2, &du, &mut ua)?;
+        chroma(&mut dec, bits, v, width/2, x/2, y/2, mode, cq, cbp == 2, &dv, &mut va)?;
+        if dec.terminate(bits)? != (i+1 == count) { return None; }
+    }
+    Some(())
+}

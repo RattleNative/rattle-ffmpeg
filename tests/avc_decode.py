@@ -78,6 +78,7 @@ def check_decode(folder):
             raise AssertionError(('I_PCM decoding mismatch', crop))
     print('I_PCM planes match source and FFmpeg')
     check_intra(folder)
+    check_cabac(folder)
     check_tiles(folder)
     check_residuals(folder)
     check_texture(folder)
@@ -662,3 +663,24 @@ def check_shared_reference_filter(folder):
     if reference(path) == reference(path, skip_filter='all'):
         raise AssertionError('Reference switch did not activate filtering')
     print('Deblocking distinguishes equal motion vectors on pictures sharing pixel data')
+
+
+def check_cabac(folder):
+    cases = [('color=orange', 16, 16, 12), ('color=blue', 128, 96, 24)]
+    for i, (source, w, h, qp) in enumerate(cases):
+        path = folder / f'cabac-{i}.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                        f'{source}:s={w}x{h}:r=3:d=1', '-pix_fmt', 'yuv420p',
+                        '-c:v', 'libx264', '-profile:v', 'main', '-qp', str(qp),
+                        '-x264-params', 'threads=1:keyint=1:cabac=1', path],
+                       check=True, timeout=10)
+        data = path.read_bytes()
+        config = data.index(b'avcC') + 4
+        pps = config + 6 + 2 + int.from_bytes(data[config+6:config+8], 'big')
+        # x264 writes SPS and PPS IDs of zero, then entropy_coding_mode_flag.
+        if data[config+1] != 77 or data[pps+4] & 0xe0 != 0xe0:
+            raise AssertionError('Expected a Main profile CABAC fixture')
+        actual = subprocess.check_output(command(path), timeout=10)
+        if len(actual) != 3*w*h*3//2 or actual != reference(path):
+            raise AssertionError(('CABAC reconstruction mismatch', source, qp))
+    print('Main profile CABAC IDR pictures match FFmpeg')

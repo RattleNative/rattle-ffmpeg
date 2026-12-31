@@ -1,4 +1,4 @@
-// Progressive 8-bit Baseline pictures with one slice per sample.
+// Progressive 8-bit pictures with one slice per sample.
 use std::io::Write;
 use super::bits::{Bits, payload};
 
@@ -16,6 +16,7 @@ pub struct Picture {
     qp: i64,
     chroma_offset: i64,
     filter_control: bool,
+    cabac: bool,
     max_refs: usize,
     default_refs: usize,
     next_frame: Option<usize>,
@@ -25,7 +26,8 @@ pub struct Picture {
 pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize) -> Option<Picture> {
     if sets.len() != 2 { return None; }
     let mut s = payload(&sets[0])?;
-    if s.take(8)? != 66 { return None; }
+    let profile = s.take(8)?;
+    if profile != 66 && profile != 77 { return None; }
     s.take(16)?; // Constraint flags and level.
     let id = s.ue()?;
     let frame_bits = s.ue()? + 4;
@@ -54,7 +56,9 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
 
     let mut p = payload(&sets[1])?;
     let pps = p.ue()?;
-    if pps > 255 || p.ue()? != id || p.take(2)? != 0 || p.ue()? != 0 { return None; }
+    if pps > 255 || p.ue()? != id { return None; }
+    let cabac = p.take(1)? == 1;
+    if (cabac && profile != 77) || p.take(1)? != 0 || p.ue()? != 0 { return None; }
     let default_refs = p.ue()? + 1;
     p.ue()?;
     let weighted = p.take(1)?;
@@ -71,7 +75,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let buffer = super::dpb::new(width * height * 3 / 2, refs);
     let max_refs = if poc_bits == 0 && weighted == 0 && constrained == 0 { refs } else { 0 };
     Some(Picture { width, height, left, top, visible_width, visible_height,
-                   frame_bits, poc_bits, pps, qp, chroma_offset, filter_control,
+                   frame_bits, poc_bits, pps, qp, chroma_offset, filter_control, cabac,
                    max_refs, default_refs, next_frame: None, buffer })
 }
 
@@ -114,7 +118,7 @@ impl Picture {
         let mut active = 1usize;
         let mut order = [0usize;16];
         if inter {
-            if self.max_refs == 0 || !matches!(slice, 0 | 5) || Some(frame) != self.next_frame { return None; }
+            if self.cabac || self.max_refs == 0 || !matches!(slice, 0 | 5) || Some(frame) != self.next_frame { return None; }
             active = if bits.take(1)? != 0 { bits.ue()? + 1 } else { self.default_refs };
             if active > 16 { return None; }
             self.buffer.list(&mut bits, &mut order[..active], 1usize << self.frame_bits)?;
@@ -155,26 +159,31 @@ impl Picture {
         }
         let (luma, chroma) = self.buffer.reset().split_at_mut(size);
         let (u, v) = chroma.split_at_mut(size/4);
-        let mut context = super::intra::context(size);
-        for row in 0..self.height/16 {
-            for col in 0..self.width/16 {
-                let kind = bits.ue()?;
-                if kind != 25 {
-                    context.reconstruct(&mut bits, luma, u, v, self.width, col*16, row*16,
-                                        kind, &mut qp, self.chroma_offset)?;
-                    if idc != 1 { quantizers.push(qp as u8); }
-                    continue;
+        if self.cabac {
+            super::arithmetic::decode(&mut bits, luma, u, v, self.width, qp, self.chroma_offset,
+                                      &mut quantizers)?;
+        } else {
+            let mut context = super::intra::context(size);
+            for row in 0..self.height/16 {
+                for col in 0..self.width/16 {
+                    let kind = bits.ue()?;
+                    if kind != 25 {
+                        context.reconstruct(&mut bits, luma, u, v, self.width, col*16, row*16,
+                                            kind, &mut qp, self.chroma_offset)?;
+                        if idc != 1 { quantizers.push(qp as u8); }
+                        continue;
+                    }
+                    // PCM uses zero for filtering and preserves the running QP.
+                    if idc != 1 { quantizers.push(0u8); }
+                    context.pcm(self.width, col, row);
+                    bits.align()?;
+                    pcm_plane(&mut bits, luma, self.width, col*16, row*16, 16)?;
+                    pcm_plane(&mut bits, u, self.width/2, col*8, row*8, 8)?;
+                    pcm_plane(&mut bits, v, self.width/2, col*8, row*8, 8)?;
                 }
-                // PCM uses zero for filtering and preserves the running QP.
-                if idc != 1 { quantizers.push(0u8); }
-                context.pcm(self.width, col, row);
-                bits.align()?;
-                pcm_plane(&mut bits, luma, self.width, col*16, row*16, 16)?;
-                pcm_plane(&mut bits, u, self.width/2, col*8, row*8, 8)?;
-                pcm_plane(&mut bits, v, self.width/2, col*8, row*8, 8)?;
             }
+            bits.finish()?;
         }
-        bits.finish()?;
         // Intra prediction needs unfiltered neighbors throughout reconstruction.
         if idc != 1 {
             super::deblock::plane(luma, self.width, 16, &quantizers, 0, a, b, &[]);

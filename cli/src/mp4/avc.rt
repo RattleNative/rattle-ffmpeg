@@ -2,6 +2,7 @@
 mod bits;
 mod probability;
 mod cabac;
+mod arithmetic;
 mod deblock;
 mod dpb;
 mod intra;

@@ -25,7 +25,7 @@ fn planar(plane: &mut [u8], stride: usize, x: usize, y: usize, size: usize) -> O
     Some(())
 }
 
-fn predict16(plane: &mut [u8], stride: usize, x: usize, y: usize, kind: usize) -> Option<()> {
+pub fn predict16(plane: &mut [u8], stride: usize, x: usize, y: usize, kind: usize) -> Option<()> {
     if kind == 4 { return planar(plane, stride, x, y, 16); }
     if (kind == 1 && y == 0) || (kind == 2 && x == 0) { return None; }
     let origin = y*stride + x;
@@ -58,7 +58,7 @@ pub fn chroma_qp(qp: i64) -> usize {
     q as usize
 }
 
-fn predict8(plane: &mut [u8], stride: usize, x: usize, y: usize, mode: usize) -> Option<()> {
+pub fn predict8(plane: &mut [u8], stride: usize, x: usize, y: usize, mode: usize) -> Option<()> {
     if mode == 3 { return planar(plane, stride, x, y, 8); }
     let base = y * stride + x;
     for by in 0..2 {
@@ -97,7 +97,7 @@ pub struct Context {
     v: Vec<u8>,
 }
 
-fn zeros(size: usize) -> Vec<u8> {
+pub fn zeros(size: usize) -> Vec<u8> {
     let mut data = Vec::new();
     data.resize(size, 0u8);
     data

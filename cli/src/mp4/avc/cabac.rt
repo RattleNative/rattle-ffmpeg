@@ -2,6 +2,7 @@
 use super::bits::Bits;
 use super::probability::{INTRA, RANGE, LPS};
 
+#[derive(Drop)]
 pub struct Decoder {
     range: usize,
     offset: usize,
