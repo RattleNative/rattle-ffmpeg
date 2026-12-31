@@ -109,6 +109,7 @@ def check_decode(folder):
     check_fields(folder)
     check_field_boundaries(folder)
     check_paff_references(folder)
+    check_paff_order(folder)
     check_mbaff_pairs(folder)
     check_mbaff_x264(folder)
     check_mbaff_inter(folder)
@@ -1346,3 +1347,37 @@ def check_paff_references(folder):
         if actual != actual[:size]*19:
             raise AssertionError(('PAFF reference conversion changed rows', crop))
     print('PAFF reference conversions preserve both parities across crop and POC wraps')
+
+
+def check_paff_order(folder):
+    sps = bytes([77, 0x40, 30])+pack(ue(0)*4+ue(2)+'0'+ue(0)*2+'001001')
+    pps = pack(ue(0)*2+'00'+ue(0)*3+'000'+ue(0)*3+'1001')
+    idr = ue(0)+ue(7)+ue(0)+'000010'+ue(0)+'000000'+se(0)+ue(1)+ue(25)
+    prefix = nal(0x67, sps)+nal(0x68, pps)
+    prefix += nal(0x65, pack(idr)+bytes([40])*384+b'\x80')+field_p(0, 1, 1)
+    header = ue(0)+ue(7)+ue(0)+'00010'+'0110'+'0'+se(0)+ue(1)+ue(25)
+    anchor = nal(0x61, pack(header)+bytes([201])*384+pack(ue(25))+bytes([201])*384+b'\x80')
+
+    def skip(poc, bottom=None, spatial=0, leading=False):
+        mode = '0' if bottom is None else f'1{bottom}'
+        frame = 1 if leading else 2
+        flags = '00' if leading else f'{spatial}000'
+        header = ue(0)+ue(5 if leading else 6)+ue(0)+f'{frame:04b}{mode}{poc:04b}'
+        return nal(1, pack(header+flags+se(0)+ue(1)+ue(2 if bottom is None else 1)+'1'))
+
+    lead = skip(12, 0, leading=True)+skip(13, 1, leading=True)+skip(14, leading=True)
+    stream = prefix+lead+anchor+skip(2, 0)+skip(3, 1)+skip(4)
+    expected = b''.join(bytes([value])*768 for value in (40, 40, 40, 121, 121, 201))
+    path = folder / 'paff-order.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', path],
+                   input=stream, check=True, timeout=10)
+    decoded = subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', '-f', 'h264',
+                                       '-i', '-', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'],
+                                      input=stream, timeout=10)
+    if decoded != expected or subprocess.check_output(command(path), timeout=10) != expected:
+        raise AssertionError(('PAFF order or averaging mismatch', decoded[::384]))
+    for name, packet in [('orphan bottom', skip(3, 1)), ('missing bottom', skip(2, 0)),
+                         ('spatial direct', skip(4, spatial=1)), ('outside anchors', skip(8))]:
+        reject_packet(folder, prefix+anchor, 'PAFF '+name, packet)
+    reject_packet(folder, prefix+anchor+skip(2, 0), 'PAFF duplicate POC', skip(2, 1))
+    print('PAFF leading P pictures, temporal B averaging, and rejection checks passed')
