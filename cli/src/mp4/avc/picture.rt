@@ -51,7 +51,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let mut sequence = [[16u8;64];8];
     let mut has_sequence = false;
     if profile == 100 {
-        // Progressive 8-bit 4:2:0 without transform bypass.
+        // 8-bit 4:2:0 without transform bypass.
         if s.ue()? != 1 || s.ue()? != 0 || s.ue()? != 0 || s.take(1)? != 0 { return None; }
         has_sequence = s.take(1)? != 0;
         if has_sequence { super::scaling::read(&mut s,&mut sequence,8,false)?; }
@@ -101,7 +101,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     if visible_width != expected_width || visible_height != expected_height { return None; }
     if s.take(1)? == 0 { s.finish()?; } // VUI does not affect raw sample values.
 
-    let params = parameters(&sets[1], profile, id, interlaced, mbaff,&sequence,has_sequence)?;
+    let params = parameters(&sets[1], profile, id, interlaced,&sequence,has_sequence)?;
     let height = if mbaff { height*2 } else { height };
     let top = if mbaff { top*2 } else { top };
     let buffer = super::dpb::new(width * height * 3 / 2, if fields { refs*2 } else { refs });
@@ -130,7 +130,7 @@ struct Parameters {
     weighted: bool,
 }
 
-fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool, mbaff: bool,
+fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool,
               sequence: &[[u8;64];8], has_sequence: bool) -> Option<Parameters> {
     let mut scaling = *sequence;
     let mut p = payload(nal)?;
@@ -138,7 +138,7 @@ fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool, mbaff: bo
     if pps > 255 || p.ue()? != id { return None; }
     let cabac = p.take(1)? == 1;
     let bottom_delta = p.take(1)? != 0;
-    if cabac && ((profile != 77 && profile != 100) || (mbaff && profile != 100)) { return None; }
+    if cabac && profile != 77 && profile != 100 { return None; }
     if (bottom_delta && !interlaced) || p.ue()? != 0 { return None; }
     let default_refs = p.ue()? + 1;
     let backward_refs = p.ue()?+1;
@@ -408,7 +408,7 @@ impl Picture {
     // A replacement PPS takes effect before the next slice. Its sequence and
     // picture parameter set IDs must still identify the configured stream.
     pub fn replace_pps(&mut self, nal: &[u8]) -> Option<()> {
-        let params = parameters(nal, self.profile, self.sps, self.fields || self.mbaff, self.mbaff,
+        let params = parameters(nal, self.profile, self.sps, self.fields || self.mbaff,
                                 &self.sequence,self.has_sequence)?;
         if params.pps != self.params.pps { return None; }
         self.params = params;

@@ -280,8 +280,8 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
     let (y,chroma) = pixels.split_at_mut(size);
     let (u,v) = chroma.split_at_mut(size/4);
     let mut fields = intra::zeros(size/512);
-    let mut history = intra::context(size);
-    let mut ctx = intra::context(48*32);
+    let mut history = intra::context(if init.is_some() { 0 } else { size });
+    let mut ctx = intra::context(if init.is_some() { 0 } else { 48*32 });
     let mut luma = intra::zeros(48*32);
     let mut cb = intra::zeros(24*16);
     let mut cr = intra::zeros(24*16);
@@ -303,10 +303,11 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
     let mut decoder = if let Some(idc) = init {
         if inter { Some(cabac::start_inter(bits,qp,idc)?) } else { Some(cabac::start(bits,qp)?) }
     } else { None };
-    let mut bank = cabac::field_bank(qp,if inter { init.unwrap_or(0)+1 } else { 0 });
+    let mut bank = if let Some(idc) = init { cabac::field_bank(qp,if inter { idc+1 } else { 0 }) }
+                   else { [0usize;146] };
     let mut field_mode = false;
     let mut entropy = arithmetic::history(if init.is_some() { size/256 } else { 0 },false);
-    let mut local = arithmetic::history(6,false);
+    let mut local = arithmetic::history(if init.is_some() { 6 } else { 0 },false);
     let mut flags = intra::zeros(if init.is_some() && inter { size/256 } else { 0 });
     let mut delta = [Vec::new(),Vec::new()];
     let mut diffs = [Vec::new(),Vec::new()];
@@ -352,10 +353,12 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
             block.neighbors(y,&mut luma,16);
             block.neighbors(u,&mut cb,8);
             block.neighbors(v,&mut cr,8);
-            block.load_grid(&fields,&history.modes,&mut ctx.modes,16,2);
-            block.load_grid(&fields,&history.y,&mut ctx.y,16,0);
-            block.load_grid(&fields,&history.u,&mut ctx.u,8,0);
-            block.load_grid(&fields,&history.v,&mut ctx.v,8,0);
+            if init.is_none() {
+                block.load_grid(&fields,&history.modes,&mut ctx.modes,16,2);
+                block.load_grid(&fields,&history.y,&mut ctx.y,16,0);
+                block.load_grid(&fields,&history.u,&mut ctx.u,8,0);
+                block.load_grid(&fields,&history.v,&mut ctx.v,8,0);
+            }
             let (x,top,stride) = block.local(16);
             let index = pair*2+member;
             if run > size/256-index { return None; }
@@ -437,10 +440,12 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
             block.store(y,&luma,16);
             block.store(u,&cb,8);
             block.store(v,&cr,8);
-            block.save_grid(&mut history.modes,&ctx.modes,4);
-            block.save_grid(&mut history.y,&ctx.y,4);
-            block.save_grid(&mut history.u,&ctx.u,2);
-            block.save_grid(&mut history.v,&ctx.v,2);
+            if init.is_none() {
+                block.save_grid(&mut history.modes,&ctx.modes,4);
+                block.save_grid(&mut history.y,&ctx.y,4);
+                block.save_grid(&mut history.u,&ctx.u,2);
+                block.save_grid(&mut history.v,&ctx.v,2);
+            }
         }
         if let Some(dec) = &mut decoder {
             if dec.terminate(bits)? != (pair+1 == fields.len()) { return None; }
