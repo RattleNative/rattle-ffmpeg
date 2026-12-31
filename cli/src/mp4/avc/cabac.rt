@@ -6,7 +6,7 @@ use super::probability::{INTRA, INTER0, INTER1, INTER2, RANGE, LPS};
 pub struct Decoder {
     range: usize,
     offset: usize,
-    states: [usize;277],
+    states: [usize;313],
 }
 
 fn state(m: i64, n: i64, qp: i64) -> usize {
@@ -17,7 +17,7 @@ fn state(m: i64, n: i64, qp: i64) -> usize {
 
 fn initialize(bits: &mut Bits) -> Option<Decoder> {
     bits.cabac_align()?;
-    let mut dec = Decoder { range: 0, offset: 0, states: [0usize;277] };
+    let mut dec = Decoder { range: 0, offset: 0, states: [0usize;313] };
     dec.restart(bits)?;
     Some(dec)
 }
@@ -33,9 +33,13 @@ fn field_states(dec: &mut Decoder, qp: i64, table: usize) {
 
 pub fn start(bits: &mut Bits, qp: i64) -> Option<Decoder> {
     let mut dec = initialize(bits)?;
-    // H.264 Table 9-16, I slice context 399 stored in compact slot 276.
-    // Accepted neighbors never use 8x8 transforms, so ctxIdxInc is zero.
-    dec.states[276] = state(31,21,qp);
+    // Compact slots 276..312 represent frame contexts 399..435.
+    if bits.transform_mode {
+        for i in 0..37 {
+            let (m,n) = super::probability::INTRA8[i];
+            dec.states[276+i] = state(m,n,qp);
+        }
+    }
     for i in 0..276 {
         let (m,n) = INTRA[i];
         dec.states[i] = state(m,n,qp);
@@ -147,16 +151,43 @@ impl Decoder {
                 if i+1 == max || self.bin(bits, 166+sig+i)? != 0 { break; }
             }
         }
+        self.levels(bits, base, if category == 3 { 3 } else { 4 }, &positions[..count], dst)?;
+        Some(1)
+    }
+
+    // For 8x8 luma the coded block pattern already signals a nonempty
+    // block. The final scan position is implicit if no earlier bin ends it.
+    pub fn block8(&mut self, bits: &mut Bits, dst: &mut [i64;64]) -> Option<()> {
+        let sig = [0usize,1,2,3,4,5,5,4,4,3,3,4,4,4,5,5,
+                   4,4,4,4,3,3,6,7,7,7,8,9,10,9,8,7,
+                   7,6,11,12,13,11,6,7,8,9,14,10,9,8,6,11,
+                   12,13,11,6,9,14,10,9,11,12,13,11,14,10,12];
+        let mut positions = [0usize;64];
+        let mut count = 0usize;
+        for i in 0..64 {
+            if i == 63 || self.bin(bits, 279+sig[i])? != 0 {
+                positions[count] = super::transform::SCAN8[i];
+                count += 1;
+                let last = if i == 0 { 0 } else if i < 32 { 1+i/16 }
+                           else if i < 48 { 3+(i-32)/8 } else { 5+(i-48)/4 };
+                if i == 63 || self.bin(bits, 294+last)? != 0 { break; }
+            }
+        }
+        self.levels(bits, 303, 4, &positions[..count], dst)
+    }
+
+    fn levels(&mut self, bits: &mut Bits, base: usize, cap: usize,
+              positions: &[usize], dst: &mut [i64]) -> Option<()> {
+        let mut count = positions.len();
         let mut ones = 0usize;
         let mut larger = 0usize;
-        let cap = if category == 3 { 3usize } else { 4usize };
         while count > 0 {
             count -= 1;
             let level = self.magnitude(bits, base, ones, larger, cap)?;
             if level == 1 { ones += 1; } else { larger += 1; }
             dst[positions[count]] = if self.bypass(bits)? == 0 { level } else { -level };
         }
-        Some(1)
+        Some(())
     }
 }
 

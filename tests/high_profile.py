@@ -29,6 +29,7 @@ def promote(stream, extension):
 def check_high(folder):
     check_prediction(folder)
     check_residuals(folder, 0)
+    check_residuals(folder, 1)
     for cabac in (0, 1):
         stream = subprocess.check_output([
             'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=128x80:r=6:d=1',
@@ -74,14 +75,9 @@ def check_high(folder):
             assert b'profile High,' in result.stderr
             fraction = re.search(rb'8x8 transform intra:([\d.]+)%', result.stderr)
             assert fraction and (float(fraction[1]) > 0) == (size == 128)
-            if size == 32 or not cabac:
-                actual = subprocess.check_output(command(path), timeout=10)
-                assert len(actual) == 3*size*size*3//2 and actual == reference(path), path
-            else:
-                out = folder / 'unsupported.yuv'
-                run = subprocess.run(command(path, out), capture_output=True, timeout=10)
-                assert run.returncode == 1 and not out.exists()
-    print('High profile transform flags match x264 I slices with CAVLC 8x8 residuals')
+            actual = subprocess.check_output(command(path), timeout=10)
+            assert len(actual) == 3*size*size*3//2 and actual == reference(path), path
+    print('High profile transform flags and 8x8 residuals match x264 I slices')
 
 
 def check_prediction(folder):

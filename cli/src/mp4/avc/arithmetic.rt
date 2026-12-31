@@ -52,17 +52,19 @@ fn chroma(dec: &mut Decoder, bits: &mut Bits, plane: &mut [u8], stride: usize,
 }
 
 fn modes(dec: &mut Decoder, bits: &mut Bits, grid: &mut [u8], pitch: usize,
-         x: usize, y: usize, first: usize) -> Option<()> {
-    for k in 0..16 {
-        let (bx,by) = small::position(k);
+         x: usize, y: usize, first: usize, eight: bool) -> Option<()> {
+    let step = if eight { 2usize } else { 1usize };
+    for k in 0..16/(step*step) {
+        let (bx,by) = small::position(k*step*step);
         let at = (y+by)*pitch+x+bx;
         let (left,top,_) = small::available(x+bx,y+by,pitch,4,first);
         let pred = if !left || !top { 2u8 }
                    else { grid[at-1].min(grid[at-pitch]) };
-        grid[at] = if dec.bin(bits, 68)? == 1 { pred } else {
+        let mode = if dec.bin(bits, 68)? == 1 { pred } else {
             let rem = (dec.bin(bits, 69)?+2*dec.bin(bits, 69)?+4*dec.bin(bits, 69)?) as u8;
             if rem >= pred { rem+1 } else { rem }
         };
+        for j in 0..step { grid[at+j*pitch..at+j*pitch+step].fill(mode); }
     }
     Some(())
 }
@@ -92,6 +94,7 @@ pub struct History {
     kinds: Vec<u8>,
     grid: Vec<u8>,
     patterns: Vec<u8>,
+    transforms: Vec<u8>,
     chroma_modes: Vec<u8>,
     yd: Vec<u8>,
     ud: Vec<u8>,
@@ -111,7 +114,7 @@ pub fn history(count: usize, inter: bool) -> History {
     let mut grid = intra::zeros(count*16);
     grid.fill(2);
     History { vectors, diffs, grid, coded: intra::zeros(count), kinds: intra::zeros(count),
-              patterns: intra::zeros(count), chroma_modes: intra::zeros(count),
+              transforms: intra::zeros(count), patterns: intra::zeros(count), chroma_modes: intra::zeros(count),
               yd: intra::zeros(count), ud: intra::zeros(count), vd: intra::zeros(count),
               ya: intra::zeros(count*16), ua: intra::zeros(count*4), va: intra::zeros(count*4) }
 }
@@ -203,6 +206,7 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
     let missing = if inter { 0usize } else { 1usize };
     let (left,top) = neighbors(&history.kinds, i, cols, 0, 1, first);
     let p = base != 0;
+    let mut eight = false;
     let large = !inter && dec.bin(bits, if p { base } else { 3+left+top })? != 0;
     let (mask,cbp) = if large {
         history.kinds[i] = 1;
@@ -233,8 +237,12 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
         (mask,cbp)
     } else {
         if !inter {
-            if bits.transform_mode && dec.bin(bits, 276)? != 0 { return None; }
-            modes(dec, bits, &mut history.grid, width/4, x/4, y/4, first)?;
+            if bits.transform_mode {
+                let (a,b) = neighbors(&history.transforms, i, cols, 0, 1, first);
+                eight = dec.bin(bits, 276+a+b)? != 0;
+                history.transforms[i] = eight as u8;
+            }
+            modes(dec, bits, &mut history.grid, width/4, x/4, y/4, first, eight)?;
         }
         (0,0)
     };
@@ -262,6 +270,20 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
         let py = y+4*by;
         let mut coeff = [0i64;16];
         let at = py/4*(width/4)+px/4;
+        if eight {
+            if k%4 != 0 { continue; }
+            small::predict(luma, width, px, py, k/4, history.grid[at], first, 8)?;
+            if mask & (1usize << (k/4)) != 0 {
+                let mut block8 = [0i64;64];
+                dec.block8(bits, &mut block8)?;
+                transform::add8(luma, width, py*width+px, qp as usize, &mut block8);
+                for row in 0..2 {
+                    let start = at+row*(width/4);
+                    history.ya[start..start+2].fill(1);
+                }
+            }
+            continue;
+        }
         if !inter && !large { small::predict(luma, width, px, py, k, history.grid[at], first, 4)?; }
         if mask & (1usize << (k/4)) != 0 {
             let cat = if large { 1usize } else { 2usize };
@@ -281,5 +303,5 @@ pub fn residual(dec: &mut Decoder, bits: &mut Bits, history: &mut History,
     }
     chroma(dec, bits, u, width/2, x/2, y/2, missing, cq, cbp == 2, &du, &mut history.ua, first)?;
     chroma(dec, bits, v, width/2, x/2, y/2, missing, cq, cbp == 2, &dv, &mut history.va, first)?;
-    Some((qp,prev,qp as u8))
+    Some((qp,prev,super::deblock::mark(qp,eight)))
 }
