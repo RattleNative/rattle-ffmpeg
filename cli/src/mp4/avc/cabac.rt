@@ -1,6 +1,6 @@
 // Binary arithmetic decoding for progressive slices (H.264 section 9.3).
 use super::bits::Bits;
-use super::probability::{INTRA, RANGE, LPS};
+use super::probability::{INTRA, INTER0, INTER1, INTER2, RANGE, LPS};
 
 #[derive(Drop)]
 pub struct Decoder {
@@ -31,12 +31,24 @@ pub fn start(bits: &mut Bits, qp: i64) -> Option<Decoder> {
     Some(dec)
 }
 
+pub fn start_p(bits: &mut Bits, qp: i64, init: usize) -> Option<Decoder> {
+    let mut dec = initialize(bits)?;
+    for i in 11..276 {
+        let (m,n) = match init {
+            0 => INTER0[i],
+            1 => INTER1[i],
+            2 => INTER2[i],
+            _ => return None,
+        };
+        dec.states[i] = state(m,n,qp);
+    }
+    Some(dec)
+}
+
 // All prior neighbors are skipped or unavailable, so mb_skip_flag always
 // uses context 11. Table 9-13 supplies one pair per cabac_init_idc.
 pub fn all_skip(bits: &mut Bits, qp: i64, init: usize, count: usize) -> Option<()> {
-    let mut dec = initialize(bits)?;
-    let (m,n) = [(23i64,33i64),(22,25),(29,16)][init];
-    dec.states[11] = state(m,n,qp);
+    let mut dec = start_p(bits, qp, init)?;
     for i in 0..count {
         if dec.bin(bits, 11)? == 0 || dec.terminate(bits)? != (i+1 == count) { return None; }
     }
