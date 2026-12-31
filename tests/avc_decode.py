@@ -456,6 +456,14 @@ def check_motion_rejections(folder):
     prefix = ue(0) + ue(0) + se(0) + se(0)
     for name, packet in [
         ('frame gap', p_slice(2, ue(1))),
+        ('too many active references', p_slice(1, ue(1), active=17)),
+        ('unavailable reference', p_slice(1, ue(0)*2 + '0' + se(0)*2 + ue(0), active=2)),
+        ('out-of-range reference', p_slice(1, ue(0)*2 + ue(3) + se(0)*2 + ue(0), active=3)),
+        ('missing short-term picture', p_slice(1, ue(1), changes=ue(0)+ue(1))),
+        ('long-term reference', p_slice(1, ue(1), changes=ue(2)+ue(0))),
+        ('reserved list command', p_slice(1, ue(1), changes=ue(4))),
+        ('too many list commands', p_slice(1, ue(1), changes=ue(0)*4)),
+        ('oversized frame delta', p_slice(1, ue(1), changes=ue(0)+ue(16))),
         ('skip overflow', p_slice(1, ue(2))),
         ('trailing blocks', p_slice(1, ue(1) + ue(1))),
         ('invalid subpartition', p_slice(1, ue(0) + ue(3) + ue(4))),
