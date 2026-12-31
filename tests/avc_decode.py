@@ -112,6 +112,7 @@ def check_decode(folder):
         for cabac in (0, 1):
             check_b_frames(folder, direct, cabac)
     check_baseline_non_reference(folder)
+    check_baseline_display_order(folder)
     check_b_order(folder)
     check_fields(folder)
     check_field_boundaries(folder)
@@ -1099,6 +1100,36 @@ def check_b_frames(folder, direct, cabac):
             check_bad_b_slices(path, actual[:width*height*3//2])
     entropy = 'CABAC' if cabac else 'CAVLC'
     print(f'{entropy} {direct} B pictures match FFmpeg across cropping, IDR boundaries, and consecutive B runs')
+
+
+def check_baseline_display_order(folder):
+    # Two reference slots force eviction before output. Frame numbers and
+    # type 0 POC values both wrap at 16. Type 1 uses a signed two-step cycle.
+    pps = nal(0x68, pack(ue(0)*2+'01'+ue(0)*3+'000'+se(0)*3+'1001'))
+    for kind in (0, 1):
+        cycle = ue(0)*2 if kind == 0 else ue(1)+'0'+se(0)+se(-2)+ue(2)+se(3)+se(-1)
+        sps = bytes([66, 0x80, 30])+pack(ue(0)*2+cycle+ue(2)+'0'+ue(0)*2+'11001')
+        prefix = nal(0x67, sps)+pps
+
+        def picture(frame, poc, bad=False):
+            header = ue(0)+ue(7)+ue(0)+f'{frame%16:04b}'
+            if frame == 0:
+                header += ue(0)
+            if kind == 0:
+                header += f'{poc%16:04b}'+se(int(bad))
+            else:
+                expected = frame+2*(frame%2)
+                header += se(poc-expected)+se(2+int(bad))
+            header += ('00' if frame == 0 else '0')+se(0)+ue(1)+ue(25)
+            return nal(0x65 if frame == 0 else 0x41, pack(header)+bytes([30+poc])*384+b'\x80')
+
+        order = [0]+[poc for n in range(1, 19, 2) for poc in (n+1, n)]
+        stream = prefix+b''.join(picture(i, poc) for i, poc in enumerate(order))
+        expected = b''.join(bytes([30+i])*384 for i in range(19))
+        compare_ordered_planes(folder / f'baseline-order-{kind}.mp4', stream, expected)
+        first = prefix+picture(0, 0)
+        reject_packet(folder, first, 'unequal progressive field order', picture(1, 1, bad=True))
+        reject_packet(folder, first, 'duplicate display order', picture(1, 0))
 
 
 def check_baseline_non_reference(folder):

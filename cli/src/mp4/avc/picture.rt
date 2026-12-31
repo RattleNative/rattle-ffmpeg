@@ -25,6 +25,12 @@ pub struct Picture {
     gaps: bool,
     poc_bits: usize,
     poc_delta: bool,
+    cycle_offsets: Vec<i64>,
+    field_offset: i64,
+    absolute_frame: usize,
+    absolute_poc: i64,
+    last_output: Option<i64>,
+    queued: Vec<(i64,Vec<u8>)>,
     cycle: Option<(i64,i64,i64)>,
     direct8: bool,
     pending: usize,
@@ -64,16 +70,20 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     }
     let frame_bits = s.ue()? + 4;
     let mut cycle = None;
+    let mut cycle_offsets = Vec::new();
+    let mut field_offset = 0i64;
     let (poc_bits, poc_delta) = match s.ue()? {
         0 => (s.ue()? + 4, false),
         1 => {
             let delta = s.take(1)? == 0;
             let nonref = s.se()?;
             let bottom = s.se()?;
+            field_offset = bottom;
             let length = s.ue()?;
             if length > 255 { return None; }
             for _ in 0..length {
                 let step = s.se()?;
+                cycle_offsets.push(step);
                 if length == 1 && step > 0 { cycle = Some((step,nonref,bottom)); }
             }
             (0, delta)
@@ -113,6 +123,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let buffer = super::dpb::new(width * height * 3 / 2, if fields { refs*2 } else { refs });
     let mut picture = Picture { width, height, fields, mbaff, mb_delta: [0i64;16], mb_first_bottom: None, mb_motion: Vec::new(), bottom: false, pending_field: Vec::new(), pending_b: false,
                    paired: [false;2], previous_top: Vec::new(), previous_bottom: Vec::new(), left, top, visible_width, visible_height,
+                   cycle_offsets, field_offset, absolute_frame: 0, absolute_poc: 0, last_output: None, queued: Vec::new(),
                    frame_bits, gaps, poc_bits, poc_delta, cycle, profile, sps: id, max_refs: refs,
                    direct8, pending: 0, older_motion: Vec::new(), current_poc: 0, baseline_gap: 0,
                    displayed: 0, distances: [0usize;16], colocated: Vec::new(),
@@ -147,7 +158,7 @@ fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool,
     let cabac = p.take(1)? == 1;
     let bottom_delta = p.take(1)? != 0;
     if cabac && profile != 77 && profile != 100 { return None; }
-    if (bottom_delta && !interlaced) || p.ue()? != 0 { return None; }
+    if (bottom_delta && !interlaced && profile != 66) || p.ue()? != 0 { return None; }
     let default_refs = p.ue()? + 1;
     let backward_refs = p.ue()?+1;
     if default_refs > 32 || backward_refs > 32 { return None; }
@@ -194,6 +205,7 @@ struct Header {
     uniform: bool,
     identity: (usize,usize,usize,i64,usize),
     ops: Vec<(usize,usize,usize)>,
+    reset: bool,
     next_frame: Option<usize>,
     active: usize,
     order: [usize;16],
@@ -315,6 +327,14 @@ impl Picture {
         }
         let mut h = self.header(nals[0], &mut bits)?;
         if h.first != 0 { return None; }
+        if self.profile == 66 {
+            if self.params.bottom_delta {
+                self.order_baseline(&h,output)?;
+            } else if !self.queued.is_empty() {
+                if !h.idr { return None; }
+                self.flush_baseline(output,0)?;
+            }
+        }
         let parity = bits.bottom_field;
         let field = parity.is_some();
         let managed = self.profile == 66 && (self.buffer.marked() || !h.ops.is_empty() || h.identity.4 & 1 != 0);
@@ -498,6 +518,59 @@ impl Picture {
         None
     }
 
+    // Baseline reference marking can evict a picture before its display
+    // turn. Retain a separate bounded output queue for explicit field POCs.
+    #[unconfined]
+    fn flush_baseline<W: Write + Drop>(&mut self, output: &mut W, keep: usize) -> Option<()> {
+        while self.queued.len() > keep {
+            let mut first = 0usize;
+            for i in 1..self.queued.len() {
+                if self.queued[i].0 < self.queued[first].0 { first = i; }
+            }
+            let (order,pixels) = self.queued.swap_remove(first);
+            if let Some(last) = self.last_output { if order <= last { return None; } }
+            self.write_pixels(output,&pixels)?;
+            self.last_output = Some(order);
+        }
+        Some(())
+    }
+
+    #[unconfined]
+    fn order_baseline<W: Write + Drop>(&mut self, h: &Header, output: &mut W) -> Option<()> {
+        if !h.idr && self.queued.is_empty() { return None; }
+        if h.idr || h.reset {
+            self.flush_baseline(output,0)?;
+            self.last_output = None;
+            self.absolute_frame = 0;
+            self.absolute_poc = 0;
+        }
+        if h.reset { return Some(()); }
+        if self.poc_bits != 0 {
+            // Type 0 reconstructs the most significant bits relative to the
+            // last reference. A half-range tie advances the display order.
+            let modulus = 1i64 << self.poc_bits;
+            let previous = self.absolute_poc & (modulus-1);
+            let mut gap = h.identity.2 as i64-previous;
+            if gap <= -(modulus/2) { gap += modulus; }
+            else if gap > modulus/2 { gap -= modulus; }
+            self.absolute_poc += gap;
+        } else {
+            // Type 1 accumulates the signed reference offsets over frame_num
+            // wraps. Each delta applies only to its own picture.
+            let modulus = 1usize << self.frame_bits;
+            let frame = h.identity.0;
+            self.absolute_frame += (frame+modulus-self.absolute_frame%modulus)%modulus;
+            let mut order = h.identity.3;
+            let length = self.cycle_offsets.len();
+            for i in 0..length {
+                let repeats = self.absolute_frame/length + (i < self.absolute_frame%length) as usize;
+                order += repeats as i64*self.cycle_offsets[i];
+            }
+            self.absolute_poc = order;
+        }
+        Some(())
+    }
+
     #[unconfined]
     fn drain<W: Write + Drop>(&mut self, output: &mut W, keep: usize) -> Option<()> {
         while self.pending > keep {
@@ -532,6 +605,10 @@ impl Picture {
             return None;
         }
         self.assemble(slices,output)?;
+        if self.profile == 66 && self.params.bottom_delta {
+            self.queued.push((self.absolute_poc,self.buffer.latest().to_vec()));
+            return self.flush_baseline(output,16);
+        }
         if self.mb_first_bottom.is_some() { return Some(()); }
         self.pending += 1;
         if !delay { self.drain(output,0)?; }
@@ -571,6 +648,7 @@ impl Picture {
     pub fn finish<W: Write + Drop>(&mut self, output: &mut W) -> Option<()> {
         if self.mb_first_bottom.is_some() || self.bottom || !self.pending_field.is_empty() { return None; }
         if self.fields { return self.drain_pairs(output,0); }
+        self.flush_baseline(output,0)?;
         self.drain(output,0)
     }
 
@@ -779,6 +857,7 @@ impl Picture {
     // wraparound does not require an unbounded presentation queue.
     #[unconfined]
     pub fn display_b<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
+        if self.profile == 66 && (self.params.bottom_delta || !self.queued.is_empty()) { return None; }
         if self.params.bipred == 2 && (self.fields || self.mbaff) { return None; }
         if self.fields { return self.display_paff(nals,output); }
         if self.mbaff && nals.len() == 1 { return self.display_mbaff(nals[0],output); }
@@ -946,6 +1025,12 @@ impl Picture {
         }
         let delta = if (self.poc_delta && !self.fields) || ((self.mbaff || whole) && bits.bottom_field.is_none() && self.params.bottom_delta) { bits.se()? } else { 0i64 };
         if whole && delta != 0 { return None; }
+        if self.profile == 66 && self.params.bottom_delta {
+            // Both fields must describe the same progressive presentation time.
+            if self.poc_bits != 0 {
+                if bits.se()? != 0 { return None; }
+            } else if !self.poc_delta || bits.se()? + self.field_offset != 0 { return None; }
+        }
         let mut ops = Vec::new();
         let marking = if !idr {
             if self.max_refs == 0 || Some(frame) != self.next_frame { return None; }
@@ -991,7 +1076,7 @@ impl Picture {
         let qp = self.params.qp + bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let (idc, a, b) = filter_settings(bits, self.params.filter_control)?;
-        Some(Header { first, whole, idr, inter, uniform: slice >= 5, identity, ops, next_frame, active, order, weights,
+        Some(Header { first, whole, idr, inter, uniform: slice >= 5, identity, ops, reset, next_frame, active, order, weights,
                       qp, init, idc, a, b })
     }
 
