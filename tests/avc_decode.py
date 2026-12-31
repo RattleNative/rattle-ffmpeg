@@ -76,6 +76,7 @@ def check_decode(folder):
     print('I_PCM planes match source and FFmpeg')
     check_intra(folder)
     check_tiles(folder)
+    check_rejections(folder)
 
 
 def encode(path, color, qp, size='64x48'):
@@ -117,3 +118,27 @@ def check_tiles(folder):
     if len(decoded) != len(raw) or decoded != reference(path):
         raise AssertionError('Changing macroblock predictions differ from FFmpeg')
     print('Three changing tiled pictures match FFmpeg')
+
+
+def check_rejections(folder):
+    path = folder / 'pcm.mp4'
+    original = path.read_bytes()
+    packets = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
+                                       'packet=size,pos', '-of', 'csv=p=0', path], text=True)
+    first, _, last = [list(map(int, row.split(','))) for row in packets.splitlines()]
+    size, pos = first
+    end = pos + size
+    # The final NAL in the generated sample is a single I_PCM slice.
+    idr = original.index(b'\x65\x88', pos, end)
+    escape = original.index(b'\x00\x00\x03', idr, end)
+    damaged = folder / 'bad-avc.mp4'
+    dest = folder / 'bad.yuv'
+    for i, value in [(idr, 0x61), (idr+1, 0), (escape+3, 4), (end-1, 0),
+                     (last[0]+last[1]-1, 0)]:
+        data = bytearray(original)
+        data[i] = value
+        damaged.write_bytes(data)
+        result = subprocess.run(command(damaged, dest), capture_output=True, timeout=5)
+        if result.returncode != 1 or dest.exists() or result.stdout:
+            raise AssertionError(('invalid decode result', i, result.returncode))
+    print('Rejected unsupported and damaged slices without leaving named output')
