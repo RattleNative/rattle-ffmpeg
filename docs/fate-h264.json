@@ -1,10 +1,10 @@
 {
   "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
   "upstream": "n7.1",
-  "decoder_sha256": "c972cb67ab8bce1e5855c43cb30173972fb751d57f2b5d954973f99bf151bf5d",
-  "passed": 40,
-  "total": 40,
-  "passed_frames": 4010,
+  "decoder_sha256": "e7d70ef6cf52be442ee5ed7e46f855efd589c63f437ead0de796c0d28cc018e5",
+  "passed": 42,
+  "total": 42,
+  "passed_frames": 4060,
   "cases": [
     {
       "sample": "AUD_MW_E.264",
@@ -167,6 +167,24 @@
       "matched_frames": 300,
       "status": "pass",
       "yuv_sha256": "c203a0d90d2d41c85ed95a75aa03a2fb69dd7ca8b893f1fdcf39661d00af6bd0"
+    },
+    {
+      "sample": "CABAST3_Sony_E.jsv",
+      "frames": 25,
+      "emitted_bytes": 3801600,
+      "exit_code": 0,
+      "matched_frames": 25,
+      "status": "pass",
+      "yuv_sha256": "837e597af141b9e3475491c97ecfcbe0dd63a2dbd05bd8facb9b1da6d0958e54"
+    },
+    {
+      "sample": "CABASTBR3_Sony_B.jsv",
+      "frames": 25,
+      "emitted_bytes": 3801600,
+      "exit_code": 0,
+      "matched_frames": 25,
+      "status": "pass",
+      "yuv_sha256": "785309af8601d278741a2fe1d347250b069bccc4515e9569723ef4d60f959c69"
     },
     {
       "sample": "CACQP3_Sony_D.jsv",

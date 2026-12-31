@@ -155,7 +155,7 @@ P pictures require consecutive reference frames. The decoder accepts a replaceme
 
 ### Non-reference B pictures
 
-For progressive streams, the decoder supports spatial and temporal direct prediction with CAVLC in Main and Extended profiles and with CABAC in Main profile. Use picture order count type 0, at least two short-term reference slots, default reference list ordering for B slices, and unweighted biprediction. Reference B pictures, including hierarchical B references, remain unsupported.
+For progressive streams, the decoder supports spatial and temporal direct prediction with CAVLC in Main and Extended profiles and with CABAC in Main profile. Use picture order count type 0, at least two short-term reference slots, default reference list ordering for B slices, and unweighted biprediction. The mixed CABAC slice tests include reference B pictures. General hierarchical B prediction remains unsupported.
 
 The decoder can hold up to two future reference pictures for display. B pictures must arrive in increasing display order. Each partition can use one reference list or the rounded average of both predictions. Temporal direct prediction scales the colocated motion vector using the distances between pictures. The decoder drains pending pictures at IDR boundaries and at the end of the stream.
 
@@ -195,7 +195,7 @@ ffmpeg -v error -i mbaff.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvi
 
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **40 of 40 complete streams** in the pinned subset. All 4,010 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The extended run includes three additional CABAC streams that the decoder currently rejects. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **42 of 42 complete streams** in the pinned subset. All 4,060 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The extended run includes one additional field-coded CABAC stream that the decoder currently rejects. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 

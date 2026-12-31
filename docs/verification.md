@@ -1,20 +1,16 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `ece093e` with a fixed subset of 40 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `3892de0` with a fixed subset of 42 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and interlaced inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 40 | 4,010 |
+| Complete byte match and upstream checksum match | 42 | 4,060 |
 | Rejected before successful completion | 0 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/d276950/docs/fate-h264.json) credited 28 streams and 2,816 frames. All 28 retained their decoded SHA-256 digests. The 12 new inputs add 1,194 frames.
+All 40 decoded SHA-256 digests from [the previous run](https://github.com/RattleNative/rattle-ffmpeg/blob/c57822f/docs/fate-h264.json) match. CABAST3_Sony_E.jsv and CABASTBR3_Sony_B.jsv add 25 frames each. They exercise mixed CABAC slice types and reference picture ordering.
 
-| Added inputs | Streams | Frames |
-| --- | ---: | ---: |
-| CANL1 through CANL4 | 8 | 1,034 |
-| CACQP3 and CAQP1 | 2 | 100 |
-| CAPCM1 and CAPCMNL1 | 2 | 60 |
+High profile coverage comes from [separate generated tests](../tests/high_profile.py). They wrap x264 I/P slices with High profile parameter sets, compare single and multi-slice x264 High IDRs with FFmpeg and check rejection of unsupported transforms and malformed parameters.
 
 The CAPCM streams exercise CABAC I_PCM blocks and end-of-sequence markers. A separate 16x16 fixture checks all 384 source bytes and rejects short planes, missing restart data, an invalid arithmetic offset, nonzero padding, and an end marker with extra payload.
 
@@ -47,19 +43,17 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and exits successfully only when all 40 streams pass. The legacy `--regression` flag runs the same strict comparison.
+The last command writes `build/fate-h264.json` and exits successfully only when all 42 streams pass. The legacy `--regression` flag runs the same strict comparison.
 
 ## Extended comparison
 
-Run `python3 tests/fate_h264.py --extended` to include the [three additional inputs](../tests/fate-h264-extra.sha256) evaluated during this expansion. The command writes `build/fate-h264-extended.json` separately. It applies the same checks and currently exits with status 1 because 40 of 43 streams pass.
+Run `python3 tests/fate_h264.py --extended` to include the [additional field-coded input](../tests/fate-h264-extra.sha256) evaluated during this expansion. The command writes `build/fate-h264-extended.json` separately. It applies the same checks and currently exits with status 1 because 42 of 43 streams pass.
 
 | Rejected input | Matching frames before rejection | Feature to investigate |
 | --- | ---: | --- |
-| CABAST3_Sony_E.jsv | 1 of 25 | Mixed I, P, and B slices in one picture |
-| CABASTBR3_Sony_B.jsv | 1 of 25 | Mixed slice types and reference B pictures |
 | CABREF3_Sand_D.264 | 0 of 50 | Field-coded CABAC pictures |
 
-These three inputs remain outside the default regression set. The extended comparison checks local FFmpeg against upstream checksums even when the native decoder emits no frames.
+This input remains outside the default regression set. The extended comparison checks local FFmpeg against upstream checksums even when the native decoder emits no frames.
 
 ## What counts as a pass
 
