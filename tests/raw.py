@@ -23,6 +23,13 @@ def compare_raw(w, h, mode):
     frames = random.Random(w * h).randbytes(3 * (size if mode == 'yuv444p' else size // 2))
     args = arguments(w, h, mode=mode)
     expected = subprocess.check_output(['ffmpeg', '-v', 'error', *args], input=frames, timeout=10)
+    if mode == 'half-nv12':
+        planar = subprocess.check_output([TOOL, *arguments(w, h, mode='yuv420p')],
+                                         input=frames, timeout=10)
+        two_pass = subprocess.check_output([TOOL, *arguments(w // 2, h // 2)],
+                                           input=planar, timeout=10)
+        if two_pass != expected:
+            raise AssertionError(('two-pass reference mismatch', w, h))
     for count in (None, 2, 3, 8):
         flags = [] if count is None else ['-filter_threads', str(count)]
         actual = subprocess.check_output([TOOL, *flags, *args], input=frames, timeout=10)
@@ -43,6 +50,15 @@ def check_raw(folder):
                                 input=bytes(24), capture_output=True, timeout=5)
         if result.returncode != 2 or result.stdout:
             raise AssertionError(count)
+    # Exercise the thread limit and uneven SIMD tails on all three planes.
+    raw = random.Random(32).randbytes(132 * 140 * 3)
+    for mode in ('nv12', 'yuv420p', 'half-nv12', 'yuv444p'):
+        args = arguments(132, 140, mode=mode)
+        expected = subprocess.check_output([TOOL, *args], input=raw, timeout=10)
+        actual = subprocess.check_output([TOOL, '-filter_threads', '32', *args],
+                                         input=raw, timeout=10)
+        if actual != expected:
+            raise AssertionError(('thread limit mismatch', mode))
     path = folder / 'frames.yuv'
     dest = folder / 'out.nv12'
     path.write_bytes(bytes(range(24)))
