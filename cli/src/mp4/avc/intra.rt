@@ -149,6 +149,23 @@ fn chroma(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
     Some(())
 }
 
+// Each CAVLC subblock supplies every fourth coefficient in scan order.
+// Neighbor counts stay on the 4x4 grid even when the transform spans 8x8.
+fn residual8(bits: &mut Bits, plane: &mut [u8], stride: usize, x: usize, y: usize,
+             grid: &mut [u8], qp: usize, first: usize) -> Option<()> {
+    let scan = bits.scan();
+    let mut coeff = [0i64;64];
+    for k in 0..4 {
+        let at = (y/4+k/2)*(stride/4)+x/4+k%2;
+        let nc = neighbor(grid, stride/4, at, 4, first);
+        let mut group = [0i64;16];
+        grid[at] = cavlc::block(bits, nc, 16, &mut group)? as u8;
+        for j in 0..16 { coeff[transform::SCAN8[4*j+k]] = group[scan[j]]; }
+    }
+    transform::add8(plane, stride, y*stride+x, qp, &mut coeff);
+    Some(())
+}
+
 impl Context {
     pub fn luma_counts(&self) -> &[u8] { &self.y }
 
@@ -168,10 +185,11 @@ impl Context {
 
     pub fn reconstruct(&mut self, bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
                        stride: usize, x: usize, y: usize, kind: usize, qp: &mut i64,
-                       offset: i64) -> Option<()> {
+                       offset: i64) -> Option<bool> {
+        let eight = kind == 0 && bits.transform_mode && bits.take(1)? != 0;
         if kind > 24 { return None; }
         let pitch = stride/4;
-        if kind == 0 { small::modes(bits, &mut self.modes, pitch, x/4, y/4, self.first)?; }
+        if kind == 0 { small::modes(bits, &mut self.modes, pitch, x/4, y/4, self.first, eight)?; }
         let mode = bits.ue()?;
         if mode > 3 || (mode == 1 && x == 0) || (mode == 2 && y == 0) { return None; }
         let (mask, cbp) = if kind == 0 {
@@ -196,40 +214,72 @@ impl Context {
             transform::luma_dc(&mut dc, q);
         }
         for i in 0..16 {
+            if eight && i%4 != 0 { continue; }
             let (bx, by) = small::position(i);
             let px = x+4*bx;
             let py = y+4*by;
             let value = if kind == 0 {
                 let pred = self.modes[(py/4)*pitch+px/4];
-                small::predict(luma, stride, px, py, i, pred, self.first)?;
+                if eight {
+                    small::predict(luma, stride, px, py, i/4, pred, self.first, 8)?;
+                    if mask & (1usize << (i/4)) != 0 {
+                        residual8(bits, luma, stride, px, py, &mut self.y, q, self.first)?;
+                    }
+                    continue;
+                }
+                small::predict(luma, stride, px, py, i, pred, self.first, 4)?;
                 None
             } else { Some(dc[by*4+bx]) };
             residual(bits, luma, stride, px, py, &mut self.y, q, value, mask & (1usize << (i/4)) != 0, 4, self.first)?;
         }
         predict8(u, stride/2, x/2, y/2, mode, self.first)?;
         predict8(v, stride/2, x/2, y/2, mode, self.first)?;
-        self.chroma_blocks(bits, u, v, stride, x, y, *qp + offset, cbp)
+        self.chroma_blocks(bits, u, v, stride, x, y, *qp + offset, cbp)?;
+        Some(eight)
+    }
+
+    // Entropy decoding needs individual 4x4 counts. Once the slice ends,
+    // every part of a nonempty 8x8 block shares its deblocking strength.
+    pub fn merge_counts(&mut self, pitch: usize, quantizers: &[u8], first: usize, end: usize) {
+        for i in first..end {
+            if quantizers[i] & 64 == 0 { continue; }
+            let origin = (i/(pitch/4))*4*pitch + i%(pitch/4)*4;
+            for k in 0..4 {
+                let a = origin + (k/2)*2*pitch + k%2*2;
+                let b = a+pitch;
+                if self.y[a] | self.y[a+1] | self.y[b] | self.y[b+1] != 0 {
+                    self.y[a..a+2].fill(1);
+                    self.y[b..b+2].fill(1);
+                }
+            }
+        }
     }
 
     pub fn inter(&mut self, bits: &mut Bits, luma: &mut [u8], u: &mut [u8], v: &mut [u8],
-                 stride: usize, x: usize, y: usize, qp: &mut i64, offset: i64) -> Option<()> {
+                 stride: usize, x: usize, y: usize, qp: &mut i64, offset: i64, allow8: bool) -> Option<bool> {
         // Inter coded block pattern, H.264 Table 9-4.
         let patterns = [0usize,16,1,2,4,8,32,3,5,10,12,15,47,7,11,13,
                         14,6,9,31,35,37,42,44,33,34,36,40,39,43,45,46,
                         17,18,20,24,19,21,26,28,23,27,29,30,22,25,38,41];
         let pattern = *patterns.get(bits.ue()?)?;
-        if pattern == 0 { return Some(()); }
+        if pattern == 0 { return Some(false); }
+        let eight = bits.transform_mode && allow8 && pattern%16 != 0 && bits.take(1)? != 0;
         let delta = bits.se()?;
         if delta < -26 || delta > 25 { return None; }
         *qp = (*qp + delta + 52) % 52;
         for i in 0..16 {
             if pattern & (1usize << (i/4)) == 0 { continue; }
             let (bx,by) = small::position(i);
-            residual(bits, luma, stride, x+4*bx, y+4*by, &mut self.y, *qp as usize, None, true, 4, self.first)?;
+            if eight {
+                if i%4 == 0 { residual8(bits, luma, stride, x+4*bx, y+4*by, &mut self.y, *qp as usize, self.first)?; }
+            } else {
+                residual(bits, luma, stride, x+4*bx, y+4*by, &mut self.y, *qp as usize, None, true, 4, self.first)?;
+            }
         }
-        if pattern < 16 { return Some(()); }
+        if pattern < 16 { return Some(eight); }
         // The motion-compensated planes already contain the chroma prediction.
-        self.chroma_blocks(bits, u, v, stride, x, y, *qp + offset, pattern/16)
+        self.chroma_blocks(bits, u, v, stride, x, y, *qp + offset, pattern/16)?;
+        Some(eight)
     }
 
     fn chroma_blocks(&mut self, bits: &mut Bits, u: &mut [u8], v: &mut [u8], stride: usize,

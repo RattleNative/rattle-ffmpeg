@@ -1,6 +1,6 @@
 # rattle-ffmpeg
 
-Two native Rattle tools for local MP4, M4A, and raw video. `rffprobe` reports metadata and packet indexes as JSON. `rffmpeg` cuts and repacks MP4 files and extracts H.264 video or AAC-LC audio. It also converts and scales raw frames and includes an experimental H.264 decoder for subsets of Baseline, Main, and Extended profiles. Both run without FFmpeg libraries or subprocesses. Stream copy preserves compressed samples without decoding or re-encoding them.
+Two native Rattle tools for local MP4, M4A, and raw video. `rffprobe` reports metadata and packet indexes as JSON. `rffmpeg` cuts and repacks MP4 files, writes fMP4 HLS previews, and extracts H.264 video or AAC-LC audio. It also converts and scales raw frames and includes an experimental H.264 decoder for subsets of Baseline, Main, Extended, and High profiles. Both run without FFmpeg libraries or subprocesses. Stream copy preserves compressed samples without decoding or re-encoding them.
 
 ## Build and run
 
@@ -80,9 +80,22 @@ The MP4 writer places ftyp and moov before a single mdat so players can read the
 
 Use unencrypted files with complete indexes. The writer reuses the original moov structure. It limits ftyp payloads to 64 KiB and moov payloads to 64 MiB. It rejects unsupported top-level boxes and offsets that would require upgrading stco to co64.
 
+## Native HLS preview
+
+```sh
+./build/rffmpeg -i video.mp4 -c copy -f hls -hls_time 2 -hls_segment_type fmp4 preview/index.m3u8
+```
+
+Use a **new directory** under an existing parent and the exact playlist name `index.m3u8`. The writer creates `init.mp4` and numbered `s0.m4s`, `s1.m4s`, … files. It atomically replaces the EVENT playlist after each complete fragment and adds ENDLIST on success. A failure can leave an incomplete directory. Use a separate destination for each job.
+
+Use a trusted, complete, nonfragmented MP4 with one avc1 track starting at presentation time zero and optional AAC-LC ending within 100 ms of video. Each track must select a self-contained MP4 data reference. Use closed GOPs and accurate sync flags. Each segment starts on a sync sample at least the requested interval from the previous cut. The last segment may be shorter. The writer indexes the entire source before publishing, retains compressed samples including AAC priming, and shifts both clocks together to avoid negative decode times. It does not apply edit-list trimming. Limits are 16,384 segments and 256 MiB of media per fragment.
+
+
+The [preview benchmark](docs/preview-bench.md) compares FFmpeg and Rattle stream copy through Chromium and hls.js.
+
 ## Experimental H.264 decoding
 
-The native decoder handles subsets of H.264 Baseline, Main, and Extended profiles in MP4. Most camera recordings and web videos use unsupported coding tools. To try a known input, generate three moving test frames as IDR pictures with x264, decode them with Rattle, and compare the raw bytes with FFmpeg.
+The native decoder handles subsets of H.264 Baseline, Main, Extended, and High profiles in MP4. Most camera recordings and web videos use unsupported coding tools. To try a known input, generate three moving test frames as IDR pictures with x264, decode them with Rattle, and compare the raw bytes with FFmpeg.
 
 ```sh
 ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=3:d=1 \
@@ -100,6 +113,20 @@ The middle command runs entirely in Rattle. Use `-` instead of `decoded.yuv` to 
 - The in-loop deblocking filter runs on the reconstructed Y, U, and V planes before cropping. It honors the slice alpha and beta offsets. Mode 1 disables filtering. Mode 2 filters edges within each slice and skips edges between slices. If the PPS omits filter controls, the decoder uses mode 0 with zero offsets.
 - Progressive CAVLC and CABAC I, P, and B pictures may contain multiple slices of the same type in raster order. Progressive CABAC also supports mixed I/P anchors and mixed pictures containing B slices. Each slice can start mid-row. The decoder resets prediction and entropy state at each boundary, then filters the complete picture. Only reference pictures enter the reference buffer.
 - Arbitrary slice ordering and flexible macroblock ordering remain unsupported. An error after a valid picture can leave earlier frames on stdout. Named outputs follow the cleanup behavior above.
+
+### Parallel decoding
+
+The decoder automatically pipelines eligible progressive CABAC streams with one slice per frame, IDR and reference P pictures, and a fixed parameter set. Workers wait for the required rows of earlier frames to finish deblocking. Output stays in picture order. Up to 16 frames can run concurrently, including two groups of up to eight when a suitable IDR boundary is available.
+
+Set `RFFMPEG_TRACE_DECODE=1` to print the selected AVC decoder path on stderr.
+
+The fast path preflights up to 2,048 video samples and 32 MiB of compressed video. It requires a coded height of at least 128 and at most 4,096 × 2,160 coded pixels in total. Larger inputs and other supported layouts use the sequential decoder. The [throughput and memory comparison](docs/decode-bench.md#concurrent-cabac-decoding) includes the slowest of 20 runs and the CPU cost.
+
+### High profile subset
+
+The decoder supports progressive 8-bit 4:2:0 High profile I, P and non-reference B pictures with 4x4 and 8x8 luma transforms. Both CAVLC and CABAC support all nine Intra8x8 prediction modes. The frame scan and CABAC initialization follow [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264/en), Tables 8-14, 9-16 and 9-24.
+
+Use flat scaling, no transform bypass and equal Cb and Cr quantizer offsets. Progressive B pictures support implicit weights with the reference ordering described below. Disable hierarchical B pictures with `b-pyramid=none`. See the [decode benchmark](docs/decode-bench.md) for reproducible x264 inputs and single-thread and automatic FFmpeg comparisons.
 
 ### Main profile CABAC
 
@@ -138,7 +165,7 @@ P pictures require consecutive reference frames. The decoder accepts a replaceme
 
 ### Non-reference B pictures
 
-For progressive streams, the decoder supports spatial and temporal direct prediction with CAVLC in Main and Extended profiles and with CABAC in Main profile. Use picture order count type 0, at least two short-term reference slots, default reference list ordering for B slices, and unweighted biprediction. Mixed CABAC pictures containing B slices can become short-term references when they arrive in display order between pending anchors. Pictures made entirely of reference B slices and hierarchical B prediction remain unsupported.
+For progressive streams, the decoder supports spatial and temporal direct prediction with CAVLC in Main, Extended and High profiles and with CABAC in Main and High profiles. Use picture order count type 0, at least two short-term reference slots, default reference list ordering for B slices, and either unweighted or implicit weighted biprediction. Explicit B weights remain unsupported. Mixed CABAC pictures containing B slices can become short-term references when they arrive in display order between pending anchors. Pictures made entirely of reference B slices and hierarchical B prediction remain unsupported.
 
 The decoder can hold up to two future reference pictures for display. B pictures must arrive in increasing display order. Each partition can use one reference list or the rounded average of both predictions. Temporal direct prediction scales the colocated motion vector using the distances between pictures. The decoder drains pending pictures at IDR boundaries and at the end of the stream.
 
@@ -147,14 +174,14 @@ This example compares a multi-slice CABAC stream with temporal direct prediction
 ```sh
 ffmpeg -v error -f lavfi -i testsrc2=s=320x180:r=48:d=1 \
   -c:v libx264 -profile:v main -crf 23 \
-  -x264-params threads=1:ref=3:bframes=2:b-pyramid=none:b-adapt=0:direct=temporal:weightb=0:weightp=0:scenecut=0:cabac=1:keyint=16:slice-max-mbs=17 temporal.mp4
+  -x264-params threads=1:ref=3:bframes=2:b-pyramid=none:b-adapt=0:direct=temporal:weightb=1:weightp=0:scenecut=0:cabac=1:keyint=16:slice-max-mbs=17 temporal.mp4
 ./build/rffmpeg -i temporal.mp4 -an -pix_fmt yuv420p -f rawvideo temporal.yuv
 ffmpeg -v error -i temporal.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvideo - | cmp temporal.yuv -
 ```
 
 ### Complementary fields and PAFF
 
-Picture-adaptive frame/field coding (PAFF) lets a stream switch between full frames and complementary fields. Use Main profile, CAVLC, picture order count type 0, default reference lists, and one to eight short-term reference frames. Each MP4 sample carries a frame or a single field. Fields must arrive top first, share a frame number, and advance in display order.
+Picture-adaptive frame/field coding (PAFF) lets a stream switch between full frames and complementary fields. Use Main profile, picture order count type 0, default reference lists, and one to eight short-term reference frames. Each MP4 sample carries a frame or a single field. Fields must arrive top first, share a frame number, and advance in display order.
 
 CAVLC supports I and P references, single-slice leading non-reference P pictures, and temporal direct B pictures. Switching between frames and fields requires CAVLC and picture order count type 0.
 

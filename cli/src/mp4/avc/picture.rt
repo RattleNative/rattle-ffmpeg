@@ -42,9 +42,13 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     if sets.len() != 2 { return None; }
     let mut s = payload(&sets[0])?;
     let profile = s.take(8)?;
-    if profile != 66 && profile != 77 && profile != 88 { return None; }
+    if profile != 66 && profile != 77 && profile != 88 && profile != 100 { return None; }
     s.take(16)?; // Constraint flags and level.
     let id = s.ue()?;
+    if profile == 100 {
+        // 8-bit 4:2:0, no transform bypass or sequence scaling lists.
+        if s.ue()? != 1 || s.ue()? != 0 || s.ue()? != 0 || s.take(2)? != 0 { return None; }
+    }
     let frame_bits = s.ue()? + 4;
     let mut cycle = None;
     let (poc_bits, poc_delta) = match s.ue()? {
@@ -110,6 +114,7 @@ struct Parameters {
     filter_control: bool,
     bottom_delta: bool,
     cabac: bool,
+    transform_mode: bool,
     default_refs: usize,
     backward_refs: usize,
     bipred: usize,
@@ -123,7 +128,8 @@ fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool, mbaff: bo
     if pps > 255 || p.ue()? != id { return None; }
     let cabac = p.take(1)? == 1;
     let bottom_delta = p.take(1)? != 0;
-    if (cabac && (profile != 77 || mbaff)) || (bottom_delta && !interlaced) || p.ue()? != 0 { return None; }
+    if cabac && ((profile != 77 && profile != 100) || mbaff) { return None; }
+    if (bottom_delta && !interlaced) || p.ue()? != 0 { return None; }
     let default_refs = p.ue()? + 1;
     let backward_refs = p.ue()?+1;
     if default_refs > 32 || backward_refs > 32 { return None; }
@@ -138,8 +144,14 @@ fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool, mbaff: bo
     let filter_control = p.take(1)? != 0;
     let constrained = p.take(1)?;
     if p.take(1)? != 0 { return None; }
+    let mut transform_mode = false;
+    if profile == 100 && !p.trailing() {
+        // The current reconstruction and filter share a single chroma offset.
+        transform_mode = p.take(1)? != 0;
+        if p.take(1)? != 0 || p.se()? != chroma_offset { return None; }
+    }
     p.finish()?;
-    Some(Parameters { pps, qp, chroma_offset, filter_control, bottom_delta, cabac, default_refs, backward_refs, bipred,
+    Some(Parameters { pps, transform_mode, qp, chroma_offset, filter_control, bottom_delta, cabac, default_refs, backward_refs, bipred,
                       weighted: weighted != 0, allow_inter: constrained == 0 })
 }
 
@@ -175,8 +187,8 @@ pub fn intra_block(bits: &mut Bits, kind: usize, luma: &mut [u8], u: &mut [u8], 
                    width: usize, col: usize, row: usize, qp: &mut i64, offset: i64,
                    context: &mut super::intra::Context) -> Option<u8> {
     if kind != 25 {
-        context.reconstruct(bits, luma, u, v, width, col*16, row*16, kind, qp, offset)?;
-        return Some(*qp as u8);
+        let eight = context.reconstruct(bits, luma, u, v, width, col*16, row*16, kind, qp, offset)?;
+        return Some(super::deblock::mark(*qp, eight));
     }
     // PCM uses zero for filtering and preserves the running QP.
     context.pcm(width, col, row);
@@ -310,7 +322,7 @@ impl Picture {
                 super::arithmetic::slice(&mut bits, luma, u, v, self.width, h.qp,
                                          self.params.chroma_offset, &mut quantizers,
                                          buffer, &h.order[..h.active], &h.weights, dec, motion, None,
-                                         &mut grids, h.first, end)?;
+                                         &mut grids, h.first, end,None)?;
             } else if h.inter {
                 let run = bits.ue()?;
                 let order = &h.order[..h.active];
@@ -472,9 +484,14 @@ impl Picture {
         for divisor in [1usize, 2, 2].iter() {
             let stride = self.width / *divisor;
             let start = plane + (top / *divisor)*stride + self.left / *divisor;
-            for row in 0..self.visible_height / *divisor {
-                let at = start + row * stride;
-                output.write_all(&pixels[at..at + self.visible_width / *divisor]).ok()?;
+            let rows = self.visible_height / *divisor;
+            if self.width == self.visible_width {
+                output.write_all(&pixels[start..start+rows*stride]).ok()?;
+            } else {
+                for row in 0..rows {
+                    let at = start + row * stride;
+                    output.write_all(&pixels[at..at + self.visible_width / *divisor]).ok()?;
+                }
             }
             plane += stride * (height / *divisor);
         }
@@ -554,7 +571,7 @@ impl Picture {
                                                  self.width/4,pixels.len()/24,future);
             let scales = super::paff::scales(&self.distances,behind,source.count(),parity,future);
             super::bidirectional::decode(&mut slices,source,&mut pixels,self.width,&mapped,future,
-                                         self.direct8,&scales,self.params.chroma_offset,self.params.cabac,&[])?;
+                                         self.direct8,&scales,self.params.chroma_offset,self.params.cabac,&[],None)?;
         } else {
             if nals.len() != 1 { return None; }
             super::paff::predict(&mut slice.bits,source,&mut pixels,self.width,slice.active[0],slice.qp,
@@ -613,9 +630,10 @@ impl Picture {
     // wraparound does not require an unbounded presentation queue.
     #[unconfined]
     pub fn display_b<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
+        if self.params.bipred == 2 && (self.fields || self.mbaff) { return None; }
         if self.fields { return self.display_paff(nals,output); }
         if self.mbaff && nals.len() == 1 { return self.display_mbaff(nals[0],output); }
-        if !self.reorder() || self.buffer.count() < 2 || self.params.bipred != 0 ||
+        if !self.reorder() || self.buffer.count() < 2 || self.params.bipred == 1 ||
            !self.params.allow_inter { return None; }
         let mut slices = Vec::new();
         let mut poc = 0usize;
@@ -627,6 +645,7 @@ impl Picture {
         for nal in nals.iter() {
             if nal[0]&31 != 1 || (nal[0]&96 != 0) != reference { return None; }
             let mut bits = payload(nal)?;
+            bits.transform_mode = self.params.transform_mode;
             let first = bits.ue()?;
             if first >= self.capacity() || (slices.is_empty() && first != 0) ||
                (!slices.is_empty() && first <= last) { return None; }
@@ -709,7 +728,8 @@ impl Picture {
         let grid = if reordered { &mapped } else { motion };
         super::bidirectional::decode(&mut slices, &self.buffer, &mut pixels, self.width,
                                      grid, future, self.direct8, &scales, self.params.chroma_offset,
-                                     self.params.cabac,&slots)?;
+                                     self.params.cabac,&slots,
+                                     if self.params.bipred == 2 { Some((&self.distances,behind)) } else { None })?;
         self.displayed = behind;
         self.write_pixels(output,&pixels)?;
         if reference {
@@ -729,6 +749,7 @@ impl Picture {
         let idr = nal[0] & 31 == 5;
         let first = bits.ue()?;
         let slice = bits.ue()?;
+        bits.transform_mode = self.params.transform_mode;
         if bits.ue()? != self.params.pps { return None; }
         let frame = bits.take(self.frame_bits)?;
         let whole = self.fields && bits.take(1)? == 0;
@@ -890,5 +911,110 @@ impl Picture {
         }
         if !idr { self.buffer.advance(Some(next), 0); }
         Some(())
+    }
+}
+
+// Validate the complete sequence before starting workers. A different
+// picture layout can still take the general decoder without partial output.
+#[derive(Drop)]
+pub struct Plan {
+    jobs: Vec<Option<(Bits,Header)>>,
+}
+
+impl Picture {
+    pub fn can_pipeline(&self) -> bool {
+        self.params.cabac && !self.fields && !self.mbaff && self.max_refs > 0 &&
+        self.height >= 128 && self.width*self.height <= 4096*2160
+    }
+
+    pub fn plan(&mut self, samples: &[Vec<u8>]) -> Option<Plan> {
+        let mut jobs = Vec::new();
+        for nal in samples.iter() {
+            let mut bits = payload(nal)?;
+            let h = self.header(nal,&mut bits)?;
+            if h.first != 0 || (!h.inter && !h.idr) { return None; }
+            // Workers acquire every active slot up front. After an IDR a
+            // slice may declare unused slots that only lazy lookup can handle.
+            if h.inter {
+                for slot in h.order[..h.active].iter() {
+                    if *slot >= self.buffer.count() { return None; }
+                }
+            }
+            self.next_frame = h.next_frame;
+            // Header parsing needs only the sliding window size and list order.
+            if h.idr { self.buffer.reset(); } else { self.buffer.advance(None,0); }
+            jobs.push(Some((bits,h)));
+        }
+        Some(Plan { jobs })
+    }
+
+    #[unconfined]
+    pub fn parallel<W: Write + Drop>(&self, mut plan: Plan, output: &mut W) -> Option<()> {
+        // Two independent IDR groups can fill different cores while each
+        // group is still waiting for its first few reference rows.
+        let count = plan.jobs.len();
+        let mut cut = count;
+        for i in 1..count {
+            if plan.jobs[i].as_ref()?.1.idr && i.abs_diff(count/2) < cut.abs_diff(count/2) {
+                cut = i;
+            }
+        }
+        if cut < 8 || count-cut < 8 || (count-cut)*self.width*self.height > 134217728 {
+            self.group(&mut plan.jobs,Some(output),16)?;
+            return Some(());
+        }
+        let (first,second) = plan.jobs.split_at_mut(cut);
+        std::thread::scope(|scope| {
+            let later = scope.spawn(move || self.group::<std::io::Sink>(second,None,8));
+            self.group(first,Some(output),8)?;
+            let frames = later.join()?;
+            for frame in frames.iter() { self.write_pixels(output,frame)?; }
+            Some(())
+        })
+    }
+
+    #[unconfined]
+    fn group<W: Write + Drop>(&self, jobs: &mut [Option<(Bits,Header)>], mut output: Option<&mut W>,
+                              workers: usize) -> Option<Vec<Vec<u8>>> {
+        use super::pipeline::{rows,Task};
+        let w = self.width;
+        let height = self.height;
+        let limit = (32000000usize/(w*height)).clamp(2,workers);
+        std::thread::scope(|scope| {
+            let mut frames: Vec<std::sync::Arc<super::pipeline::Rows>> = Vec::new();
+            let mut pending = Vec::new();
+            let count = jobs.len();
+            let mut saved = Vec::new();
+            for i in 0..count {
+                let (bits,h) = jobs[i].take()?;
+
+                let target = rows(height);
+                let mut refs = Vec::new();
+                if h.inter {
+                    for j in 0..h.active {
+                        let pos = (i-1-h.order[j])%self.max_refs;
+                        refs.push(frames[pos].clone());
+                    }
+                }
+                if frames.len() < self.max_refs { frames.push(target.clone()); }
+                else { frames[i%self.max_refs] = target.clone(); }
+                let task = Task { target, refs, width: w, height, offset: self.params.chroma_offset,
+                                  filter: h.idc != 1, a: h.a, b: h.b };
+                pending.push(Some(scope.spawn(move || {
+                    task.run(bits,&h.order[..h.active],&h.weights,h.qp,h.init)
+                })));
+                if i+1 >= limit {
+                    let pixels = pending[i+1-limit].take()?.join()?;
+                    if let Some(out) = &mut output { self.write_pixels(*out,&pixels)?; }
+                    else { saved.push(pixels); }
+                }
+            }
+            for i in count.saturating_sub(limit-1)..count {
+                let pixels = pending[i].take()?.join()?;
+                if let Some(out) = &mut output { self.write_pixels(*out,&pixels)?; }
+                else { saved.push(pixels); }
+            }
+            Some(saved)
+        })
     }
 }

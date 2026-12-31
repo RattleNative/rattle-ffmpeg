@@ -440,6 +440,14 @@ def check_motion(folder):
             stream += motion_idr(1, 42)
             stream += p_slice(1, inter_block(dx, dy))
     compare_motion(folder / 'phases.mp4', stream, 128*384)
+    # Force full-width interior reads as well as edge replication. Four
+    # skipped neighbors give the center macroblock a zero MV predictor.
+    stream = bytearray(motion_stream(3, 3))
+    for dy in range(-4, 4):
+        for dx in range(-4, 4):
+            stream.extend(motion_idr(9, 17 + dx + 8*dy))
+            stream.extend(p_slice(1, inter_block(dx, dy, skip=4) + ue(4)))
+    compare_motion(folder / 'interior-phases.mp4', stream, 128*9*384)
     stream = motion_stream(3, 2) + motion_idr(6, 31)
     blocks = ''.join(inter_block(x, y) for x, y in
                      [(8, -4), (2, 1), (-12, 6), (5, 2), (1, -3), (7, 9)])
@@ -976,8 +984,10 @@ def check_b_frames(folder, direct, cabac):
 def check_b_order(folder):
     # Two constant PCM anchors make each reference list and rounding observable.
     sps = bytes([77, 0x40, 30]) + pack(ue(0)*4 + ue(2) + '0' + ue(0)*2 + '11001')
-    pps = pack(ue(0)*2 + '00' + ue(0)*3 + '000' + ue(0)*3 + '1001')
-    first = nal(0x67, sps) + nal(0x68, pps)
+    def pps(mode):
+        return nal(0x68, pack(ue(0)*2 + '00' + ue(0)*3 + f'0{mode:02b}' + ue(0)*3 + '1001'))
+
+    first = nal(0x67, sps) + pps(0)
     first += nal(0x65, pack(ue(0)+ue(7)+ue(0)+'0000'+ue(0)+'000000'+se(0)+ue(1)+ue(25))
                  + bytes([40])*384 + b'\x80')
     def anchors(poc):
@@ -997,11 +1007,26 @@ def check_b_order(folder):
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', path],
                    input=stream, check=True, timeout=10)
     expected = b''.join(bytes([level])*384 for level in (40, 121, 40, 201, 121, 201, 201))
-    decoded = subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', '-f', 'h264',
-                                       '-i', '-', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'],
-                                      input=stream, timeout=10)
+    def decode_annex_b(data):
+        return subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', '-f', 'h264',
+                                        '-i', '-', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'],
+                                       input=data, timeout=10)
+
+    decoded = decode_annex_b(stream)
     if decoded != expected or subprocess.check_output(command(path), timeout=10) != expected:
         raise AssertionError(('B display order or prediction mismatch', decoded[::384]))
+    # Switch only weighted_bipred_idc. The skipped B at POC 1 and Bi
+    # block at POC 6 get list 1 weights 8/64 and 48/64 respectively.
+    weighted_stream = stream.replace(pps(0), pps(2), 1)
+    weighted = folder / 'b-implicit.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'h264', '-i', '-', '-c', 'copy', weighted],
+                   input=weighted_stream, check=True, timeout=10)
+    expected = b''.join(bytes([level])*384 for level in (40, 60, 40, 201, 161, 201, 201))
+    if (decode_annex_b(weighted_stream) != expected or
+            subprocess.check_output(command(weighted), timeout=10) != expected):
+        raise AssertionError('Implicit B weights changed single-list predictions or rounded incorrectly')
+    reject_packet(folder, anchors(8).replace(pps(0), pps(1), 1),
+                  'explicit B weights without a table', b_slice(1, ue(1)))
     for name, packet in [
             ('duplicate POC', b_slice(2, ue(1))+b_slice(2, ue(1))),
             ('decreasing POC', b_slice(4, ue(1))+b_slice(2, ue(1))),

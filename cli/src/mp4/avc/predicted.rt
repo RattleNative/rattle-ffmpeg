@@ -43,11 +43,20 @@ pub fn difference(dec: &mut Decoder, bits: &mut Bits, base: usize, sum: usize) -
     if dec.bypass(bits)? == 0 { Some(value as i64) } else { Some(-(value as i64)) }
 }
 
-pub fn predict(dec: &mut Decoder, bits: &mut Bits, buffer: &super::dpb::Buffer,
+pub fn predict(dec: &mut Decoder, bits: &mut Bits, buffer: Option<&super::dpb::Buffer>,
+               task: Option<&super::pipeline::Task>,
                order: &[usize], weights: &super::weight::Table, y: &mut [u8], u: &mut [u8], v: &mut [u8], width: usize,
                vectors: &mut [(i64,i64,u8)], diffs: &mut [(i64,i64,u8)],
-               x: usize, top: usize, kind: usize, skip: bool, first: usize) -> Option<()> {
+               x: usize, top: usize, origin: usize, kind: usize, skip: bool, first: usize) -> Option<bool> {
     let pitch = width/4;
+    // A skipped macroblock has zero differences and uses reference 0.
+    // Its difference grid is already zeroed, including recycled rows.
+    if skip && task.is_some() {
+        let (mx,my) = motion::vector(0,0,width,vectors,x,top,4,4,true,2,first)?;
+        let (src,dy) = task?.refs[0].window(top+origin,4,my)?;
+        motion::compensate(src,weights,y,u,v,width,x,top+origin,4,4,mx,dy,2,0);
+        return Some(true);
+    }
     let groups = [1usize,2,2,4][kind];
     let w = if kind >= 2 { 2usize } else { 4usize };
     let h = if kind%2 == 1 { 2usize } else { 4usize };
@@ -89,9 +98,13 @@ pub fn predict(dec: &mut Decoder, bits: &mut Bits, buffer: &super::dpb::Buffer,
             let shift = if let Some(bottom) = bits.bottom_field {
                 if order[index]%2 == 1 { 0i64 } else if bottom { 2 } else { -2 }
             } else { 0i64 };
-            motion::partition(dx, dy, buffer.get(order[index])?, weights, y, u, v, width, vectors,
-                              bx, by, bw, bh, skip, 2+index as u8, first, shift)?;
+            let tag = 2+index as u8;
+            let (mx,my) = motion::vector(dx,dy,width,vectors,bx,by,bw,bh,skip,tag,first)?;
+            let (src,dy) = if let Some(t) = task { t.refs[index].window(by+origin,bh,my)? }
+                           else { (buffer?.get(order[index])?,my) };
+            motion::compensate(src,weights,y,u,v,width,bx,by+origin,bw,bh,mx,dy,tag,shift);
         }
     }
-    Some(())
+    // An 8x8 luma transform cannot span smaller prediction partitions.
+    Some(modes == [0usize;4])
 }

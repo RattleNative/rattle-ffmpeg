@@ -1,0 +1,43 @@
+use super::{Region, child, read};
+use std::fs::File;
+
+pub(super) fn put(buf: &mut Vec<u8>, value: u32) {
+    buf.extend_from_slice(&value.to_be_bytes());
+}
+
+pub(super) fn begin(buf: &mut Vec<u8>, tag: &[u8]) -> usize {
+    let start = buf.len();
+    put(buf, 0);
+    buf.extend_from_slice(tag);
+    start
+}
+
+pub(super) fn finish(buf: &mut Vec<u8>, start: usize) {
+    let size = (buf.len() - start) as u32;
+    buf[start..start+4].copy_from_slice(&size.to_be_bytes());
+}
+
+#[unconfined]
+pub(super) fn inherit(file: &mut File, buf: &mut Vec<u8>, parent: Region, tag: &[u8]) -> Option<usize> {
+    let area = child(file, parent, tag)?;
+    let len = (area.end - area.start) as usize;
+    if len > 1048576 { return None; }
+    let start = begin(buf, tag);
+    buf.resize(start + 8 + len, 0u8);
+    read(file, area, &mut buf[start+8..])?;
+    finish(buf, start);
+    Some(start + 8)
+}
+
+pub(super) fn duration(buf: &mut [u8], base: usize, track: bool, ticks: u32) -> Option<usize> {
+    let version = *buf.get(base)?;
+    let extra = if track { 4usize } else { 0usize };
+    let offset = base + extra + if version == 0 { 16usize } else { 24usize };
+    if version > 1 || offset + 8 > buf.len() { return None; }
+    if version == 0 {
+        buf[offset..offset+4].copy_from_slice(&ticks.to_be_bytes());
+    } else {
+        buf[offset..offset+8].copy_from_slice(&(ticks as u64).to_be_bytes());
+    }
+    Some(offset - 4)
+}

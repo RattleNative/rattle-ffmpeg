@@ -65,3 +65,14 @@ impl Table {
         Some(())
     }
 }
+
+// Implicit list 1 weight for two short-term frame references (8.4.2.3.2).
+// Ages count backwards from the most recent anchor in POC units.
+pub fn implicit(age0: usize, age1: usize, behind: usize) -> i64 {
+    let td = (age0 as i64-age1 as i64).clamp(-128,127);
+    if td == 0 { return 32; }
+    let tb = (age0 as i64-behind as i64).clamp(-128,127);
+    let tx = (16384+td.abs()/2)/td;
+    let w = ((tb*tx+32)>>6).clamp(-1024,1023)>>2;
+    if w < -64 || w > 128 { 32 } else { w }
+}

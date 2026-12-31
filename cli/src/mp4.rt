@@ -9,6 +9,7 @@ pub struct Movie {
     pub scale: u64,
     pub tracks: Vec<Track>,
     media: Vec<Region>,
+    moov: Region,
 }
 
 #[derive(Drop)]
@@ -140,7 +141,8 @@ pub fn probe(file: &mut File) -> Option<Movie> {
             movie = Some(body);
         }
     }
-    let mut area = movie?;
+    let moov = movie?;
+    let mut area = moov;
     let mut clock = None;
     let mut tracks = Vec::new();
     while area.start < area.end {
@@ -157,10 +159,12 @@ pub fn probe(file: &mut File) -> Option<Movie> {
     }
     if tracks.is_empty() { return None; }
     let (scale, ticks) = clock?;
-    Some(Movie { size, ticks, scale, tracks, media })
+    Some(Movie { size, ticks, scale, tracks, media, moov })
 }
 pub mod packets;
 pub mod aac;
 pub mod avc;
 pub mod remux;
 pub mod clip;
+pub mod hls;
+mod boxes;

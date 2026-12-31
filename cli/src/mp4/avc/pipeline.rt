@@ -1,0 +1,104 @@
+// Progressive CABAC frames run concurrently. Each prediction waits only for
+// the bottom of its reference footprint, after deblocking has finished there.
+use std::sync::{Arc, OnceLock};
+use super::{arithmetic, bits::Bits, cabac, deblock, intra, motion, weight};
+
+#[derive(Drop)]
+pub struct Rows {
+    bands: Vec<OnceLock<Option<Vec<u8>>>>,
+}
+
+pub fn rows(height: usize) -> Arc<Rows> {
+    let mut bands = Vec::new();
+    for _ in 0..height/16 { bands.push(OnceLock::new()); }
+    Arc::new(Rows { bands })
+}
+
+// A 16-line prediction needs two extra rows above and three below. Rounding
+// its exclusive end up to a multiple of 16 adds at most 15 more rows.
+fn start(end: usize) -> usize { end.saturating_sub(36) }
+
+impl Rows {
+    fn publish(&self, row: usize, width: usize, y: &[u8], u: &[u8], v: &[u8]) {
+        let end = (row+1)*16;
+        let top = start(end);
+        let mut data = Vec::with_capacity((end-top)*width*3/2);
+        data.extend_from_slice(&y[top*width..end*width]);
+        data.extend_from_slice(&u[top*width/4..end*width/4]);
+        data.extend_from_slice(&v[top*width/4..end*width/4]);
+        let _ = self.bands[row].set(Some(data));
+    }
+
+    pub fn window(&self, top: usize, bh: usize, my: i64) -> Option<(&[u8],i64)> {
+        let tail = if my&7 == 0 { 0i64 } else { 3i64 };
+        let bottom = ((top+bh)*4) as i64 + (my>>2) + tail;
+        let row = ((bottom.max(1) as usize-1)/16).min(self.bands.len()-1);
+        let data = self.bands[row].wait().as_ref()?;
+        Some((&data[..],my-4*start((row+1)*16) as i64))
+    }
+}
+
+#[derive(Drop)]
+pub struct Task {
+    pub target: Arc<Rows>,
+    pub refs: Vec<Arc<Rows>>,
+    pub width: usize,
+    pub height: usize,
+    pub offset: i64,
+    pub filter: bool,
+    pub a: i64,
+    pub b: i64,
+}
+
+impl Task {
+    // Intra prediction reads the previous unfiltered row. Filter row r
+    // after reconstructing r+1, then r-1 can never change again.
+    pub fn filter_row(&self, row: usize, origin: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8],
+                      vectors: &mut [(i64,i64,u8)], counts: &[u8], order: &[usize],
+                      q: &[u8], strengths: &mut Vec<u8>) {
+        let w = self.width;
+        let first = row*(w/16);
+        let end = first+w/16;
+        if self.filter {
+            if !vectors.is_empty() {
+                let base = origin*(w/16);
+                let mut remap = false;
+                for i in 0..order.len() { remap = remap || order[i] != i; }
+                if remap { motion::map_references(vectors,order,w/16,first-base,end-base); }
+                deblock::append_strengths(strengths,vectors,&[],&counts[origin*w..],w/4,false,first-base,end-base);
+            }
+            deblock::slice(y,w,16,q,0,self.a,self.b,strengths,first,end,false);
+            deblock::slice(u,w/2,8,q,self.offset,self.a,self.b,strengths,first,end,false);
+            deblock::slice(v,w/2,8,q,self.offset,self.a,self.b,strengths,first,end,false);
+        }
+        if row > 0 { self.target.publish(row-1,w,y,u,v); }
+        if end == y.len()/256 { self.target.publish(row,w,y,u,v); }
+    }
+
+    pub fn run(&self, mut bits: Bits, order: &[usize], weights: &weight::Table,
+               qp: i64, init: usize) -> Option<Vec<u8>> {
+        let result = self.decode(&mut bits,order,weights,qp,init);
+        if result.is_none() {
+            // Release every dependent frame on malformed slice data.
+            for band in self.target.bands.iter() {
+                if band.get().is_none() { let _ = band.set(None); }
+            }
+        }
+        result
+    }
+
+    fn decode(&self, bits: &mut Bits, order: &[usize], weights: &weight::Table,
+              qp: i64, init: usize) -> Option<Vec<u8>> {
+        let inter = !self.refs.is_empty();
+        let dec = if inter { cabac::start_inter(bits,qp,init)? } else { cabac::start(bits,qp)? };
+        let size = self.width*self.height;
+        let mut pixels = intra::zeros(size*3/2);
+        let (y,c) = pixels.split_at_mut(size);
+        let (u,v) = c.split_at_mut(size/4);
+        let mut history = arithmetic::history(size/256,false);
+        let mut q = Vec::with_capacity(size/256);
+        arithmetic::slice(bits,y,u,v,self.width,qp,self.offset,&mut q,None,order,weights,dec,
+                          &mut [],None,&mut history,0,size/256,Some(self))?;
+        Some(pixels)
+    }
+}

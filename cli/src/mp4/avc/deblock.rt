@@ -1,3 +1,43 @@
+use core::simd::prelude::{i16x8, u8x8, SimdOrd, SimdPartialOrd, SimdInt, Select};
+
+#[inline(always)]
+fn samples(pixels: &[u8], at: usize) -> i16x8 {
+    u8x8::from_slice(&pixels[at..]).cast::<i16>()
+}
+
+// Horizontal edges have eight independent adjacent columns. Negative tc0
+// disables a lane, since strength 1 can have a real clipping limit of zero.
+fn horizontal(pixels: &mut [u8], at: usize, step: usize, luma: bool,
+              tc0: i16x8, alpha: i16x8, beta: i16x8) {
+    let zero = i16x8::splat(0);
+    let one = i16x8::splat(1);
+    let p1 = samples(pixels,at-2*step);
+    let p0 = samples(pixels,at-step);
+    let q0 = samples(pixels,at);
+    let q1 = samples(pixels,at+step);
+    let active = tc0.simd_ge(zero) & (p0-q0).abs().simd_lt(alpha)
+                 & (p1-p0).abs().simd_lt(beta) & (q1-q0).abs().simd_lt(beta);
+    let mut tc = tc0+one;
+    if luma {
+        let mid = (p0+q0+one) >> one;
+        let p2 = samples(pixels,at-3*step);
+        let q2 = samples(pixels,at+2*step);
+        let ap = active & (p2-p0).abs().simd_lt(beta);
+        let aq = active & (q2-q0).abs().simd_lt(beta);
+        tc = tc0+ap.select(one,zero)+aq.select(one,zero);
+        let dp = (((p2+mid)>>one)-p1).simd_max(zero-tc0).simd_min(tc0);
+        let dq = (((q2+mid)>>one)-q1).simd_max(zero-tc0).simd_min(tc0);
+        (p1+ap.select(dp,zero)).cast::<u8>().copy_to_slice(&mut pixels[at-2*step..]);
+        (q1+aq.select(dq,zero)).cast::<u8>().copy_to_slice(&mut pixels[at+step..]);
+    }
+    let four = i16x8::splat(4);
+    let d = (four*(q0-p0)+p1-q1+four) >> i16x8::splat(3);
+    let delta = active.select(d.simd_max(zero-tc).simd_min(tc),zero);
+    let max = i16x8::splat(255);
+    (p0+delta).simd_max(zero).simd_min(max).cast::<u8>().copy_to_slice(&mut pixels[at-step..]);
+    (q0-delta).simd_max(zero).simd_min(max).cast::<u8>().copy_to_slice(&mut pixels[at..]);
+}
+
 // H.264 section 8.7. Read both sides before changing either side of the edge.
 fn distance(a: i64, b: i64) -> i64 {
     if a >= b { a-b } else { b-a }
@@ -67,28 +107,64 @@ pub fn edge(pixels: &mut [u8], start: usize, step: usize, along: usize, side: us
                   5,6,7,8,8,10,11,12,13,15,17][i];
     let strong = [0i64,1,1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,4,4,4,5,6,6,7,8,
                9,10,11,13,14,16,18,20,23,25][i];
-    for line in 0..lines {
-        let bs = if strengths.is_empty() { if outer { 4u8 } else { 3u8 } }
-                 else { strengths[line*4/lines] };
-        if bs == 0 { continue; }
-        let at = start+line*along;
-        let p1 = pixels[at-2*step] as i64;
-        let p0 = pixels[at-step] as i64;
-        let q0 = pixels[at] as i64;
-        let q1 = pixels[at+step] as i64;
-        if distance(p0,q0) >= alpha || distance(p1,p0) >= beta || distance(q1,q0) >= beta {
-            continue;
+    if along == 1 && (lines == 8 || lines == 16) {
+        let bs = if strengths.is_empty() { if outer { &[4u8;4][..] } else { &[3u8;4][..] } }
+                 else { strengths };
+        if (bs[0]|bs[1]|bs[2]|bs[3]) < 4 {
+            if (bs[0]|bs[1]|bs[2]|bs[3]) == 0 { return; }
+            let levels = [-1i16,weak as i16,medium as i16,strong as i16];
+            let x = levels[bs[0] as usize];
+            let y = levels[bs[1] as usize];
+            let z = levels[bs[2] as usize];
+            let w = levels[bs[3] as usize];
+            let al = i16x8::splat(alpha as i16);
+            let be = i16x8::splat(beta as i16);
+            if lines == 8 {
+                horizontal(pixels,start,step,side == 16,i16x8::from_array([x,x,y,y,z,z,w,w]),al,be);
+            } else {
+                if x >= 0 || y >= 0 {
+                    horizontal(pixels,start,step,side == 16,i16x8::from_array([x,x,x,x,y,y,y,y]),al,be);
+                }
+                if z >= 0 || w >= 0 {
+                    horizontal(pixels,start+8,step,side == 16,i16x8::from_array([z,z,z,z,w,w,w,w]),al,be);
+                }
+            }
+            return;
         }
-        if bs == 4 {
-            boundary(pixels, at, step, side == 16, alpha, beta, p1, p0, q0, q1);
-        } else {
-            let tc0 = if bs == 1 { weak } else if bs == 2 { medium } else { strong };
-            normal(pixels, at, step, side == 16, tc0, beta, p1, p0, q0, q1);
+    }
+    // The four strengths each cover a contiguous group of 1, 2 or 4
+    // samples, including field boundaries. Skip an inactive group at once.
+    let span = lines/4;
+    for group in 0..4 {
+        let bs = if strengths.is_empty() { if outer { 4u8 } else { 3u8 } }
+                 else { strengths[group] };
+        if bs == 0 { continue; }
+        for line in group*span..(group+1)*span {
+            let at = start+line*along;
+            let p1 = pixels[at-2*step] as i64;
+            let p0 = pixels[at-step] as i64;
+            let q0 = pixels[at] as i64;
+            let q1 = pixels[at+step] as i64;
+            if distance(p0,q0) >= alpha || distance(p1,p0) >= beta || distance(q1,q0) >= beta {
+                continue;
+            }
+            if bs == 4 {
+                boundary(pixels, at, step, side == 16, alpha, beta, p1, p0, q0, q1);
+            } else {
+                let tc0 = if bs == 1 { weak } else if bs == 2 { medium } else { strong };
+                normal(pixels, at, step, side == 16, tc0, beta, p1, p0, q0, q1);
+            }
         }
     }
 }
 
+// QP fits in six bits. Keep the transform size alongside it until filtering.
+pub fn mark(qp: i64, eight: bool) -> u8 {
+    qp as u8 | if eight { 64u8 } else { 0u8 }
+}
+
 pub fn quantizer(q: u8, side: usize, offset: i64) -> i64 {
+    let q = q & 63;
     if side == 16 { return q as i64; }
     super::intra::chroma_qp(q as i64 + offset) as i64
 }
@@ -115,6 +191,7 @@ pub fn slice(pixels: &mut [u8], stride: usize, side: usize, quantizers: &[u8],
                 (stride, 1usize, y, cols)
             };
             for k in 0..side/4 {
+                if side == 16 && k%2 != 0 && quantizers[index] & 64 != 0 { continue; }
                 if k == 0 && (pos == 0 || (isolated && index-neighbor < first)) { continue; }
                 let avg = if k == 0 {
                     (quantizer(quantizers[index-neighbor], side, offset)+q+1)/2
@@ -122,6 +199,7 @@ pub fn slice(pixels: &mut [u8], stride: usize, side: usize, quantizers: &[u8],
                 // Each chroma edge shares the corresponding luma edge strengths.
                 let base = index*32+direction*16+k*64/side;
                 let bs = if strengths.is_empty() { strengths } else { &strengths[base..base+4] };
+                if !bs.is_empty() && bs[0] | bs[1] | bs[2] | bs[3] == 0 { continue; }
                 edge(pixels, start+4*k*step, step, along, side, side, bs, k == 0, avg, a, b);
             }
         }
@@ -150,7 +228,13 @@ pub fn field_strengths(grid: &[(i64,i64,u8)], counts: &[u8], pitch: usize) -> Ve
 fn edge_strengths(grid: &[(i64,i64,u8)], second: &[(i64,i64,u8)], counts: &[u8],
                   pitch: usize, field: bool) -> Vec<u8> {
     let mut result = Vec::new();
-    for index in 0..grid.len()/16 {
+    append_strengths(&mut result,grid,second,counts,pitch,field,0,grid.len()/16);
+    result
+}
+
+pub fn append_strengths(result: &mut Vec<u8>, grid: &[(i64,i64,u8)], second: &[(i64,i64,u8)],
+                        counts: &[u8], pitch: usize, field: bool, first: usize, end: usize) {
+    for index in first..end {
         let x = index%(pitch/4)*4;
         let y = index/(pitch/4)*4;
         for direction in 0..2 {
@@ -166,7 +250,6 @@ fn edge_strengths(grid: &[(i64,i64,u8)], second: &[(i64,i64,u8)], counts: &[u8],
             }
         }
     }
-    result
 }
 
 // Compare picture identities after reference list mapping. Mixed frame/field

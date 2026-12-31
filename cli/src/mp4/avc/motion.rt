@@ -4,6 +4,16 @@ fn sample(src: &[u8], w: i64, h: i64, pitch: i64, x: i64, y: i64) -> i64 {
 }
 
 fn taps(src: &[u8], w: i64, h: i64, pitch: i64, x: i64, y: i64, dx: i64, dy: i64) -> i64 {
+    // Interior samples need no edge extension. Fold the symmetric filter
+    // into three pairs, using the physical pitch for interlaced sources.
+    if x >= 2*dx && x+3*dx < w && y >= 2*dy && y+3*dy < h {
+        let step = (dx+dy*pitch) as usize;
+        let at = (y*pitch+x) as usize;
+        let a = src[at-2*step] as i64 + src[at+3*step] as i64;
+        let b = src[at-step] as i64 + src[at+2*step] as i64;
+        let c = src[at] as i64 + src[at+step] as i64;
+        return a - 5*b + 20*c;
+    }
     let weights = [1i64,-5,20,20,-5,1];
     let mut sum = 0i64;
     for k in 0..6 {
@@ -58,9 +68,25 @@ pub fn predict_into(src: &[u8], width: usize, pitch: usize, dst: &mut [u8], stri
     let fx = mx & mask;
     let fy = my & mask;
     let left = (col*unit) as i64 + (mx >> shift);
-    for j in 0..bh*unit {
+    let top = (row*unit) as i64 + (my >> shift);
+    let rows = bh*unit;
+    if unit == 4 && span%8 == 0 && (fx != 0 || fy != 0) &&
+        left >= 2 && left+span as i64+3 <= w && top >= 2 && top+rows as i64+3 <= h {
+        for k in 0..span/8 {
+            super::interpolation::luma(src,pitch as usize,(top*pitch+left) as usize+8*k,
+                                       dst,stride,dst_at+8*k,rows,fx as usize,fy as usize,average);
+        }
+        return;
+    }
+    if unit == 2 && span == 8 && (fx != 0 || fy != 0) && left >= 0 &&
+        left+8 < w && top >= 0 && top+(rows as i64) < h {
+        super::interpolation::chroma(src,pitch as usize,(top*pitch+left) as usize,
+                                     dst,stride,dst_at,rows,fx,fy,average);
+        return;
+    }
+    for j in 0..rows {
         let at = dst_at+j*stride;
-        let y = (row*unit+j) as i64 + (my >> shift);
+        let y = top+j as i64;
         if !average && fx == 0 && fy == 0 && left >= 0 && left+span as i64 <= w {
             let start = (y.max(0).min(h-1)*pitch+left) as usize;
             dst[at..at+span].copy_from_slice(&src[start..start+span]);
@@ -131,21 +157,55 @@ pub fn predict_with_corner(grid: &[(i64,i64,u8)], pitch: usize, x: usize, y: usi
 pub fn partition(dx: i64, dy: i64, src: &[u8], weights: &super::weight::Table, y: &mut [u8], u: &mut [u8],
              v: &mut [u8], width: usize, vectors: &mut [(i64,i64,u8)], x: usize,
              top: usize, bw: usize, bh: usize, skip: bool, tag: u8, first: usize, chroma_shift: i64) -> Option<()> {
+    let (mx,my) = vector(dx,dy,width,vectors,x,top,bw,bh,skip,tag,first)?;
+    compensate(src,weights,y,u,v,width,x,top,bw,bh,mx,my,tag,chroma_shift);
+    Some(())
+}
+
+pub fn vector(dx: i64, dy: i64, width: usize, vectors: &mut [(i64,i64,u8)], x: usize,
+              top: usize, bw: usize, bh: usize, skip: bool, tag: u8, first: usize) -> Option<(i64,i64)> {
     let (px,py) = predictor(vectors, width/4, x, top, bw, bh, skip, tag, first);
     let (mx,my) = if skip { (px,py) } else {
         if dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767 { return None; }
         (((px+dx+32768) & 65535)-32768, ((py+dy+32768) & 65535)-32768)
     };
     fill(vectors, width/4, x, top, bw, bh, (mx,my,tag));
-    let size = y.len();
-    predict(&src[..size], y, width, x, top, bw, bh, 4, mx, my, false);
-    predict(&src[size..size+size/4], u, width/2, x, top, bw, bh, 2, mx, my+chroma_shift, false);
-    predict(&src[size+size/4..], v, width/2, x, top, bw, bh, 2, mx, my+chroma_shift, false);
+    Some((mx,my))
+}
+
+// A reference can cover a vertical window of the destination picture.
+// The caller adjusts my to the first luma line of that window.
+pub fn compensate(src: &[u8], weights: &super::weight::Table, y: &mut [u8], u: &mut [u8],
+                  v: &mut [u8], width: usize, x: usize, top: usize, bw: usize, bh: usize,
+                  mx: i64, my: i64, tag: u8, chroma_shift: i64) {
+    let size = src.len()/3*2;
+    // Full, co-located macroblocks can copy fixed-width rows. For
+    // windowed references my includes the window origin.
+    let row = (top*4) as i64 + (my>>2);
+    if mx == 0 && my%8 == 0 && bw == 4 && bh == 4 && chroma_shift == 0 &&
+       row >= 0 && row as usize+16 <= size/width {
+        let base = row as usize*width+x*4;
+        let dst = top*4*width+x*4;
+        for j in 0..16 {
+            let a = base+j*width;
+            let b = dst+j*width;
+            y[b..b+16].copy_from_slice(&src[a..a+16]);
+        }
+        for j in 0..8 {
+            let a = size+(row as usize/2+j)*(width/2)+x*2;
+            let b = (top*2+j)*(width/2)+x*2;
+            u[b..b+8].copy_from_slice(&src[a..a+8]);
+            v[b..b+8].copy_from_slice(&src[a+size/4..a+size/4+8]);
+        }
+    } else {
+        predict(&src[..size], y, width, x, top, bw, bh, 4, mx, my, false);
+        predict(&src[size..size+size/4], u, width/2, x, top, bw, bh, 2, mx, my+chroma_shift, false);
+        predict(&src[size+size/4..], v, width/2, x, top, bw, bh, 2, mx, my+chroma_shift, false);
+    }
     let index = (tag-2) as usize;
     weights.apply(index, 0, y, width, x*4, top*4, bw*4, bh*4);
     weights.apply(index, 1, u, width/2, x*2, top*2, bw*2, bh*2);
     weights.apply(index, 2, v, width/2, x*2, top*2, bw*2, bh*2);
-    Some(())
 }
 
 pub fn decode(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: &[usize], weights: &super::weight::Table,
@@ -197,8 +257,8 @@ pub fn slice(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: &
         let skip = run != 0;
         let kind = if skip { run -= 1; 0usize } else { bits.ue()? };
         if kind >= 5 {
-            context.reconstruct(bits, y, u, v, width, col*16, row*16, kind-5, &mut qp, offset)?;
-            quantizers.push(qp as u8);
+            let eight = context.reconstruct(bits, y, u, v, width, col*16, row*16, kind-5, &mut qp, offset)?;
+            quantizers.push(super::deblock::mark(qp, eight));
             fill(vectors, width/4, col*4, row*4, 4, 4, (0,0,1));
             if i+1 < end { run = bits.ue()?; }
             continue;
@@ -240,12 +300,15 @@ pub fn slice(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: &
                           x, top, bw, bh, skip, 2+index as u8, first, shift)?;
             }
         }
+        let mut eight = false;
         if !skip {
-            context.inter(bits, y, u, v, width, col*16, row*16, &mut qp, offset)?;
+            let allow8 = groups == 1 || modes == [0usize;4];
+            eight = context.inter(bits, y, u, v, width, col*16, row*16, &mut qp, offset, allow8)?;
             if i+1 < end { run = bits.ue()?; }
         }
-        quantizers.push(qp as u8);
+        quantizers.push(super::deblock::mark(qp, eight));
     }
+    if bits.transform_mode { context.merge_counts(width/4, quantizers, first, end); }
     bits.finish()
 }
 

@@ -221,16 +221,33 @@ fn expand(file: &mut File, mut table: Region, stream: usize, start: i64, out: &m
 }
 
 #[unconfined]
-pub fn index(file: &mut File, movie: &Movie) -> Option<Vec<Packet>> {
+fn expand_tracks(file: &mut File, movie: &Movie) -> Option<(Vec<Packet>, usize)> {
     let mut packets = Vec::new();
+    let mut split = 0usize;
     for (i, track) in movie.tracks.iter().enumerate() {
         let start = edit_start(file, track.container, movie.scale, track.scale)?;
         expand(file, track.table, i, start, &mut packets)?;
+        if i == 0 { split = packets.len(); }
     }
-    packets.as_mut_slice().sort_unstable_by_key(|p| p.pos);
+    Some((packets, split))
+}
+
+// Validate media extents in file order. For two contiguous track runs, merge
+// the cursors without moving the samples out of decode order.
+fn validate(movie: &Movie, packets: &[Packet], split: usize) -> Option<()> {
     let mut region = 0usize;
     let mut previous_end = 0u64;
-    for packet in packets.iter() {
+    let mut left = 0usize;
+    let mut right = split;
+    while left < split || right < packets.len() {
+        let packet = if right == packets.len() ||
+            (left < split && packets[left].pos < packets[right].pos) {
+            left += 1;
+            &packets[left-1]
+        } else {
+            right += 1;
+            &packets[right-1]
+        };
         while region < movie.media.len() && movie.media[region].end <= packet.pos {
             region += 1;
         }
@@ -240,7 +257,23 @@ pub fn index(file: &mut File, movie: &Movie) -> Option<Vec<Packet>> {
         }
         previous_end = packet.pos + packet.size;
     }
+    Some(())
+}
+
+#[unconfined]
+pub fn index(file: &mut File, movie: &Movie) -> Option<Vec<Packet>> {
+    let (mut packets, _) = expand_tracks(file, movie)?;
+    packets.as_mut_slice().sort_unstable_by_key(|p| p.pos);
+    validate(movie, &packets, packets.len())?;
     Some(packets)
+}
+
+#[unconfined]
+pub(super) fn tracks(file: &mut File, movie: &Movie) -> Option<(Vec<Packet>, usize)> {
+    if movie.tracks.len() > 2 { return None; }
+    let (packets, split) = expand_tracks(file, movie)?;
+    validate(movie, &packets, split)?;
+    Some((packets, split))
 }
 
 pub fn select(movie: &Movie, video: bool) -> Option<usize> {
