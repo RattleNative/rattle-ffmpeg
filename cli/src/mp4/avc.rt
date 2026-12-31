@@ -95,3 +95,4 @@ pub fn extract<W: Write + Drop>(output: W, file: &mut File, movie: &Movie) -> Op
     }
     out.flush().ok()
 }
+mod bits;

@@ -1,0 +1,72 @@
+// Consume the unescaped payload in network bit order.
+#[derive(Drop)]
+pub struct Bits {
+    data: Vec<u8>,
+    at: usize,
+}
+
+pub fn payload(nal: &[u8]) -> Option<Bits> {
+    let mut data = Vec::new();
+    let mut zeros = 0usize;
+    for i in 1..nal.len() {
+        let byte = nal[i];
+        if zeros == 2 {
+            if byte < 3 { return None; }
+            if byte == 3 {
+                if i+1 == nal.len() || nal[i+1] > 3 { return None; }
+                zeros = 0;
+                continue;
+            }
+        }
+        zeros = if byte == 0 { zeros+1 } else { 0 };
+        data.push(byte);
+    }
+    Some(Bits { data, at: 0 })
+}
+
+impl Bits {
+    pub fn take(&mut self, count: usize) -> Option<usize> {
+        if count > 31 || self.at + count > self.data.len()*8 { return None; }
+        let mut value = 0usize;
+        for _ in 0..count {
+            let bit = (self.data[self.at/8] as usize >> (7 - self.at%8)) & 1;
+            value = value*2 + bit;
+            self.at += 1;
+        }
+        Some(value)
+    }
+
+    pub fn ue(&mut self) -> Option<usize> {
+        let mut zeros = 0usize;
+        while self.take(1)? == 0 {
+            zeros += 1;
+            if zeros > 30 { return None; }
+        }
+        Some((1usize << zeros) - 1 + self.take(zeros)?)
+    }
+
+    pub fn se(&mut self) -> Option<i64> {
+        let code = self.ue()? as i64;
+        if code % 2 == 0 { Some(-(code / 2)) } else { Some((code + 1) / 2) }
+    }
+
+    pub fn align(&mut self) -> Option<()> {
+        if self.take((8 - self.at%8)%8)? != 0 { return None; }
+        Some(())
+    }
+
+    pub fn bytes(&mut self, dst: &mut [u8]) -> Option<()> {
+        let pos = self.at/8;
+        if self.at%8 != 0 || pos + dst.len() > self.data.len() { return None; }
+        dst.copy_from_slice(&self.data[pos..pos+dst.len()]);
+        self.at += dst.len()*8;
+        Some(())
+    }
+
+    pub fn finish(&mut self) -> Option<()> {
+        if self.take(1)? != 1 { return None; }
+        self.align()?;
+        if self.at != self.data.len()*8 { return None; }
+        Some(())
+    }
+}
