@@ -1,0 +1,88 @@
+// Convert length-prefixed avc1 samples to an H.264 Annex B byte stream.
+use super::{Movie, Track, child, packets, read};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+
+#[unconfined]
+fn config(file: &mut File, track: &Track) -> Option<(usize, Vec<u8>)> {
+    if &track.tag[..] != b"avc1" { return None; }
+    let mut entry = track.entry;
+    if entry.end - entry.start < 78 { return None; }
+    entry.start += 78;
+    let area = child(file, entry, b"avcC")?;
+    let len = (area.end - area.start) as usize;
+    if len < 7 || len > 1048576 { return None; }
+    let mut buf = Vec::new();
+    buf.resize(len, 0u8);
+    read(file, area, &mut buf)?;
+    let width = (buf[4] & 3) as usize + 1;
+    if buf[0] != 1 || width == 3 { return None; }
+    let mut sets = Vec::new();
+    let mut cursor = 5usize;
+    for kind in 7u8..9u8 {
+        if cursor >= len { return None; }
+        let count = if kind == 7 { buf[cursor] & 31 } else { buf[cursor] };
+        if count == 0 { return None; }
+        cursor += 1;
+        for _ in 0..count {
+            if len - cursor < 2 { return None; }
+            let size = u16::from_be_bytes([buf[cursor], buf[cursor+1]]) as usize;
+            cursor += 2;
+            if size == 0 || size > len - cursor || buf[cursor] & 0x9f != kind { return None; }
+            sets.extend_from_slice(b"\x00\x00\x00\x01");
+            sets.extend_from_slice(&buf[cursor..cursor+size]);
+            cursor += size;
+        }
+    }
+    Some((width, sets))
+}
+
+fn convert(sample: &[u8], width: usize, sets: &[u8], output: &mut Vec<u8>) -> Option<()> {
+    output.clear();
+    let mut cursor = 0usize;
+    let mut idr = false;
+    while cursor < sample.len() {
+        if sample.len() - cursor < width { return None; }
+        let mut size = 0usize;
+        for _ in 0..width {
+            size = size * 256 + sample[cursor] as usize;
+            cursor += 1;
+        }
+        if size == 0 || size > sample.len() - cursor { return None; }
+        let kind = sample[cursor] & 31;
+        if sample[cursor] >= 128 || kind == 0 || kind >= 24 { return None; }
+        // avc1 stores parameter sets out of band. Insert them once per IDR picture.
+        if kind == 7 || kind == 8 { return None; }
+        if kind == 5 && !idr {
+            output.extend_from_slice(sets);
+            idr = true;
+        }
+        if output.is_empty() { output.push(0); }
+        output.extend_from_slice(b"\x00\x00\x01");
+        output.extend_from_slice(&sample[cursor..cursor+size]);
+        cursor += size;
+    }
+    Some(())
+}
+
+#[unconfined]
+pub fn extract(file: &mut File, movie: &Movie) -> Option<()> {
+    let stream = packets::select(movie, true)?;
+    let (width, sets) = config(file, &movie.tracks[stream])?;
+    let index = packets::ordered(file, movie, stream, 64 * 1024 * 1024)?;
+    let mut input = io::BufReader::new(file);
+    let mut out = io::BufWriter::new(io::stdout());
+    let mut next = None;
+    let mut sample = Vec::new();
+    let mut output = Vec::new();
+    for p in index.iter() {
+        if p.stream != stream { continue; }
+        if next != Some(p.pos) { input.seek(SeekFrom::Start(p.pos)).ok()?; }
+        sample.resize(p.size as usize, 0u8);
+        input.read_exact(&mut sample).ok()?;
+        next = Some(p.pos + p.size);
+        convert(&sample, width, &sets, &mut output)?;
+        out.write_all(&output).ok()?;
+    }
+    out.flush().ok()
+}

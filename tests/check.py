@@ -23,13 +23,15 @@ def packet_commands(path):
              '-of', 'json', path]]
 
 
-def extraction_commands(path):
+def extraction_commands(path, video=False):
     args = ['-i', path, '-vn', '-c:a', 'copy', '-f', 'adts', '-']
+    if video:
+        args = ['-i', path, '-an', '-c:v', 'copy', '-f', 'h264', '-']
     return [[ROOT / 'build/rffmpeg', *args], ['ffmpeg', '-v', 'error', *args]]
 
 
-def extract(path, valid=True):
-    ours, reference = extraction_commands(path)
+def extract(path, valid=True, video=False):
+    ours, reference = extraction_commands(path, video)
     result = subprocess.run(ours, capture_output=True, timeout=10)
     if not valid:
         if result.returncode != 1 or result.stdout:
@@ -39,7 +41,7 @@ def extract(path, valid=True):
     ref = subprocess.check_output(reference, timeout=10)
     if not ref or result.stdout != ref:
         raise AssertionError((path, len(result.stdout), len(ref)))
-    print('AAC byte match', path.name, len(ref))
+    print('H.264' if video else 'AAC', 'byte match', path.name, len(ref))
 
 
 def compare(path):
@@ -93,6 +95,7 @@ def check(folder, rounds):
                          '-g', '24', '-threads', '2', '-c:a', 'aac', av], check=True)
     compare(av)
     extract(av)
+    extract(av, video=True)
     for name, flags in [('audio.m4a', ['-vn']), ('video.mp4', ['-an']),
                         ('signed.mp4', ['-an', '-movflags', '+negative_cts_offsets']),
                         ('fast.mp4', ['-movflags', '+faststart']),
@@ -104,6 +107,9 @@ def check(folder, rounds):
         else:
             compare(path)
 
+    for name in ['video.mp4', 'signed.mp4', 'fast.mp4']:
+        extract(folder / name, video=True)
+    extract(folder / 'audio.m4a', valid=False, video=True)
     extract(folder / 'audio.m4a')
     extract(folder / 'fast.mp4')
     extract(folder / 'video.mp4', valid=False)
