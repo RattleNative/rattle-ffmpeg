@@ -93,6 +93,7 @@ def check_decode(folder):
     check_reference_window(folder)
     check_multi(folder)
     check_reference_limit(folder)
+    check_shared_reference_filter(folder)
     check_reordering(folder)
     check_inter_residuals(folder)
     check_mixed_motion(folder)
@@ -642,3 +643,19 @@ def check_reference_limit(folder):
     if raw[:17*384] != raw[16*384:]:
         raise AssertionError('The oldest picture did not cycle through all 16 slots')
     print('All 16 reference slots survive sliding-window eviction and two frame number wraps')
+
+
+def check_shared_reference_filter(folder):
+    # A skipped frame shares its pixels with the IDR but has a distinct PicNum.
+    # Equal vectors across different pictures still require boundary strength 1.
+    header = ue(0) + ue(7) + ue(0) + '0000' + ue(0) + '00' + se(0) + ue(1)
+    ramp = bytes(32+4*x for side in (16, 8, 8) for _ in range(side) for x in range(side))
+    stream = motion_stream(1, 1, refs=2) + nal(0x65, pack(header + ue(25)) + ramp + b'\x80')
+    stream += p_slice(1, ue(1))
+    blocks = ue(0) + ue(2) + '10' + se(0)*4 + ue(0)
+    stream += p_slice(2, blocks, filtered=True, active=2)
+    path = folder / 'shared-reference.mp4'
+    compare_motion(path, stream, 3*384)
+    if reference(path) == reference(path, skip_filter='all'):
+        raise AssertionError('Reference switch did not activate filtering')
+    print('Deblocking distinguishes equal motion vectors on pictures sharing pixel data')
