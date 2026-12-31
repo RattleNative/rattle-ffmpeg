@@ -103,6 +103,7 @@ def check_decode(folder):
     check_skip(folder)
     check_motion(folder)
     check_constrained_intra(folder)
+    check_constrained_x264(folder)
     check_weights(folder)
     check_weighted_fade(folder)
     check_poc_cycle(folder)
@@ -457,6 +458,33 @@ def check_constrained_intra(folder):
         block = ue(1)+ue(kind)+ue(chroma)+se(0)+'1'
         reject_packet(folder, motion_stream(2, 1, constrained=1)+idr,
                       'constrained horizontal '+name, p_slice(1, block))
+
+
+def check_constrained_x264(folder):
+    for profile, profile_id in [('baseline', 66), ('high', 100)]:
+        for slices in (1, 3):
+            path = folder / f'constrained-{profile}-{slices}.mp4'
+            params = ('threads=1:cabac=0:ref=3:constrained-intra=1:bframes=0:'
+                      f'weightp=0:scenecut=0:slices={slices}')
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                            'testsrc2=s=256x144:r=16:d=1', '-c:v', 'libx264',
+                            '-profile:v', profile, '-x264-params', params, path],
+                           check=True, timeout=15)
+            trace = subprocess.run(['ffmpeg', '-v', 'info', '-i', path, '-c', 'copy',
+                                    '-bsf:v', 'trace_headers', '-f', 'null', '-'],
+                                   check=True, text=True, capture_output=True, timeout=15)
+            for field, values in [
+                    ('profile_idc', {profile_id}), ('entropy_coding_mode_flag', {0}),
+                    ('constrained_intra_pred_flag', {1}), ('slice_type', {5, 7}),
+                    ('first_mb_in_slice', {0} if slices == 1 else {0, 48, 96})]:
+                actual = {int(line.split()[-1]) for line in trace.stderr.splitlines()
+                          if f' {field} ' in line}
+                if actual != values:
+                    raise AssertionError((path.name, field, actual))
+            pixels = subprocess.check_output(command(path), timeout=10)
+            if len(pixels) != 16*256*144*3//2 or pixels != reference(path):
+                raise AssertionError(('constrained intra mismatch', path.name))
+    print('Constrained CAVLC prediction matches x264 across profiles and slice boundaries')
 
 
 def check_motion(folder):
