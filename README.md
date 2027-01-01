@@ -160,8 +160,8 @@ The decoded picture buffer retains up to 16 references. Each IDR resets the wind
 
 - Adaptive marking can remove short-term and long-term references, promote a picture to a long-term index, set the long-term limit, reset the buffer, or assign the current picture a long-term index. All slices must agree on the commands.
 - Signaled frame number gaps occupy reference list positions. Prediction from a missing picture fails.
-- Reference-only streams with explicit bottom field order counts can reorder up to 16 pending pictures. Use picture order count type 0 or type 1 with explicit deltas and equal top and bottom presentation times.
-- Single-slice CAVLC non-reference P pictures use picture order count type 0 without explicit bottom field counts. They share the next reference frame number and appear in increasing display order without entering the buffer.
+- Streams with explicit bottom field order counts can reorder up to 16 pending pictures. Use equal top and bottom presentation times and picture order count type 0. Reference-only streams also support type 1 with explicit deltas.
+- Single-slice CAVLC non-reference P pictures use picture order count type 0 and share the next reference frame number. With explicit bottom field counts, they can precede the latest reference in display order. Otherwise they must arrive in increasing display order.
 
 Progressive CAVLC reference P pictures also support constrained intra prediction.
 
@@ -174,9 +174,9 @@ Progressive CAVLC reference P pictures also support constrained intra prediction
 
 ### Non-reference B pictures
 
-For progressive streams, the decoder supports spatial and temporal direct prediction with CAVLC in Main, Extended and High profiles and with CABAC in Main and High profiles. Use picture order count type 0, at least two short-term reference slots, default reference list ordering for B slices, and unweighted, implicit, or explicit weighted biprediction. Explicit weights apply separately to luma, Cb, and Cr. A single-slice CAVLC P picture can precede the IDR in display order when it uses the IDR as its only reference. Mixed CABAC pictures containing B slices can become short-term references when they arrive in display order between pending anchors. Pictures made entirely of reference B slices and hierarchical B prediction remain unsupported.
+For progressive streams, the decoder supports spatial and temporal direct prediction with CAVLC in Main, Extended and High profiles and with CABAC in Main and High profiles. Use picture order count type 0, at least two short-term reference slots, default reference list ordering for B slices, and unweighted, implicit, or explicit weighted biprediction. Explicit weights apply separately to luma, Cb, and Cr. A single-slice CAVLC P picture can precede the IDR in display order when it uses the IDR as its only reference. Mixed CABAC pictures containing B slices can become short-term references when they arrive in display order between pending anchors. The hierarchical mode below also accepts pictures made entirely of reference B slices.
 
-The decoder can hold up to two future reference pictures for display. B pictures must arrive in increasing display order. Each partition can use one reference list or the rounded average of both predictions. Temporal direct prediction scales the colocated motion vector using the distances between pictures. The decoder drains pending pictures at IDR boundaries and at the end of the stream.
+With default B lists and no explicit bottom field counts, the decoder can hold up to two future reference pictures for display. B pictures must arrive in increasing display order. Each partition can use one reference list or the rounded average of both predictions. Temporal direct prediction scales the colocated motion vector using the distances between pictures. The decoder drains pending pictures at IDR boundaries and at the end of the stream.
 
 This example compares a multi-slice CABAC stream with temporal direct prediction against FFmpeg.
 
@@ -188,11 +188,17 @@ ffmpeg -v error -f lavfi -i testsrc2=s=320x180:r=48:d=1 \
 ffmpeg -v error -i temporal.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvideo - | cmp temporal.yuv -
 ```
 
+### Hierarchical B pictures
+
+Progressive Main profile CAVLC streams can use B pictures as short-term references. Use one slice per picture, picture order count type 0, explicit zero bottom field deltas, and at least two reference slots. B pictures require spatial direct prediction, unweighted prediction, and one active entry in each list. Either list can select a different short-term picture. Reference B pictures use sliding-window marking. I and P pictures can also remove short-term references explicitly.
+
+This mode queues up to 16 pictures for display independently of reference eviction. It retains motion information for spatial direct prediction when a later B picture references a previous B picture.
+
 ### Complementary fields and PAFF
 
 Picture-adaptive frame/field coding (PAFF) lets a stream switch between full frames and complementary fields. Use Main profile, picture order count type 0, default reference lists, and one to eight short-term reference frames. Each MP4 sample carries a frame or a single field. Fields must arrive top first, share a frame number, and advance in display order.
 
-CAVLC supports I and P references, single-slice leading non-reference P pictures, and temporal direct B pictures. Switching between frames and fields requires CAVLC and picture order count type 0.
+Both CAVLC and CABAC support I and P references, single-slice leading non-reference P pictures, and temporal direct B pictures. Frame prediction interleaves the rows of each reference pair before sampling.
 
 For separate fields in Main and High profiles, both CAVLC and CABAC support I and P reference fields and unweighted B fields with multiple slices. Temporal direct prediction can use either of two pending reference pairs. Spatial direct prediction requires a field-coded future pair. High profile complementary fields may share a picture order count. Separate fields also support picture order count type 1 with a single positive reference offset per cycle.
 
