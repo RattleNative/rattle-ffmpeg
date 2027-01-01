@@ -66,6 +66,12 @@ pub fn expand_fields(frames: &[[usize;16];2], count: usize, bottom: bool) -> [[u
     lists
 }
 
+pub fn single_fields(bottom: bool) -> [[usize;16];2] {
+    let mut lists = expand_fields(&[[0usize;16];2],1,bottom);
+    lists[1].swap(0,1);
+    lists
+}
+
 impl Buffer {
     pub fn marked(&self) -> bool { self.names[0] != 0 }
 

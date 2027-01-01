@@ -29,6 +29,7 @@ def promote(stream, extension):
 
 def check_high(folder):
     check_progressive_order(folder)
+    check_single_pair(folder)
     check_scaling_lists(folder)
     check_interlaced(folder)
     for constrained in (0, 1):
@@ -459,3 +460,28 @@ def check_progressive_order(folder):
         compare_ordered_planes(folder / f'high-single-{spatial}.mp4', single+direct(0, spatial),
                                bytes([40])*384+bytes([200])*768)
     reject_packet(folder, single+direct(0), 'duplicate single-reference B order', direct(0))
+
+
+def check_single_pair(folder, mbaff=False):
+    sps = bytes([100, 0, 30])+pack(ue(0)+ue(1)+ue(0)*2+'00'+ue(0)*3+ue(1)+'0'+ue(0)*2+f'0{int(mbaff)}1001')
+    pps = pack(ue(0)*2+'00'+ue(0)*3+'000'+ue(0)*3+'1001')
+    prefix = nal(0x67, sps)+nal(0x68, pps)
+
+    def pcm(n, bottom, value):
+        idr = n == 0 and not bottom
+        header = ue(0)+ue(7)+ue(0)+f'{n:04b}1{bottom}'+(ue(0) if idr else '')
+        header += f'{3*n:04b}'+('00' if idr else '0')+se(0)+ue(1)+ue(25)
+        return nal(0x65 if idr else 0x41, pack(header)+bytes([value])*384+b'\x80')
+
+    def direct(bottom, poc):
+        header = ue(0)+ue(6)+ue(0)+f'00101{bottom}{poc:04b}'
+        return nal(1, pack(header+'0000'+se(0)+ue(1)+ue(1)+'1'))
+
+    def rows(a, b):
+        return b''.join((bytes([a])*s+bytes([b])*s)*s for s in (16, 8, 8))
+
+    anchors = prefix+pcm(0, 0, 40)+pcm(0, 1, 80)+pcm(1, 0, 120)+pcm(1, 1, 160)
+    data = anchors+direct(0, 1)+direct(1, 1)+direct(0, 2)+direct(1, 2)
+    compare_ordered_planes(folder / f'high-single-pair-{mbaff}.mp4', data,
+                           rows(40, 80)+rows(140, 140)*2+rows(120, 160))
+    reject_packet(folder, anchors+direct(0, 1), 'duplicate B field parity', direct(0, 1))

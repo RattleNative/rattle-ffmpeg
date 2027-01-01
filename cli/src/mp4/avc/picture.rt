@@ -755,7 +755,7 @@ impl Picture {
         let kind = bits.ue()?;
         let is_b = matches!(kind,1 | 6);
         if is_b {
-            if self.params.bipred != 0 || self.buffer.count() < 4 { return None; }
+            if self.params.bipred != 0 || (self.buffer.count() < 4 && !self.single_anchor()) { return None; }
         } else if !matches!(kind,0 | 5) || self.params.weighted || self.buffer.count() != 2 { return None; }
         if bits.ue()? != self.params.pps || Some(bits.take(self.frame_bits)?) != self.next_frame { return None; }
         let field = bits.take(1)? != 0;
@@ -798,8 +798,9 @@ impl Picture {
         let bottom = parity == Some(true);
         let field = parity.is_some();
         let is_b = slice.kind == 1;
-        let future = if is_b && behind > self.distances[3] { 2usize } else { 1usize };
-        if is_b && (future > self.pending || self.buffer.count() <= 2*future ||
+        let single = self.single_anchor() && is_b;
+        let future = if is_b && !single && behind > self.distances[3] { 2usize } else { 1usize };
+        if is_b && (future > self.pending || (!single && self.buffer.count() <= 2*future) ||
                     behind >= self.distances[2*future] || (bottom && future != self.pending)) { return None; }
         let frames = if field { None } else { Some(self.buffer.woven(self.width)?) };
         let source = if let Some(view) = &frames { view } else { &self.buffer };
@@ -814,7 +815,21 @@ impl Picture {
                 slices.push(other);
             }
             let paired = self.paired[future-1];
-            let (mapped,scales,selected) = if self.extended_fields() {
+            let (mapped,scales,selected) = if single {
+                // The only pair has equal order counts. Swap list 1's
+                // fields because both lists initially have the same order.
+                if !field || !paired || self.distances[1] != 0 { return None; }
+                for item in slices.iter() {
+                    if item.active != [1,1] { return None; }
+                }
+                let lists = super::dpb::single_fields(bottom);
+                let src = if bottom { &self.colocated } else { &self.older_motion };
+                let mut grid = Vec::new();
+                for item in src.iter() {
+                    grid.push((item.0,item.1,(item.2&128)|1));
+                }
+                (grid,[256i64;17],Some(lists))
+            } else if self.extended_fields() {
                 let (lists,short) = self.buffer.field_lists(bottom);
                 let src = if lists[1][0] == 0 { &self.older_motion } else { &self.colocated };
                 let (grid,factors) = super::paff::marked(src,&self.distances,behind,&lists,short,source.count());
