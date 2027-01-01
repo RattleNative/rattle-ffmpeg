@@ -3,7 +3,7 @@ import os
 import re
 import subprocess
 
-from avc_decode import command, compare_motion, nal, pack, reference, se, ue
+from avc_decode import command, compare_motion, compare_ordered_planes, nal, pack, reference, reject_packet, se, ue
 
 
 def promote(stream, extension):
@@ -28,6 +28,7 @@ def promote(stream, extension):
 
 
 def check_high(folder):
+    check_progressive_order(folder)
     check_scaling_lists(folder)
     check_interlaced(folder)
     for constrained in (0, 1):
@@ -425,3 +426,27 @@ def check_mbaff_slices(folder, constrained):
         bad.write_bytes(data)
         result = subprocess.run(command(bad), capture_output=True, timeout=10)
         assert result.returncode == 1 and not result.stdout
+
+
+def check_progressive_order(folder):
+    # High profile frame slices may explicitly signal equal field order.
+    sps = bytes([100, 0, 30])+pack(ue(0)+ue(1)+ue(0)*2+'00'+ue(0)*3+ue(2)+'0'+ue(0)*2+'11001')
+    pps = pack(ue(0)*2+'01'+ue(0)*3+'000'+ue(0)*3+'1001')
+    prefix = nal(0x67, sps)+nal(0x68, pps)
+
+    def pcm(n, value, delta=0):
+        header = ue(0)+ue(7)+ue(0)+f'{n:04b}'+(ue(0) if n == 0 else '')
+        header += f'{4*n:04b}'+se(delta)+('00' if n == 0 else '0')+se(0)+ue(1)+ue(25)
+        return nal(0x65 if n == 0 else 0x41, pack(header)+bytes([value])*384+b'\x80')
+
+    def direct(delta):
+        header = ue(0)+ue(6)+ue(0)+'00100010'+se(delta)
+        return nal(1, pack(header+'1000'+se(0)+ue(1)+ue(1)+'1'))
+
+    first = prefix+pcm(0, 40)
+    anchors = first+pcm(1, 200)
+    compare_ordered_planes(folder / 'high-equal-order.mp4', anchors+direct(0),
+                           b''.join(bytes([v])*384 for v in (40, 120, 200)))
+    for delta in (-1, 1):
+        reject_packet(folder, first, 'unequal progressive High anchor order', pcm(1, 200, delta))
+        reject_packet(folder, anchors, 'unequal progressive High B order', direct(delta))

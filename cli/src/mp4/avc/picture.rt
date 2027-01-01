@@ -162,7 +162,7 @@ fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool,
     let cabac = p.take(1)? == 1;
     let bottom_delta = p.take(1)? != 0;
     if cabac && profile != 77 && profile != 100 { return None; }
-    if (bottom_delta && !interlaced && profile != 66 && (profile != 77 || cabac)) || p.ue()? != 0 { return None; }
+    if (bottom_delta && !interlaced && profile != 66 && profile != 100 && (profile != 77 || cabac)) || p.ue()? != 0 { return None; }
     let default_refs = p.ue()? + 1;
     let backward_refs = p.ue()?+1;
     if default_refs > 32 || backward_refs > 32 { return None; }
@@ -956,6 +956,7 @@ impl Picture {
         let poc = bits.take(self.poc_bits)?;
         let distance = if baseline { (poc+modulus-self.current_poc)%modulus }
                        else { (self.current_poc+modulus-poc)%modulus };
+        if !baseline && self.params.bottom_delta && bits.se()? != 0 { return None; }
         let queued = baseline && self.params.bottom_delta;
         if queued {
             if self.queued.is_empty() || bits.se()? != 0 { return None; }
@@ -1074,6 +1075,7 @@ impl Picture {
             if bits.ue()? != self.params.pps ||
                Some(bits.take(self.frame_bits)?) != self.next_frame { return None; }
             let order = bits.take(self.poc_bits)?;
+            if self.params.bottom_delta && bits.se()? != 0 { return None; }
             if !slices.is_empty() && order != poc { return None; }
             poc = order;
             let spatial = kind == 1 && bits.take(1)? != 0;
@@ -1209,6 +1211,9 @@ impl Picture {
         let delta = if self.mbaff { self.mbaff_delta(bits)? }
                     else if (self.poc_delta && !self.fields) || (whole && self.params.bottom_delta && (self.poc_bits != 0 || self.poc_delta)) { bits.se()? }
                     else { 0i64 };
+        if self.profile == 100 && !self.fields && !self.mbaff && self.params.bottom_delta {
+            if self.poc_bits == 0 || bits.se()? != 0 { return None; }
+        }
         if whole && delta != 0 && (self.cycle.is_some() || delta != 1) { return None; }
         if self.queued_output() {
             // Both fields must describe the same progressive presentation time.
