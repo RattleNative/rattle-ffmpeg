@@ -125,6 +125,7 @@ def check_decode(folder):
     check_mbaff_x264(folder)
     check_mbaff_inter(folder)
     check_mbaff_order(folder)
+    check_mbaff_cycle(folder)
     check_mbaff_initial_fields(folder)
     check_reference_window(folder)
     check_adaptive_marking(folder)
@@ -2056,3 +2057,31 @@ def check_pair_marking(folder):
     reject_packet(folder, anchors, 'B field index exceeds reference list',
                   long_field(0, 6), long_field(1, 4))
     print('Long-term field parity and woven reference frames match known planes')
+
+
+def check_mbaff_cycle(folder):
+    cycle = ue(1)+'0'+se(-2)+se(1)+ue(1)+se(6)
+    sps = bytes([77, 0x40, 30])+pack(ue(0)*2+cycle+ue(3)+'0'+ue(0)*2+'011001')
+    pps = pack(ue(0)*2+'01'+ue(0)*3+'000'+ue(0)*3+'1001')
+    prefix = nal(0x67, sps)+nal(0x68, pps)
+
+    def pcm(n, value, marking='0'):
+        header = ue(0)+ue(7)+ue(0)+f'{n%16:04b}0'
+        header += (ue(0) if n == 0 else '')+se(0)*2+('00' if n == 0 else marking)
+        header += se(0)+ue(1)+'0'+ue(25)
+        block = bytes([value])*384
+        return nal(0x65 if n == 0 else 0x41, pack(header)+block+pack(ue(25))+block+b'\x80')
+
+    def direct(n, delta):
+        header = ue(0)+ue(6)+ue(0)+f'{n%16:04b}0'+se(delta)+se(0)
+        return nal(1, pack(header+'0000'+se(0)+ue(1)+ue(2)+'1'))
+
+    # Two B pictures per interval, including when the four-bit frame number wraps.
+    stream = prefix+pcm(0, 30)
+    expected = bytes([30])*768
+    for n in range(1, 18):
+        value = 30+10*n
+        stream += pcm(n, value)+direct(n+1, -2)+direct(n+1, 0)
+        expected += bytes([value-5])*1536+bytes([value])*768
+    compare_ordered_planes(folder / 'mbaff-cycle.mp4', stream, expected)
+    reject_packet(folder, stream, 'duplicate MBAFF order count', direct(18, 0))

@@ -106,7 +106,7 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     // Separate fields use one DPB entry per field. MBAFF stores full frames.
     let extended = profile == 88 && fields && cycle.is_some();
     if interlaced && ((profile != 77 && profile != 100 && !extended) ||
-                      (poc_bits == 0 && (mbaff || cycle.is_none())) ||
+                      (poc_bits == 0 && cycle.is_none()) ||
                       (fields && (refs == 0 || refs > 8))) {
         return None;
     }
@@ -285,6 +285,15 @@ impl Picture {
         bits.take(self.poc_bits)
     }
 
+    // Type 1 frames inherit the sequence's field offset. The second
+    // slice delta adjusts it independently of the top field order.
+    fn mbaff_delta(&self, bits: &mut Bits) -> Option<i64> {
+        if bits.bottom_field.is_some() { return Some(0); }
+        let base = if self.cycle.is_some() { self.field_offset } else { 0i64 };
+        let delta = if self.params.bottom_delta && (self.poc_bits != 0 || self.poc_delta) { bits.se()? } else { 0i64 };
+        Some(base+delta)
+    }
+
     fn extended_fields(&self) -> bool {
         self.fields && self.profile == 88
     }
@@ -311,7 +320,7 @@ impl Picture {
         }
         self.colocated.clear();
         // Accumulate distances across POC wraps, keeping one entry per DPB slot.
-        let modulus = 1usize << self.poc_bits;
+        let modulus = self.field_modulus();
         let gap = (self.current_poc+modulus-previous)%modulus;
         self.displayed = if h.idr { modulus/2+1 } else { self.displayed+gap };
         for i in 1..16 {
@@ -849,10 +858,11 @@ impl Picture {
                bottom != !self.pending_field.is_empty() { return None; }
             bits.bottom_field = Some(bottom);
         } else if !self.pending_field.is_empty() { return None; }
-        let poc = bits.take(self.poc_bits)?;
-        let delta = if !field && self.params.bottom_delta { bits.se()? } else { 0i64 };
+        let bottom = bits.bottom_field == Some(true);
+        let poc = self.field_order(&mut bits,self.next_frame?,bottom)?;
+        let delta = self.mbaff_delta(&mut bits)?;
         if delta < -1 || delta > 1 { return None; }
-        let modulus = 1usize << self.poc_bits;
+        let modulus = self.field_modulus();
         let behind = (self.current_poc+modulus-poc)%modulus;
         if behind == 0 || behind > modulus/2 || behind >= self.displayed { return None; }
         let temporal = is_b && bits.take(1)? == 0;
@@ -1161,6 +1171,7 @@ impl Picture {
             if matches!(slice,0 | 5) && self.params.weighted { return None; }
             if bits.take(1)? != 0 {
                 let bottom = bits.take(1)? != 0;
+                if self.cycle.is_some() { return None; }
                 if let Some(first) = self.mb_first_bottom {
                     if idr || bottom == first { return None; }
                 } else if self.max_refs == 0 || (!idr && (self.max_refs > 8 || bottom)) { return None; }
@@ -1173,7 +1184,7 @@ impl Picture {
         let mut order = [0usize;16];
         let id = if idr { bits.ue()? } else { 0usize };
         if id > 65535 { return None; }
-        let poc = if self.fields { self.field_order(bits,frame,self.bottom)? } else { bits.take(self.poc_bits)? };
+        let poc = if self.fields || self.mbaff { self.field_order(bits,frame,self.bottom)? } else { bits.take(self.poc_bits)? };
         if self.baseline_gap != 0 && !idr {
             let modulus = 1usize << self.poc_bits;
             let gap = (poc+modulus-self.current_poc)%modulus;
@@ -1184,7 +1195,9 @@ impl Picture {
             let distance = (poc+modulus-self.current_poc)%modulus;
             if (distance == 0 && !(self.bottom && self.profile == 100)) || distance > modulus/2 { return None; }
         }
-        let delta = if (self.poc_delta && !self.fields) || ((self.mbaff || whole) && bits.bottom_field.is_none() && self.params.bottom_delta && (self.poc_bits != 0 || self.poc_delta)) { bits.se()? } else { 0i64 };
+        let delta = if self.mbaff { self.mbaff_delta(bits)? }
+                    else if (self.poc_delta && !self.fields) || (whole && self.params.bottom_delta && (self.poc_bits != 0 || self.poc_delta)) { bits.se()? }
+                    else { 0i64 };
         if whole && delta != 0 { return None; }
         if self.queued_output() {
             // Both fields must describe the same progressive presentation time.
@@ -1274,7 +1287,6 @@ impl Picture {
         let size = self.width * self.height;
         if self.mbaff {
             self.mb_motion.clear();
-            if idr { self.displayed = (1usize << (self.poc_bits-1))+1; }
             if inter {
                 let mut next = super::intra::zeros(size*3/2);
                 super::mbaff::decode(&mut bits,&mut next,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
