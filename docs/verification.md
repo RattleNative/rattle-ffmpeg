@@ -1,14 +1,16 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `725d901` with a fixed subset of 114 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main, Extended, and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `a0ed55d` with a fixed subset of 126 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main, Extended, and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 114 | 11,919 |
+| Complete byte match and upstream checksum match | 126 | 12,279 |
 | Rejected before successful completion | 0 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/4f3fe26/docs/fate-h264.json) credited 113 streams and 11,861 frames. All 113 retained their decoded SHA-256 digests. MR9_BT_B adds 58 frames with type 1 picture order, MBAFF coding, and adaptive reference marking. It was the last outstanding stream in the extended comparison.
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/70b3900/docs/fate-h264.json) credited 114 streams and 11,919 frames. All 114 retained their decoded SHA-256 digests. The 12 Motorola `.26l` streams add 360 frames across frame, field, MBAFF, and PAFF coding. The harness uses the checksum names from [FFmpeg n7.1's H.264 test definitions](https://github.com/FFmpeg/FFmpeg/blob/n7.1/tests/fate/h264.mak). Eight full streams use the entropy coder in the checksum name. The four level-specific streams keep their filename stems.
+
+Both PAFF streams signal a one-tick difference between the fields of a full frame. The CABAC stream uses temporal direct prediction and the CAVLC stream uses spatial direct prediction. Handcrafted fixtures check that spatial prediction rounds the average of 40 and 201 to 121 with either a future frame or a future field pair. The decoder rejects inconsistent offsets across slices and offsets outside the supported range.
 
 A 52-frame fixture inserts two B pictures between consecutive anchors across a four-bit frame number wrap. Every B picture must equal the midpoint of its anchors. A second fixture promotes the IDR to long-term index 0, evicts a newer short-term frame, and checks temporal prediction against sample values 40, 80, 120, 40, and 40 in display order. Negative cases cover a duplicate picture order count, an unallocated long-term index, a missing long-term reference, and an inactive temporal reference.
 
@@ -48,7 +50,7 @@ The CAPCM streams exercise CABAC I_PCM blocks and end-of-sequence markers. A sep
 
 ## Additional coverage
 
-The PAFF stream, `CVPA1_TOSHIBA_B.264`, contains 42 frames and 48 complementary field pairs. The decoder reconstructs all 90 pictures in display order, including leading P pictures and temporal direct B pictures. Two generated 19-frame streams check frame and field reference conversion with and without cropping across picture order count wraps. A six-frame test uses known sample levels to check rounded B prediction against both fields and frames. Five invalid or unsupported variants check field pairing, picture order, and rejection of spatial direct prediction in a full PAFF frame.
+The PAFF stream, `CVPA1_TOSHIBA_B.264`, contains 42 frames and 48 complementary field pairs. The decoder reconstructs all 90 pictures in display order, including leading P pictures and temporal direct B pictures. Two generated 19-frame streams check frame and field reference conversion with and without cropping across picture order count wraps. A six-frame test uses known sample levels to check rounded B prediction against both fields and frames. Negative cases cover incomplete field pairs, duplicate picture order counts, and B pictures outside the anchor interval.
 
 The two MBAFF streams `CVMA1_TOSHIBA_B` and `CVMANL1_TOSHIBA_B` start with two P pictures that follow the IDR in decode order and precede it in display order. Each ends with an end-of-stream NAL. A separate five-picture test checks the raw planes against known sample values for this ordering, a skipped top macroblock paired with a field-coded bottom macroblock, and a B picture averaging two references.
 
@@ -66,7 +68,7 @@ The generated tests also exercise both entropy modes with row-aligned slices, mi
 
 ## Reproduce the comparison
 
-Build from the repository root using the README instructions. The first comparison downloads about 48.6 MiB of media and reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
+Build from the repository root using the README instructions. The first comparison downloads about 53.9 MiB of media and reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
 
 ```sh
 ./build.sh
@@ -75,11 +77,11 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and exits successfully only when all 114 streams pass. The legacy `--regression` flag runs the same strict comparison.
+The last command writes `build/fate-h264.json` and exits successfully only when all 126 streams pass. The legacy `--regression` flag runs the same strict comparison.
 
 ### Extended comparison
 
-Run `python3 tests/fate_h264.py --extended` to include any [additional pinned samples](../tests/fate-h264-extra.sha256). The extra manifest is currently empty. Both commands checked the same 114 streams and produced identical reports. The extended command writes `build/fate-h264-extended.json`.
+Run `python3 tests/fate_h264.py --extended` to include any [additional pinned samples](../tests/fate-h264-extra.sha256). The extra manifest is currently empty. Both commands checked the same 126 streams and produced identical reports. The extended command writes `build/fate-h264-extended.json`.
 
 ## What counts as a pass
 

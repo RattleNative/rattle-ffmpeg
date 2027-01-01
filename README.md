@@ -198,11 +198,11 @@ This mode queues up to 16 pictures for display independently of reference evicti
 
 Picture-adaptive frame/field coding (PAFF) lets a stream switch between full frames and complementary fields. Use Main profile, picture order count type 0, default reference lists, and one to eight short-term reference frames. Each MP4 sample carries a frame or a single field. Fields must arrive top first, share a frame number, and advance in display order.
 
-Both CAVLC and CABAC support I and P references, single-slice leading non-reference P pictures, and temporal direct B pictures. Frame prediction interleaves the rows of each reference pair before sampling.
+Both CAVLC and CABAC support I and P references, single-slice leading non-reference P pictures, and spatial or temporal direct B pictures. Spatial direct B frames require 8x8 direct inference. The bottom field of a frame can share the top field’s picture order count or follow it by one. Frame prediction interleaves the rows of each reference pair before sampling.
 
 Extended profile PAFF supports CAVLC I and P references with picture order count type 1 and a single positive offset per cycle. Frames and top-first field pairs can share a reference buffer. List changes can select short-term and long-term references. Field commands that remove a short-term reference or promote it to a long-term index must cover both fields in the pair. Non-reference B fields support temporal direct prediction with one future field pair, default B reference lists, and unweighted prediction. Spatial direct prediction and full-frame B pictures remain unsupported in this mode.
 
-For separate fields in Main and High profiles, both CAVLC and CABAC support I and P reference fields and unweighted B fields with multiple slices. Temporal direct prediction can use either of two pending reference pairs. Spatial direct prediction requires a field-coded future pair. High profile complementary fields may share a picture order count. Separate fields also support picture order count type 1 with a single positive reference offset per cycle.
+For separate fields in Main and High profiles, both CAVLC and CABAC support I and P reference fields and unweighted B fields with multiple slices. Temporal direct prediction can use either of two pending reference pairs. Spatial direct prediction can use a future frame or a pair of fields. High profile complementary fields may share a picture order count. Separate fields also support picture order count type 1 with a single positive reference offset per cycle.
 
 The decoder adjusts chroma motion for opposite-parity references and filters each field separately. It interleaves the cropped top and bottom rows of each Y, U, and V plane without deinterlacing. It delays reference output so intervening pictures can appear in display order. A missing bottom field causes an error.
 
@@ -230,7 +230,7 @@ ffmpeg -v error -i mbaff.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvi
 
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **114 of 114 complete streams** in the pinned subset. All 11,919 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **126 of 126 complete streams** in the pinned subset. All 12,279 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 

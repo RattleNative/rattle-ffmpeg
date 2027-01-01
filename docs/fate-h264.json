@@ -1,10 +1,10 @@
 {
   "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
   "upstream": "n7.1",
-  "decoder_sha256": "c74541d99cbaf5c03060b644ca18ac22ac20bddfcf01553f7a724a326235d9ee",
-  "passed": 114,
-  "total": 114,
-  "passed_frames": 11919,
+  "decoder_sha256": "09d1c46ca9cb802d33c01a405a757854baf4b4cb71c3792b96df06f6e142e78d",
+  "passed": 126,
+  "total": 126,
+  "passed_frames": 12279,
   "cases": [
     {
       "sample": "AUD_MW_E.264",
@@ -284,6 +284,24 @@
       "matched_frames": 17,
       "status": "pass",
       "yuv_sha256": "23d354481f7f238c8d9a412b0d324a810d3328746023e71b86fc34cb5eae2343"
+    },
+    {
+      "sample": "CAMP_MOT_MBAFF_L30.26l",
+      "frames": 30,
+      "emitted_bytes": 15552000,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "02e7fde2be2fcaf4381c8abed5545ebe93e5b7acfbfd8d7a20a984dc67118df1"
+    },
+    {
+      "sample": "CAMP_MOT_MBAFF_L31.26l",
+      "frames": 30,
+      "emitted_bytes": 15552000,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "20417f880956ea83dc9300cac2c6b24dfdc90a68d66dec7713cded9175e39912"
     },
     {
       "sample": "CANL1_SVA_B.264",
@@ -590,6 +608,24 @@
       "matched_frames": 17,
       "status": "pass",
       "yuv_sha256": "e1aa0b370401b02971b5772b8f31e6a434bde415365f7d3d815ea4480dd23743"
+    },
+    {
+      "sample": "CVMP_MOT_FLD_L30_B.26l",
+      "frames": 30,
+      "emitted_bytes": 15552000,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "6f493392ad0922dda421e903de873c7710bd1c1ca0536efcdd879a728c3e62e4"
+    },
+    {
+      "sample": "CVMP_MOT_FRM_L31_B.26l",
+      "frames": 30,
+      "emitted_bytes": 15552000,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "095dc29e2205f16290b43420ade3a788ded76cb5056176a5a3e1b5cbd17b3293"
     },
     {
       "sample": "CVNLFI1_Sony_C.jsv",
@@ -1031,6 +1067,78 @@
       "matched_frames": 4,
       "status": "pass",
       "yuv_sha256": "ee3a8c3eb302c498127cadce72a09bcf7d972acb02bb37084cfbb169a27e4b10"
+    },
+    {
+      "sample": "camp_mot_fld0_full.26l",
+      "frames": 30,
+      "emitted_bytes": 15552000,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "f6fe3833c42825bbb7cc49bd3069efe3ee359c500a6d51b7249d7a45dce520a8"
+    },
+    {
+      "sample": "camp_mot_frm0_full.26l",
+      "frames": 30,
+      "emitted_bytes": 15552000,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "96f3cc64c2ff86993bb5a3217a75584ed76f8a524f226d8140c9f79b18ba3f7a"
+    },
+    {
+      "sample": "camp_mot_mbaff0_full.26l",
+      "frames": 30,
+      "emitted_bytes": 15552000,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "e8653769d35a699e02187393f81c65d3779ccf6b82bb679b58164e8650b87365"
+    },
+    {
+      "sample": "camp_mot_picaff0_full.26l",
+      "frames": 30,
+      "emitted_bytes": 15552000,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "ee951b0714811be993e98194d3bf44f445a180a2af3b18f45a94a9f6a7fe9a41"
+    },
+    {
+      "sample": "cvmp_mot_fld0_full_B.26l",
+      "frames": 30,
+      "emitted_bytes": 15552000,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "0e3160876d3295dddf50b6ae3138ae8d04f938a2715433c262eab2b2bf93c5d4"
+    },
+    {
+      "sample": "cvmp_mot_frm0_full_B.26l",
+      "frames": 30,
+      "emitted_bytes": 15552000,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "2afe3cc00b91c3387b809f6cd2595c35e2b88e595f3c14ed205126eab030e17a"
+    },
+    {
+      "sample": "cvmp_mot_mbaff0_full_B.26l",
+      "frames": 30,
+      "emitted_bytes": 15552000,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "efa0192396932944f6350b8c20f083f6816f894a5ad1b34c3aa0d72225af76a3"
+    },
+    {
+      "sample": "cvmp_mot_picaff0_full_B.26l",
+      "frames": 30,
+      "emitted_bytes": 15552000,
+      "exit_code": 0,
+      "matched_frames": 30,
+      "status": "pass",
+      "yuv_sha256": "d5fbeb6a91bcb6f520d17fab46bd50620690c969ee3a2d33aa3ace9e76d286f7"
     }
   ]
 }
