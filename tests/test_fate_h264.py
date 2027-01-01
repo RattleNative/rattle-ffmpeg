@@ -15,6 +15,12 @@ class ManifestTest(unittest.TestCase):
                 ('MR1_BT_A.h264', 'MR1_BT_A.h264', 'mr1_bt_a'),
                 ('cama1_vtc_c.avc', 'cama1_vtc_c.avc', 'cama1_vtc_c'),
                 ('CVWP2_TOSHIBA_E.264', 'CVWP2_TOSHIBA_E.264', 'cvwp2_toshiba_e'),
+                ('test8b43.264', 'FRext/test8b43.264', 'frext-alphaconformanceg'),
+                ('freh10.264', 'FRext/freh10.264', 'frext-bcrm_freh10'),
+                ('freh11.264', 'FRext/freh11.264', 'frext-brcm_freh11'),
+                ('FRExt3_Panasonic.avc', 'FRext/FRExt3_Panasonic.avc', 'frext-frext3_panasonic_d'),
+                ('HCAFR1_HHI.264', 'FRext/HCAFR1_HHI.264', 'frext-hcafr1_hhi_c'),
+                ('HPCAFL_BRCM_C.264', 'FRext/HPCAFL_BRCM_C.264', 'frext-hpcafl_bcrm_c'),
                 ('Freh1_B.264', 'FRext/Freh1_B.264', 'frext-freh1_b'),
                 ('FREXT02_JVC_C.264', 'FRext/FREXT02_JVC_C.264', 'frext-frext02_jvc_c')]:
             self.assertEqual(fate.upstream_url(sample), fate.BASE+source)

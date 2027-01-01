@@ -17,6 +17,44 @@ VERSION = 'n7.1'
 BASE = 'https://fate-suite.ffmpeg.org/h264-conformance/'
 REF = f'https://raw.githubusercontent.com/FFmpeg/FFmpeg/{VERSION}/tests/ref/fate/h264-conformance-'
 
+# Keep the case IDs and spelling from FFmpeg n7.1 tests/fate/h264.mak.
+FREXT_CASES = {
+    'FRExt1_Panasonic.avc': 'frext1_panasonic_c',
+    'FRExt2_Panasonic.avc': 'frext2_panasonic_b',
+    'FRExt3_Panasonic.avc': 'frext3_panasonic_d',
+    'FRExt4_Panasonic.avc': 'frext4_panasonic_a',
+    'FRExt_MMCO4_Sony_B.264': 'frext_mmco4_sony_b',
+    'HCAFF1_HHI.264': 'hcaff1_hhi_b',
+    'HCAFR1_HHI.264': 'hcafr1_hhi_c',
+    'HCAFR2_HHI.264': 'hcafr2_hhi_a',
+    'HCAFR3_HHI.264': 'hcafr3_hhi_a',
+    'HCAFR4_HHI.264': 'hcafr4_hhi_a',
+    'HCAMFF1_HHI.264': 'hcamff1_hhi_b',
+    'HPCADQ_BRCM_B.264': 'hpcadq_brcm_b',
+    'HPCAFLNL_BRCM_C.264': 'hpcaflnl_bcrm_c',
+    'HPCAFL_BRCM_C.264': 'hpcafl_bcrm_c',
+    'HPCALQ_BRCM_B.264': 'hpcalq_brcm_b',
+    'HPCAMAPALQ_BRCM_B.264': 'hpcamapalq_bcrm_b',
+    'HPCAMOLQ_BRCM_B.264': 'hpcamolq_brcm_b',
+    'HPCANL_BRCM_C.264': 'hpcanl_brcm_c',
+    'HPCAQ2LQ_BRCM_B.264': 'hpcaq2lq_brcm_b',
+    'HPCA_BRCM_C.264': 'hpca_brcm_c',
+    'HPCVFLNL_BRCM_A.264': 'hpcvflnl_bcrm_a',
+    'HPCVFL_BRCM_A.264': 'hpcvfl_bcrm_a',
+    'HPCVMOLQ_BRCM_B.264': 'hpcvmolq_brcm_b',
+    'HPCVNL_BRCM_A.264': 'hpcvnl_brcm_a',
+    'HPCV_BRCM_A.264': 'hpcv_brcm_a',
+    'freh10.264': 'bcrm_freh10',
+    'freh11.264': 'brcm_freh11',
+    'freh3.264': 'brcm_freh3',
+    'freh4.264': 'brcm_freh4',
+    'freh5.264': 'brcm_freh5',
+    'freh6.264': 'freh6',
+    'freh8.264': 'brcm_freh8',
+    'freh9.264': 'brcm_freh9',
+    'test8b43.264': 'alphaconformanceg',
+}
+
 
 def parse_manifest(text):
     entries = {}
@@ -37,9 +75,9 @@ def parse_manifest(text):
 
 def upstream_url(name):
     sample = name.removesuffix('.crc')
-    frext = sample.startswith(('Freh', 'FREXT'))
+    frext = sample in FREXT_CASES or sample.startswith(('Freh', 'FREXT'))
     if name.endswith('.crc'):
-        case = Path(sample).stem.lower()
+        case = FREXT_CASES.get(sample, Path(sample).stem.lower())
         # FATE names the full Motorola streams by entropy coder. Level
         # variants retain the original CAMP and CVMP filename prefixes.
         if sample.endswith('_full.26l'):
