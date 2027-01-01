@@ -1932,7 +1932,7 @@ def check_field_order_cycles(folder):
 
 
 def check_pair_marking(folder):
-    cycle = ue(1)+'0'+se(-2)+se(1)+ue(1)+se(2)
+    cycle = ue(1)+'0'+se(-2)+se(1)+ue(1)+se(6)
     sps = bytes([88, 0x60, 30])+pack(ue(0)+ue(12)+cycle+ue(3)+'0'+ue(0)*2+'001001')
     pps = pack(ue(0)*2+'01'+ue(0)*3+'000'+ue(0)*3+'1001')
     start = nal(0x67, sps)+nal(0x68, pps)
@@ -1975,4 +1975,17 @@ def check_pair_marking(folder):
                   pcm(1, 0, 120, ops(3, 1, 0, 3, 4, 0)), pcm(1, 1, 160))
     reject_packet(folder, pair, 'absent long-term field', skip(2, 2, 0), skip(2, 0, 1))
     reject_packet(folder, pair, 'absent long-term frame', skip(2, 1))
+
+    def direct(frame, bottom, spatial=0):
+        header = ue(0)+ue(6)+ue(0)+f'{frame:016b}1{bottom}'+se(0)
+        return nal(1, pack(header+f'{spatial}000'+se(0)+ue(1)+ue(1)+'1'))
+
+    # With only one short-term pair, both lists start out identical.
+    # Swapping the first two entries of list 1 averages opposite fields.
+    data = pair+direct(2, 0)+direct(2, 1)
+    data += pcm(2, 0, 200)+pcm(2, 1, 220)+direct(3, 0)+direct(3, 1)
+    expected = rows(40, 80)+rows(140, 140)+rows(120, 160)+rows(160, 190)+rows(200, 220)
+    compare_ordered_planes(folder / 'marked-b-fields.mp4', data, expected)
+    reject_packet(folder, pair, 'unsupported spatial B fields with marking',
+                  direct(2, 0, 1), direct(2, 1, 1))
     print('Long-term field parity and woven reference frames match known planes')

@@ -371,7 +371,30 @@ impl Buffer {
         fields.modify(bits,order,2*modulus)
     }
 
-    pub fn mark_pair(&mut self, ops: &[(usize,usize,usize)], modulus: usize, whole: bool) -> Option<()> {
+    // A single future pair leads list 1 and follows the short-term past
+    // in list 0. Both lists end with long-term pairs in index order.
+    pub fn field_lists(&self, bottom: bool) -> ([[usize;16];2],usize) {
+        let pairs = self.pairs();
+        let sorted = pairs.sorted(&pairs.names);
+        let mut short = 0usize;
+        while short < pairs.count && pairs.names[sorted[short]] < LONG { short += 1; }
+        let mut lists = [[0usize;16];2];
+        for i in 0..pairs.count {
+            for list in 0..2 {
+                let rank = if list == 0 && i < short { (i+1)%short } else { i };
+                let slot = 2*sorted[rank]+if bottom { 0 } else { 1 };
+                lists[list][2*i] = slot;
+                lists[list][2*i+1] = slot^1;
+            }
+        }
+        // With no short-term past, the initial lists are identical.
+        // Exchange the first two fields of list 1 before selecting motion.
+        if short == 1 { lists[1].swap(0,1); }
+        (lists,short*2)
+    }
+
+    pub fn mark_pair(&mut self, ops: &[(usize,usize,usize)], modulus: usize, whole: bool,
+                     ages: &mut [usize;16], motion: &mut [(i16,i16,u8)]) -> Option<()> {
         if self.count%2 != 0 {
             // The second field may establish the initial long-term limit.
             if ops.len() <= 1 { return Some(()); }
@@ -397,9 +420,23 @@ impl Buffer {
         self.names = view.names;
         self.long_limit = view.long_limit;
         self.count = 2*view.count;
+        let mut remap = [127u8;16];
         for j in 0..view.count {
-            self.slots[2*j] = self.slots[2*view.slots[j]];
-            self.slots[2*j+1] = self.slots[2*view.slots[j]+1];
+            let old = view.slots[j];
+            remap[2*old] = (2*j+2) as u8;
+            remap[2*old+1] = (2*j+3) as u8;
+            ages[2*j] = ages[2*old];
+            ages[2*j+1] = ages[2*old+1];
+            self.slots[2*j] = self.slots[2*old];
+            self.slots[2*j+1] = self.slots[2*old+1];
+        }
+        // The top field was decoded before marking. Its motion tags
+        // include two slots for the incoming pair.
+        if !whole {
+            for item in motion.iter_mut() {
+                let tag = (item.2&127) as usize;
+                if tag >= 2 { item.2 = remap[tag-2]; }
+            }
         }
         Some(())
     }

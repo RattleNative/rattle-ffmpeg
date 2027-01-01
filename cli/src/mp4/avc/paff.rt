@@ -84,12 +84,36 @@ pub fn scales(ages: &[usize;16], behind: usize, count: usize, field: Option<bool
     for n in 0..count {
         let slot = super::bidirectional::slot(0,n,count,pairs,field);
         let age = ages[if field.is_some() { slot } else { slot*2+1 }] as i64;
-        let td = (age-future).clamp(-128,127);
-        let tb = (age-behind as i64).clamp(-128,127);
-        result[n+1] = if td == 0 { 256 } else {
-            let tx = (16384+td.max(-td)/2)/td;
-            ((tb*tx+32)>>6).clamp(-1024,1023)
-        };
+        result[n+1] = temporal_scale(age,future,behind);
     }
     result
+}
+
+fn temporal_scale(age: i64, future: i64, behind: usize) -> i64 {
+    let td = (age-future).clamp(-128,127);
+    let tb = (age-behind as i64).clamp(-128,127);
+    if td == 0 { return 256; }
+    let tx = (16384+td.max(-td)/2)/td;
+    ((tb*tx+32)>>6).clamp(-1024,1023)
+}
+
+// Temporal direct prediction uses the list 0 position of the colocated
+// reference. Long-term references use unscaled forward motion.
+pub fn marked(src: &[(i16,i16,u8)], ages: &[usize;16], behind: usize, lists: &[[usize;16];2],
+              short: usize, count: usize) -> (Vec<(i16,i16,u8)>,[i64;17]) {
+    let mut positions = [127u8;128];
+    let mut factors = [256i64;17];
+    for n in 0..count {
+        let slot = lists[0][n];
+        positions[slot] = (n+1) as u8;
+        if n >= short { continue; }
+        let age = ages[slot] as i64;
+        factors[n+1] = temporal_scale(age,ages[lists[1][0]] as i64,behind);
+    }
+    let mut grid = Vec::new();
+    for item in src.iter() {
+        let tag = (item.2&127) as usize;
+        grid.push((item.0,item.1,if tag == 0 { 0 } else { positions[tag] }));
+    }
+    (grid,factors)
 }
