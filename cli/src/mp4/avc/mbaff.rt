@@ -36,6 +36,7 @@ struct Block {
     member: usize,
     cols: usize,
     field: bool,
+    first_row: bool,
 }
 
 impl Block {
@@ -52,9 +53,13 @@ impl Block {
         1+left as usize+right as usize
     }
 
+    fn has_top(&self) -> bool {
+        !self.first_row || (!self.field && self.member == 1)
+    }
+
     fn local(&self, side: usize) -> (usize,usize,usize) {
-        let (x,y,step) = self.origin(side);
-        (if x > 0 { side } else { 0 },if y >= step { side } else { 0 },self.columns()*side)
+        let (x,_,_) = self.origin(side);
+        (if x > 0 { side } else { 0 },if self.has_top() { side } else { 0 },self.columns()*side)
     }
 
     // Stage the left column, top row, and corner for the existing predictors.
@@ -193,7 +198,7 @@ impl Block {
         let (x,y,step) = self.origin(16);
         let mut ctx = 0usize;
         if x != 0 { ctx += (flags[grid_index(fields,self.cols,16,x-1,y)/16] as usize>>bit)&1; }
-        if y >= step { ctx += (flags[grid_index(fields,self.cols,16,x,y-step)/16] as usize>>bit)&1; }
+        if self.has_top() { ctx += (flags[grid_index(fields,self.cols,16,x,y-step)/16] as usize>>bit)&1; }
         ctx
     }
 
@@ -309,9 +314,18 @@ impl Block {
     }
 }
 
+#[derive(Drop)]
+pub struct Slice {
+    pub first: usize,
+    pub bits: Bits,
+    pub qp: i64,
+    pub init: usize,
+}
+
 pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
               offset: i64, filter: bool, a: i64, b: i64, buffer: Option<&Buffer>,
-              active: [usize;2], colocated: &mut Vec<(i16,i16,u8)>, anchor_delta: Option<i64>, future: usize, scales: &[[i64;33]], init: Option<usize>) -> Option<()> {
+              active: [usize;2], colocated: &mut Vec<(i16,i16,u8)>, anchor_delta: Option<i64>, future: usize, scales: &[[i64;33]], init: Option<usize>,
+              extra: &mut [Slice]) -> Option<()> {
     let size = pixels.len()/3*2;
     let (y,chroma) = pixels.split_at_mut(size);
     let (u,v) = chroma.split_at_mut(size/4);
@@ -336,12 +350,6 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
         if anchor_delta.is_some() { colocated.resize(size/16,(0i16,0i16,0u8)); }
     }
     let cols = width/16;
-    let mut decoder = if let Some(idc) = init {
-        if inter { Some(cabac::start_inter(bits,qp,idc)?) } else { Some(cabac::start(bits,qp)?) }
-    } else { None };
-    let mut bank = if let Some(idc) = init { cabac::field_bank(qp,if inter { idc+1 } else { 0 }) }
-                   else { [0usize;146] };
-    let mut field_mode = false;
     let mut entropy = arithmetic::history(if init.is_some() { size/256 } else { 0 },false);
     let mut local = arithmetic::history(if init.is_some() { 6 } else { 0 },false);
     let mut flags = intra::zeros(if init.is_some() && inter { size/256 } else { 0 });
@@ -354,146 +362,167 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
         }
     }
     let skip_base = if lists == 1 { 11usize } else { 24usize };
-    let mut prev = 0usize;
-    let mut run = if inter && init.is_none() { bits.ue()? } else { 0usize };
-    for pair in 0..fields.len() {
-        // A skipped first member takes the second member's flag. Two skips
-        // inherit the left pair's mode, then the pair above, then frame mode.
-        let inferred = if pair%cols > 0 { fields[pair-1] } else if pair >= cols { fields[pair-cols] } else { 0u8 };
-        fields[pair] = inferred;
-        let mut skipped = [false;2];
-        if inter {
-            if let Some(dec) = &mut decoder {
-                // Read the second skip flag early only if the first member
-                // is skipped. The field flag then belongs to the second.
-                for member in 0..2 {
-                    let mb = Block { pair, member, cols, field: inferred != 0 };
-                    skipped[member] = dec.bin(bits,skip_base+mb.context(&fields,&flags,0))? != 0;
-                    if !skipped[member] { break; }
-                }
-            }
-        }
-        fields[pair] = if skipped[1] { inferred } else if let Some(dec) = &mut decoder {
-            let left = if pair%cols > 0 { fields[pair-1] } else { 0u8 };
-            let top = if pair >= cols { fields[pair-cols] } else { 0u8 };
-            dec.bin(bits,70+(left+top) as usize)? as u8
-        } else if run < 2 { bits.take(1)? as u8 }
-                       else { inferred };
-        let field = fields[pair] != 0;
-        if let Some(dec) = &mut decoder {
-            if field != field_mode { dec.swap_bank(&mut bank); field_mode = field; }
-        }
-        for member in 0..2 {
-            let block = Block { pair, member, cols, field };
-            bits.bottom_field = if field { Some(member == 1) } else { None };
-            block.neighbors(y,&mut luma,16);
-            block.neighbors(u,&mut cb,8);
-            block.neighbors(v,&mut cr,8);
-            if init.is_none() {
-                block.load_grid(&fields,&history.modes,&mut ctx.modes,16,2);
-                block.load_grid(&fields,&history.y,&mut ctx.y,16,0);
-                block.load_grid(&fields,&history.u,&mut ctx.u,8,0);
-                block.load_grid(&fields,&history.v,&mut ctx.v,8,0);
-            }
-            let (x,top,stride) = block.local(16);
-            let index = pair*2+member;
-            if run > size/256-index { return None; }
-            let mut skip = run > 0;
-            let kind = if let Some(dec) = &mut decoder {
-                if !inter { 0usize } else {
-                    skip = if member == 1 && !skipped[0] {
-                        dec.bin(bits,skip_base+block.context(&fields,&flags,0))? != 0
-                    } else { skipped[member] };
-                    let mode = if skip { 0usize } else if lists == 1 { super::predicted::kind(dec,bits)? }
-                               else { dec.b_kind(bits,block.context(&fields,&flags,1))? };
-                    flags[index] = if skip { 0 } else if mode == 0 { 1 } else { 3 };
-                    mode
-                }
-            } else if skip { run -= 1; 0usize } else { bits.ue()? };
-            let base = if !inter { 0usize } else if lists == 1 { 5usize } else { 23usize };
-            let (tx,ty,pitch) = block.local(4);
-            let mut allow8 = false;
-            if kind >= base {
-                if inter {
-                    for list in 0..lists { motion::fill(&mut tiles[list],pitch,tx,ty,4,4,(0,0,1)); }
-                }
-            } else if let Some(source) = buffer {
-                if init.is_some() {
-                    for list in 0..lists { block.load_diffs(&fields,&delta[list],&mut diffs[list]); }
-                }
-                let row = if scales.is_empty() { &[][..] } else {
-                    let mode = if field { member+1 } else { 0usize };
-                    let length = 1+(source.count()-future)*(if field { 2usize } else { 1usize });
-                    &scales[mode][..length]
-                };
-                allow8 = block.read_motion(bits,kind,skip,&active,&fields,&vectors,&mut tiles,colocated,
-                                           &mut mapped,row,&mut decoder,&mut diffs)?;
-                block.predict(source,&tiles,lists,future,&mut luma,&mut cb,&mut cr)?;
-                if init.is_some() {
-                    for list in 0..lists {
-                        for j in 0..4 {
-                            let at = (ty+j)*pitch+tx;
-                            let dst = index*16+j*4;
-                            delta[list][dst..dst+4].copy_from_slice(&diffs[list][at..at+4]);
-                        }
+    // Prediction and entropy restart at each slice. Keep the full picture
+    // grids for motion references and deblocking across slice boundaries.
+    let mut start = 0usize;
+    for slice in 0..=extra.len() {
+        let end = if slice == extra.len() { fields.len() } else { extra[slice].first };
+        if end <= start || end > fields.len() || end%cols != 0 { return None; }
+        let init = if slice == 0 { init } else {
+            let part = &mut extra[slice-1];
+            core::mem::swap(bits,&mut part.bits);
+            qp = part.qp;
+            if init.is_some() { Some(part.init) } else { None }
+        };
+        let mut decoder = if let Some(idc) = init {
+            if inter { Some(cabac::start_inter(bits,qp,idc)?) } else { Some(cabac::start(bits,qp)?) }
+        } else { None };
+        let mut bank = if let Some(idc) = init { cabac::field_bank(qp,if inter { idc+1 } else { 0 }) }
+                       else { [0usize;146] };
+        let mut field_mode = false;
+        let mut prev = 0usize;
+        let mut run = if inter && init.is_none() { bits.ue()? } else { 0usize };
+        for pair in start..end {
+            let first_row = pair < start+cols;
+            // A skipped first member takes the second member's flag. Two skips
+            // inherit the left pair's mode, then the pair above, then frame mode.
+            let inferred = if pair%cols > 0 { fields[pair-1] } else if !first_row { fields[pair-cols] } else { 0u8 };
+            fields[pair] = inferred;
+            let mut skipped = [false;2];
+            if inter {
+                if let Some(dec) = &mut decoder {
+                    // Read the second skip flag early only if the first member
+                    // is skipped. The field flag then belongs to the second.
+                    for member in 0..2 {
+                        let mb = Block { pair, member, cols, first_row, field: inferred != 0 };
+                        skipped[member] = dec.bin(bits,skip_base+mb.context(&fields,&flags,0))? != 0;
+                        if !skipped[member] { break; }
                     }
                 }
             }
-            if skip {
-                prev = 0;
-                quantizers.push(qp as u8);
-            } else if let Some(dec) = &mut decoder {
-                block.load_cabac(&fields,&entropy,&mut local);
-                let at = (top/16)*(stride/16)+x/16;
-                let suffix = if !inter { 0usize } else if lists == 1 { 17usize } else { 32usize };
-                let result = arithmetic::residual(dec,bits,&mut local,&mut luma,&mut cb,&mut cr,stride,
-                                                  at,0,kind<base,suffix,qp,prev,offset,allow8)?;
-                qp = result.0;
-                prev = result.1;
-                quantizers.push(result.2);
-                block.save_cabac(&mut entropy,&local);
-            } else if kind >= base {
-                quantizers.push(picture::intra_block(bits,kind-base,&mut luma,&mut cb,&mut cr,stride,
-                                                      x/16,top/16,&mut qp,offset,&mut ctx)?);
-            } else {
-                let eight = ctx.inter(bits,&mut luma,&mut cb,&mut cr,stride,x,top,&mut qp,offset,allow8)?;
-                quantizers.push(deblock::mark(qp,eight));
+            fields[pair] = if skipped[1] { inferred } else if let Some(dec) = &mut decoder {
+                let left = if pair%cols > 0 { fields[pair-1] } else { 0u8 };
+                let top = if !first_row { fields[pair-cols] } else { 0u8 };
+                dec.bin(bits,70+(left+top) as usize)? as u8
+            } else if run < 2 { bits.take(1)? as u8 }
+                           else { inferred };
+            let field = fields[pair] != 0;
+            if let Some(dec) = &mut decoder {
+                if field != field_mode { dec.swap_bank(&mut bank); field_mode = field; }
             }
-            if inter {
-                for list in 0..lists {
-                    for j in 0..4 {
-                        for i in 0..4 {
-                            let at = index*16+j*4+i;
-                            let mv = tiles[list][(ty+j)*pitch+tx+i];
-                            vectors[list][at] = mv;
-                            if let Some(delta) = anchor_delta {
-                                // Low six bits hold the one-based P reference index (zero for intra).
-                                // The high bits mark field coding and the closest future field.
-                                let slot = if mv.2 < 2 { 0u8 } else { mv.2-1 };
-                                let parity = if delta <= 0 { 128u8 } else { 0u8 };
-                                let tag = slot | (fields[pair] << 6) | parity;
-                                colocated[at] = (mv.0 as i16,mv.1 as i16,tag);
+            for member in 0..2 {
+                let block = Block { pair, member, cols, first_row, field };
+                bits.bottom_field = if field { Some(member == 1) } else { None };
+                block.neighbors(y,&mut luma,16);
+                block.neighbors(u,&mut cb,8);
+                block.neighbors(v,&mut cr,8);
+                if init.is_none() {
+                    block.load_grid(&fields,&history.modes,&mut ctx.modes,16,2);
+                    block.load_grid(&fields,&history.y,&mut ctx.y,16,0);
+                    block.load_grid(&fields,&history.u,&mut ctx.u,8,0);
+                    block.load_grid(&fields,&history.v,&mut ctx.v,8,0);
+                }
+                let (x,top,stride) = block.local(16);
+                let index = pair*2+member;
+                if run > end*2-index { return None; }
+                let mut skip = run > 0;
+                let kind = if let Some(dec) = &mut decoder {
+                    if !inter { 0usize } else {
+                        skip = if member == 1 && !skipped[0] {
+                            dec.bin(bits,skip_base+block.context(&fields,&flags,0))? != 0
+                        } else { skipped[member] };
+                        let mode = if skip { 0usize } else if lists == 1 { super::predicted::kind(dec,bits)? }
+                                   else { dec.b_kind(bits,block.context(&fields,&flags,1))? };
+                        flags[index] = if skip { 0 } else if mode == 0 { 1 } else { 3 };
+                        mode
+                    }
+                } else if skip { run -= 1; 0usize } else { bits.ue()? };
+                let base = if !inter { 0usize } else if lists == 1 { 5usize } else { 23usize };
+                let (tx,ty,pitch) = block.local(4);
+                let mut allow8 = false;
+                if kind >= base {
+                    if inter {
+                        for list in 0..lists { motion::fill(&mut tiles[list],pitch,tx,ty,4,4,(0,0,1)); }
+                    }
+                } else if let Some(source) = buffer {
+                    if init.is_some() {
+                        for list in 0..lists { block.load_diffs(&fields,&delta[list],&mut diffs[list]); }
+                    }
+                    let row = if scales.is_empty() { &[][..] } else {
+                        let mode = if field { member+1 } else { 0usize };
+                        let length = 1+(source.count()-future)*(if field { 2usize } else { 1usize });
+                        &scales[mode][..length]
+                    };
+                    allow8 = block.read_motion(bits,kind,skip,&active,&fields,&vectors,&mut tiles,colocated,
+                                               &mut mapped,row,&mut decoder,&mut diffs)?;
+                    block.predict(source,&tiles,lists,future,&mut luma,&mut cb,&mut cr)?;
+                    if init.is_some() {
+                        for list in 0..lists {
+                            for j in 0..4 {
+                                let at = (ty+j)*pitch+tx;
+                                let dst = index*16+j*4;
+                                delta[list][dst..dst+4].copy_from_slice(&diffs[list][at..at+4]);
                             }
                         }
                     }
                 }
-                if init.is_none() && !skip && index+1 < size/256 { run = bits.ue()?; }
+                if skip {
+                    prev = 0;
+                    quantizers.push(qp as u8);
+                } else if let Some(dec) = &mut decoder {
+                    block.load_cabac(&fields,&entropy,&mut local);
+                    let at = (top/16)*(stride/16)+x/16;
+                    let suffix = if !inter { 0usize } else if lists == 1 { 17usize } else { 32usize };
+                    let result = arithmetic::residual(dec,bits,&mut local,&mut luma,&mut cb,&mut cr,stride,
+                                                      at,0,kind<base,suffix,qp,prev,offset,allow8)?;
+                    qp = result.0;
+                    prev = result.1;
+                    quantizers.push(result.2);
+                    block.save_cabac(&mut entropy,&local);
+                } else if kind >= base {
+                    quantizers.push(picture::intra_block(bits,kind-base,&mut luma,&mut cb,&mut cr,stride,
+                                                          x/16,top/16,&mut qp,offset,&mut ctx)?);
+                } else {
+                    let eight = ctx.inter(bits,&mut luma,&mut cb,&mut cr,stride,x,top,&mut qp,offset,allow8)?;
+                    quantizers.push(deblock::mark(qp,eight));
+                }
+                if inter {
+                    for list in 0..lists {
+                        for j in 0..4 {
+                            for i in 0..4 {
+                                let at = index*16+j*4+i;
+                                let mv = tiles[list][(ty+j)*pitch+tx+i];
+                                vectors[list][at] = mv;
+                                if let Some(delta) = anchor_delta {
+                                    // Low six bits hold the one-based P reference index (zero for intra).
+                                    // The high bits mark field coding and the closest future field.
+                                    let slot = if mv.2 < 2 { 0u8 } else { mv.2-1 };
+                                    let parity = if delta <= 0 { 128u8 } else { 0u8 };
+                                    let tag = slot | (fields[pair] << 6) | parity;
+                                    colocated[at] = (mv.0 as i16,mv.1 as i16,tag);
+                                }
+                            }
+                        }
+                    }
+                    if init.is_none() && !skip && index+1 < end*2 { run = bits.ue()?; }
+                }
+                block.store(y,&luma,16);
+                block.store(u,&cb,8);
+                block.store(v,&cr,8);
+                if init.is_none() {
+                    block.save_grid(&mut history.modes,&ctx.modes,4);
+                    block.save_grid(&mut history.y,&ctx.y,4);
+                    block.save_grid(&mut history.u,&ctx.u,2);
+                    block.save_grid(&mut history.v,&ctx.v,2);
+                }
             }
-            block.store(y,&luma,16);
-            block.store(u,&cb,8);
-            block.store(v,&cr,8);
-            if init.is_none() {
-                block.save_grid(&mut history.modes,&ctx.modes,4);
-                block.save_grid(&mut history.y,&ctx.y,4);
-                block.save_grid(&mut history.u,&ctx.u,2);
-                block.save_grid(&mut history.v,&ctx.v,2);
+            if let Some(dec) = &mut decoder {
+                if dec.terminate(bits)? != (pair+1 == end) { return None; }
             }
         }
-        if let Some(dec) = &mut decoder {
-            if dec.terminate(bits)? != (pair+1 == fields.len()) { return None; }
-        }
+        if init.is_some() { bits.cabac_finish()?; } else { bits.finish()?; }
+        start = end;
     }
-    if init.is_some() { bits.cabac_finish()?; } else { bits.finish()?; }
     if filter {
         // Each saved macroblock occupies four contiguous rows of four counts.
         if init.is_some() { history.y = entropy.ya; }
@@ -545,7 +574,7 @@ fn filter_plane(plane: &mut [u8], stride: usize, side: usize, fields: &[u8],
     for i in 0..qp.len() {
         let pair = i/2;
         let field = fields[pair] != 0;
-        let block = Block { pair, member: i%2, cols, field };
+        let block = Block { pair, member: i%2, cols, field, first_row: pair < cols };
         let (x,y,step) = block.origin(side);
         let (lx,ly,_) = block.origin(16);
         let start = y*stride+x;

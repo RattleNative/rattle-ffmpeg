@@ -30,6 +30,7 @@ def promote(stream, extension):
 def check_high(folder):
     check_scaling_lists(folder)
     check_interlaced(folder)
+    check_mbaff_slices(folder)
     check_prediction(folder)
     check_pipeline(folder)
     check_post_idr_slots(folder)
@@ -388,3 +389,35 @@ def check_interlaced(folder):
                 if high and intra:
                     check_short_idr(path, folder / f'short-{path.name}', frame_size)
     print('MBAFF intra, P, spatial B, and temporal B pictures match FFmpeg in both field orders')
+
+
+def check_mbaff_slices(folder):
+    for cabac in (0, 1):
+        path = folder / f'mbaff-slices-{cabac}.mp4'
+        params = (f'threads=1:ref=2:keyint=24:scenecut=0:cabac={cabac}:tff=1:'
+                  'weightp=0:weightb=0:bframes=2:b-pyramid=none:b-adapt=0:direct=temporal:slices=4')
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                        'testsrc2=s=192x108:r=16:d=1', '-vf', 'interlace=scan=tff:lowpass=off',
+                        '-c:v', 'libx264', '-profile:v', 'main', '-x264-params', params, path],
+                       check=True, timeout=15)
+        trace = subprocess.run(['ffmpeg', '-v', 'info', '-i', path, '-c', 'copy',
+                                '-bsf:v', 'trace_headers', '-f', 'null', '-'],
+                               check=True, capture_output=True, text=True, timeout=15).stderr
+        starts = [int(row.split()[-1]) for row in trace.splitlines() if ' first_mb_in_slice ' in row]
+        assert starts == [0, 12, 24, 36]*8
+        expected = reference(path)
+        assert len(expected) == 8*192*108*3//2
+        assert subprocess.check_output(command(path), timeout=10) == expected, path.name
+
+        # Move the second IDR slice one pair into the row without changing its header length.
+        data = bytearray(path.read_bytes())
+        pos = data.index(b'mdat') + 4
+        while data[pos+4] & 31 != 5:
+            pos += 4+int.from_bytes(data[pos:pos+4], 'big')
+        pos += 4+int.from_bytes(data[pos:pos+4], 'big')
+        assert data[pos+4] & 31 == 5 and data[pos+5] >> 1 == 13
+        data[pos+5] ^= 6
+        bad = folder / f'misaligned-{path.name}'
+        bad.write_bytes(data)
+        result = subprocess.run(command(bad), capture_output=True, timeout=10)
+        assert result.returncode == 1 and not result.stdout

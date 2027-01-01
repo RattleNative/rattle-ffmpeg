@@ -1,5 +1,6 @@
 // Progressive frames and complementary 8-bit fields with raster-ordered slices.
 use std::io::Write;
+use super::mbaff::Slice;
 use super::bits::{Bits, payload};
 
 #[derive(Drop)]
@@ -320,7 +321,7 @@ impl Picture {
 
     #[unconfined]
     fn assemble<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
-        if nals.is_empty() || (self.mbaff && nals.len() != 1) { return None; }
+        if nals.is_empty() { return None; }
         let mut bits = payload(nals[0])?;
         if self.profile == 66 && self.gaps && nals[0][0]&31 == 1 {
             // Infer missing references once per picture, before any slice
@@ -344,7 +345,10 @@ impl Picture {
         let parity = bits.bottom_field;
         let field = parity.is_some();
         let managed = self.hierarchical_b() || self.profile == 66 && (self.buffer.marked() || !h.ops.is_empty() || h.identity.4 & 1 != 0);
-        if !managed && !field && !self.fields && nals.len() == 1 { return self.decode(bits,h); }
+        if self.mbaff && field && nals.len() != 1 { return None; }
+        if !managed && !field && !self.fields && (self.mbaff || nals.len() == 1) {
+            return self.decode(bits,h,nals);
+        }
         if !self.fields && self.mb_first_bottom.is_none() { self.anchor(&h); }
         let whole = h.whole;
         let frames = if whole && h.inter { Some(self.buffer.woven(self.width)?) } else { None };
@@ -796,12 +800,12 @@ impl Picture {
     // Leading non-reference P pictures can precede the IDR across a POC wrap.
     // B pictures use one or two future anchors and default list ordering.
     #[unconfined]
-    fn display_mbaff<W: Write + Drop>(&mut self, nal: &[u8], output: &mut W) -> Option<()> {
+    fn mbaff_slice(&self, nal: &[u8]) -> Option<(Slice,(usize,i64,bool,usize,[usize;2],(usize,i64,i64)))> {
         if self.pending == 0 || nal[0] != 1 || self.params.constrained || !self.direct8 { return None; }
         let mut bits = payload(nal)?;
         bits.transform_mode = self.params.transform_mode;
         bits.scaling = self.params.scaling;
-        if bits.ue()? != 0 { return None; }
+        let first = bits.ue()?;
         let kind = bits.ue()?;
         let is_b = matches!(kind,1 | 6);
         if !is_b && !matches!(kind,0 | 5) { return None; }
@@ -818,7 +822,6 @@ impl Picture {
         if is_b {
             if self.params.bipred != 0 || future > self.pending || future >= self.buffer.count() ||
                behind >= self.distances[future] { return None; }
-            self.drain(output,future)?;
         } else if self.params.weighted || self.buffer.count() != 1 { return None; }
         let change = bits.take(1)? != 0;
         let forward = if change { bits.ue()?+1 } else { self.params.default_refs };
@@ -830,13 +833,28 @@ impl Picture {
         let qp = self.params.qp+bits.se()?;
         if qp < 0 || qp > 51 { return None; }
         let (idc,a,b) = filter_settings(&mut bits,self.params.filter_control)?;
+        Some((Slice { first,bits,qp,init },(behind,delta,temporal,future,[forward,backward],(idc,a,b))))
+    }
+
+    #[unconfined]
+    fn display_mbaff<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
+        let (mut head,settings) = self.mbaff_slice(nals[0])?;
+        let (behind,delta,temporal,future,active,(idc,a,b)) = settings;
+        if head.first != 0 || (idc == 2 && nals.len() > 1) { return None; }
+        let mut extra = Vec::new();
+        for i in 1..nals.len() {
+            let (part,other) = self.mbaff_slice(nals[i])?;
+            if other != settings { return None; }
+            extra.push(part);
+        }
+        if future > 0 { self.drain(output,future)?; }
         let mut pixels = super::intra::zeros(self.buffer.latest().len());
         let scales = if temporal {
             super::mbaff::scales(&self.distances,&self.mb_delta,self.buffer.count(),behind,delta,future)
         } else { Vec::new() };
         let motion = if future == 2 { &mut self.older_motion } else { &mut self.mb_motion };
-        super::mbaff::decode(&mut bits,&mut pixels,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
-                             Some(&self.buffer),[forward,backward],motion,None,future,&scales,if self.params.cabac { Some(init) } else { None })?;
+        super::mbaff::decode(&mut head.bits,&mut pixels,self.width,head.qp,self.params.chroma_offset,idc != 1,a,b,
+                             Some(&self.buffer),active,motion,None,future,&scales,if self.params.cabac { Some(head.init) } else { None },&mut extra)?;
         self.displayed = behind;
         self.write_pixels(output,&pixels)
     }
@@ -939,7 +957,7 @@ impl Picture {
         if !self.queued.is_empty() && !(self.profile == 66 && self.params.bottom_delta) { return None; }
         if self.params.bipred == 2 && (self.fields || self.mbaff) { return None; }
         if self.fields { return self.display_paff(nals,output); }
-        if self.mbaff && nals.len() == 1 { return self.display_mbaff(nals[0],output); }
+        if self.mbaff { return self.display_mbaff(nals,output); }
         if nals.len() == 1 && (self.profile == 66 || (self.reorder() && self.buffer.count() == 1)) {
             return self.display_p(nals[0],output);
         }
@@ -1162,7 +1180,16 @@ impl Picture {
                       qp, init, idc, a, b })
     }
 
-    fn decode(&mut self, mut bits: Bits, h: Header) -> Option<()> {
+    fn decode(&mut self, mut bits: Bits, h: Header, nals: &[&[u8]]) -> Option<()> {
+        let mut extra = Vec::new();
+        for i in 1..nals.len() {
+            let mut data = payload(nals[i])?;
+            let part = self.header(nals[i],&mut data)?;
+            if data.bottom_field.is_some() || part.identity != h.identity || part.idr != h.idr ||
+               part.inter != h.inter || part.active != h.active || h.idc == 2 ||
+               (part.idc,part.a,part.b) != (h.idc,h.a,h.b) { return None; }
+            extra.push(Slice { first: part.first, bits: data, qp: part.qp, init: part.init });
+        }
         self.anchor(&h);
         self.next_frame = h.next_frame;
         let (inter,idr,init,active) = (h.inter,h.idr,h.init,h.active);
@@ -1178,7 +1205,7 @@ impl Picture {
             if inter {
                 let mut next = super::intra::zeros(size*3/2);
                 super::mbaff::decode(&mut bits,&mut next,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
-                                     Some(&self.buffer),[active,0],&mut self.mb_motion,Some(h.identity.3),0,&[],if self.params.cabac { Some(init) } else { None })?;
+                                     Some(&self.buffer),[active,0],&mut self.mb_motion,Some(h.identity.3),0,&[],if self.params.cabac { Some(init) } else { None },&mut extra)?;
                 self.buffer.advance(Some(next),0);
                 return Some(());
             }
@@ -1232,7 +1259,7 @@ impl Picture {
         };
         if self.mbaff {
             super::mbaff::decode(&mut bits,pixels,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
-                                 None,[0,0],&mut self.mb_motion,None,0,&[],if self.params.cabac { Some(init) } else { None })?;
+                                 None,[0,0],&mut self.mb_motion,None,0,&[],if self.params.cabac { Some(init) } else { None },&mut extra)?;
             if !idr { self.buffer.advance(Some(next),0); }
             return Some(());
         }
