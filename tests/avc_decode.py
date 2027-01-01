@@ -2085,3 +2085,24 @@ def check_mbaff_cycle(folder):
         expected += bytes([value-5])*1536+bytes([value])*768
     compare_ordered_planes(folder / 'mbaff-cycle.mp4', stream, expected)
     reject_packet(folder, stream, 'duplicate MBAFF order count', direct(18, 0))
+
+    def ops(*values):
+        return '1'+''.join(map(ue, values))+ue(0)
+
+    def long_skip(n, index):
+        header = ue(0)+ue(5)+ue(0)+f'{n:04b}0'+se(0)*2
+        header += '01'+ue(2)+ue(index)+ue(3)+'0'+se(0)+ue(1)
+        return nal(0x41, pack(header+ue(2)+'1'))
+
+    # Promote the IDR to long-term index 0. The P skip uses it while
+    # evicting frame 1. Its motion now points to the last B list entry.
+    first = prefix+pcm(0, 40)
+    marked = first+pcm(1, 80, ops(4, 1, 3, 0, 0))+pcm(2, 120)
+    anchor = marked+long_skip(3, 0)
+    header = ue(0)+ue(6)+ue(0)+'01000'+se(0)*2+'01'+ue(2)+ue(0)+'00'+se(0)+ue(1)
+    data = anchor+nal(1, pack(header+ue(2)+'1'))
+    compare_ordered_planes(folder / 'mbaff-long.mp4', data,
+                           b''.join(bytes([v])*768 for v in (40, 80, 120, 40, 40)))
+    reject_packet(folder, marked, 'missing long-term MBAFF frame', long_skip(3, 1))
+    reject_packet(folder, first, 'unallocated MBAFF long-term index', pcm(1, 80, ops(3, 0, 0)))
+    reject_packet(folder, anchor, 'inactive temporal MBAFF reference', direct(4, 0))

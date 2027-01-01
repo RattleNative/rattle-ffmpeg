@@ -294,6 +294,10 @@ impl Picture {
         Some(base+delta)
     }
 
+    fn cyclic_mbaff(&self) -> bool {
+        self.mbaff && self.cycle.is_some()
+    }
+
     fn extended_fields(&self) -> bool {
         self.fields && self.profile == 88
     }
@@ -314,7 +318,7 @@ impl Picture {
         self.baseline_gap = 0;
         let previous = self.current_poc;
         self.current_poc = h.identity.2;
-        if self.max_refs >= 3 {
+        if self.max_refs >= 3 && !self.cyclic_mbaff() {
             if self.mbaff { core::mem::swap(&mut self.mb_motion,&mut self.older_motion); }
             else { core::mem::swap(&mut self.colocated,&mut self.older_motion); }
         }
@@ -649,7 +653,7 @@ impl Picture {
         }
         // A leading non-reference picture can precede the IDR in display order.
         let delay = self.mbaff || self.reorder();
-        let keep = if delay && self.max_refs >= 3 && self.buffer.count() >= 2 &&
+        let keep = if delay && !self.cyclic_mbaff() && self.max_refs >= 3 && self.buffer.count() >= 2 &&
                       slices[0][0]&31 != 5 { 1usize } else { 0usize };
         self.drain(output,keep)?;
         if keep != 0 && self.pending != 0 && self.buffer.presentation(&self.distances)[0]+1 >= self.max_refs {
@@ -890,20 +894,26 @@ impl Picture {
         let (mut head,settings) = self.mbaff_slice(nals[0])?;
         let (behind,delta,temporal,future,active,(idc,a,b)) = settings;
         if head.first != 0 || (idc == 2 && nals.len() > 1) { return None; }
+        let (order,short) = self.buffer.frame_lists(future);
+        // Marked motion already names a list position, including long-term
+        // entries after the future frame. Other tags count past frames.
+        if self.cycle.is_some() && (!temporal || short < 2) { return None; }
+        let past = if self.cycle.is_some() { self.buffer.count() } else { self.buffer.count()-future };
         if let Some(bottom) = head.bits.bottom_field {
             if nals.len() != 1 { return None; }
             self.drain(output,future)?;
             let fields = self.buffer.separated(self.width,&[])?;
             let mut pixels = super::intra::zeros(fields.latest().len());
             let src = if future == 2 { &self.older_motion } else { &self.mb_motion };
-            let mapped = super::mbaff::field_motion(src,self.width,bottom,self.buffer.count()-future);
-            let scales = super::mbaff::scales(&self.distances,&self.mb_delta,self.buffer.count(),behind,0,future);
+            let mapped = super::mbaff::field_motion(src,self.width,bottom,past);
+            let scales = super::mbaff::scales(&self.distances,&self.mb_delta,self.buffer.count(),behind,0,future,&order[0],short);
             let mut slices = Vec::new();
             slices.push(super::bidirectional::Slice { first: 0, kind: 1, bits: head.bits, spatial: false,
                         explicit: Vec::new(), active, init: head.init, qp: head.qp, idc, a, b });
+            let lists = super::dpb::expand_fields(&order,self.buffer.count(),bottom);
             super::bidirectional::decode(&mut slices,&fields,&mut pixels,self.width,&mapped,future,
                                          self.direct8,&scales[1+bottom as usize],self.params.chroma_offset,
-                                         self.params.cabac,&[],None,None,&mut [])?;
+                                         self.params.cabac,&[],None,Some(lists),&mut [])?;
             self.displayed = behind;
             if bottom {
                 self.write_fields(output,&self.pending_field,&pixels)?;
@@ -922,11 +932,11 @@ impl Picture {
         if future > 0 { self.drain(output,future)?; }
         let mut pixels = super::intra::zeros(self.buffer.latest().len());
         let scales = if temporal {
-            super::mbaff::scales(&self.distances,&self.mb_delta,self.buffer.count(),behind,delta,future)
+            super::mbaff::scales(&self.distances,&self.mb_delta,self.buffer.count(),behind,delta,future,&order[0],short)
         } else { Vec::new() };
         let motion = if future == 2 { &mut self.older_motion } else { &mut self.mb_motion };
         super::mbaff::decode(&mut head.bits,&mut pixels,self.width,head.qp,self.params.chroma_offset,idc != 1,a,b,
-                             Some(&self.buffer),active,motion,None,future,&scales,if self.params.cabac { Some(head.init) } else { None },&mut extra)?;
+                             Some(&self.buffer),active,motion,None,&order,past,&scales,if self.params.cabac { Some(head.init) } else { None },&mut extra)?;
         self.displayed = behind;
         self.write_pixels(output,&pixels)
     }
@@ -1229,17 +1239,21 @@ impl Picture {
                     let second = self.mb_first_bottom.is_some() as usize;
                     let count = (2*self.buffer.count()+second).min(2*self.max_refs-second);
                     super::dpb::field_list(&mut order[..active],count)?;
-                } else if self.mbaff {
+                } else if self.mbaff && self.cycle.is_none() {
                     if active > self.buffer.count() || bits.take(1)? != 0 { return None; }
                     for i in 0..active { order[i] = i; }
                 } else {
+                    if self.mbaff && active > self.buffer.count() { return None; }
                     self.buffer.list(bits, &mut order[..active], 1usize << self.frame_bits)?;
                 }
                 if self.params.weighted { weights.read(bits, active)?; }
             } else if !matches!(slice, 2 | 7) { return None; }
             if bits.take(1)? != 0 {
-                if self.profile != 66 && !self.extended_fields() && !self.hierarchical_b() { return None; }
+                if self.profile != 66 && !self.extended_fields() && !self.hierarchical_b() && !self.cyclic_mbaff() { return None; }
                 ops = super::dpb::commands(bits)?;
+                if self.mbaff {
+                    for op in ops.iter() { if op.0 > 4 { return None; } }
+                }
                 if self.hierarchical_b() {
                     for op in ops.iter() { if op.0 > 1 { return None; } }
                 }
@@ -1249,7 +1263,7 @@ impl Picture {
             if !matches!(slice, 2 | 7) || frame != 0 { return None; }
             bits.take(2)?
         };
-        if self.extended_fields() && idr && marking & 1 != 0 { return None; }
+        if (self.extended_fields() || self.cyclic_mbaff()) && idr && marking & 1 != 0 { return None; }
         let mut reset = false;
         for op in ops.iter() { reset = reset || op.0 == 5; }
         let next_frame = if reset { Some(1usize) }
@@ -1274,27 +1288,38 @@ impl Picture {
             if data.bottom_field.is_some() || part.identity != h.identity || part.idr != h.idr ||
                part.inter != h.inter || part.active != h.active || h.idc == 2 ||
                (part.idc,part.a,part.b) != (h.idc,h.a,h.b) { return None; }
+            if part.ops.len() != h.ops.len() { return None; }
+            for j in 0..h.ops.len() { if part.ops[j] != h.ops[j] { return None; } }
+            for j in 0..h.active { if part.order[j] != h.order[j] { return None; } }
             extra.push(Slice { first: part.first, bits: data, qp: part.qp, init: part.init });
         }
-        self.anchor(&h);
+        // A type 1 MBAFF reference can evict a frame from the middle of
+        // the buffer. Compact the old distances before advancing their ages.
+        if !self.cyclic_mbaff() { self.anchor(&h); }
         self.next_frame = h.next_frame;
         let (inter,idr,init,active) = (h.inter,h.idr,h.init,h.active);
         let (idc,a,b) = (h.idc,h.a,h.b);
         let qp = h.qp;
-        let weights = h.weights;
         let order = h.order;
-        let mut quantizers = Vec::new();
         let size = self.width * self.height;
         if self.mbaff {
             self.mb_motion.clear();
-            if inter {
-                let mut next = super::intra::zeros(size*3/2);
-                super::mbaff::decode(&mut bits,&mut next,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
-                                     Some(&self.buffer),[active,0],&mut self.mb_motion,Some(h.identity.3),0,&[],if self.params.cabac { Some(init) } else { None },&mut extra)?;
-                self.buffer.advance(Some(next),0);
-                return Some(());
-            }
+            let mut next = super::intra::zeros(size*3/2);
+            let source = if inter { Some(&self.buffer) } else { None };
+            let delta = if inter { Some(h.identity.3) } else { None };
+            super::mbaff::decode(&mut bits,&mut next,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
+                                 source,[active,0],&mut self.mb_motion,delta,&[order,order],0,&[],
+                                 if self.params.cabac { Some(init) } else { None },&mut extra)?;
+            if idr { self.buffer.replace_idr(next); }
+            else if self.cycle.is_some() {
+                let ranks = self.buffer.store_mbaff(next,&h.ops,1usize << self.frame_bits,&mut self.distances,&mut self.mb_delta)?;
+                super::mbaff::remap_motion(&mut self.mb_motion,&order,&ranks);
+            } else { self.buffer.advance(Some(next),0); }
+            if self.cycle.is_some() { self.anchor(&h); }
+            return Some(());
         }
+        let weights = h.weights;
+        let mut quantizers = Vec::new();
         if inter {
             // All-skip pictures have zero edge strengths but can still apply weights.
             if self.params.cabac {
@@ -1342,12 +1367,6 @@ impl Picture {
             next.resize(size*3/2, 0u8);
             &mut next[..]
         };
-        if self.mbaff {
-            super::mbaff::decode(&mut bits,pixels,self.width,qp,self.params.chroma_offset,idc != 1,a,b,
-                                 None,[0,0],&mut self.mb_motion,None,0,&[],if self.params.cabac { Some(init) } else { None },&mut extra)?;
-            if !idr { self.buffer.advance(Some(next),0); }
-            return Some(());
-        }
         let (luma, chroma) = pixels.split_at_mut(size);
         let (u, v) = chroma.split_at_mut(size/4);
         if self.params.cabac {

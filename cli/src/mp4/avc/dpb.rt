@@ -53,6 +53,19 @@ pub fn field_list(order: &mut [usize], available: usize) -> Option<()> {
     Some(())
 }
 
+// A frame contributes two fields, starting with the current parity.
+pub fn expand_fields(frames: &[[usize;16];2], count: usize, bottom: bool) -> [[usize;16];2] {
+    let mut lists = [[0usize;16];2];
+    for list in 0..2 {
+        for i in 0..count {
+            let slot = 2*frames[list][i]+if bottom { 0 } else { 1 };
+            lists[list][2*i] = slot;
+            lists[list][2*i+1] = slot^1;
+        }
+    }
+    lists
+}
+
 impl Buffer {
     pub fn marked(&self) -> bool { self.names[0] != 0 }
 
@@ -384,22 +397,52 @@ impl Buffer {
         fields.modify(bits,order,2*modulus)
     }
 
+    // B pictures use short-term entries in presentation order, followed
+    // by long-term entries in index order on both lists.
+    pub fn frame_lists(&self, future: usize) -> ([[usize;16];2],usize) {
+        let sorted = self.sorted(&self.names);
+        let mut short = 0usize;
+        while short < self.count && self.names[sorted[short]] < LONG { short += 1; }
+        let mut lists = [[0usize;16];2];
+        for i in 0..self.count {
+            for list in 0..2 {
+                let rank = if i >= short || future == 0 { i }
+                           else { super::bidirectional::slot(list,i,short,future,None) };
+                lists[list][i] = sorted[rank];
+            }
+        }
+        (lists,short)
+    }
+
+    // Mark only after reconstruction. Track retained frames by allocation
+    // so eviction cannot redirect old motion to a newly inserted frame.
+    pub fn store_mbaff(&mut self, pixels: Vec<u8>, ops: &[(usize,usize,usize)], modulus: usize,
+                       ages: &mut [usize;16], deltas: &mut [i64;16]) -> Option<[u8;16]> {
+        let old = self.slots;
+        let count = self.count;
+        self.mark(ops,modulus)?;
+        self.advance(Some(pixels),0);
+        let (lists,_) = self.frame_lists(1);
+        let mut ranks = [0u8;16];
+        for i in 0..self.count { ranks[lists[0][i]] = (i+1) as u8; }
+        let mut remap = [0u8;16];
+        for i in 1..self.count {
+            let mut j = i-1;
+            while j < count && old[j] != self.slots[i] { j += 1; }
+            if j >= count { return None; }
+            ages[i-1] = ages[j];
+            deltas[i-1] = deltas[j];
+            remap[j] = ranks[i];
+        }
+        Some(remap)
+    }
+
     // A single future pair leads list 1 and follows the short-term past
     // in list 0. Both lists end with long-term pairs in index order.
     pub fn field_lists(&self, bottom: bool) -> ([[usize;16];2],usize) {
         let pairs = self.pairs();
-        let sorted = pairs.sorted(&pairs.names);
-        let mut short = 0usize;
-        while short < pairs.count && pairs.names[sorted[short]] < LONG { short += 1; }
-        let mut lists = [[0usize;16];2];
-        for i in 0..pairs.count {
-            for list in 0..2 {
-                let rank = if list == 0 && i < short { (i+1)%short } else { i };
-                let slot = 2*sorted[rank]+if bottom { 0 } else { 1 };
-                lists[list][2*i] = slot;
-                lists[list][2*i+1] = slot^1;
-            }
-        }
+        let (frames,short) = pairs.frame_lists(1);
+        let mut lists = expand_fields(&frames,pairs.count,bottom);
         // With no short-term past, the initial lists are identical.
         // Exchange the first two fields of list 1 before selecting motion.
         if short == 1 { lists[1].swap(0,1); }
