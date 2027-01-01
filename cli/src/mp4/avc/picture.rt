@@ -768,7 +768,7 @@ impl Picture {
            (behind == self.displayed && !(bottom && self.profile == 100)) { return None; }
 
         let spatial = is_b && bits.take(1)? != 0;
-        if spatial && !field { return None; }
+        if spatial && !self.direct8 && !field { return None; }
         if self.extended_fields() && (!is_b || spatial || !self.paired[0]) { return None; }
         let change = bits.take(1)? != 0;
         let active = if change { bits.ue()?+1 } else { self.params.default_refs };
@@ -810,9 +810,6 @@ impl Picture {
                 slices.push(other);
             }
             let paired = self.paired[future-1];
-            if !paired {
-                for item in slices.iter() { if item.spatial { return None; } }
-            }
             let (mapped,scales,selected) = if self.extended_fields() {
                 let (lists,short) = self.buffer.field_lists(bottom);
                 let src = if lists[1][0] == 0 { &self.older_motion } else { &self.colocated };

@@ -1778,6 +1778,7 @@ def check_paff_order(folder):
     idr = ue(0)+ue(7)+ue(0)+'000010'+ue(0)+'000000'+se(0)+ue(1)+ue(25)
     prefix = nal(0x67, sps)+nal(0x68, pps)
     prefix += nal(0x65, pack(idr)+bytes([40])*384+b'\x80')+field_p(0, 1, 1)
+
     def reference(delta=''):
         header = ue(0)+ue(7)+ue(0)+'00010'+'0110'+delta+'0'+se(0)+ue(1)+ue(25)
         return nal(0x61, pack(header)+bytes([201])*384+pack(ue(25))+bytes([201])*384+b'\x80')
@@ -1805,8 +1806,19 @@ def check_paff_order(folder):
     if decoded != expected or subprocess.check_output(command(path), timeout=10) != expected:
         raise AssertionError(('PAFF order or averaging mismatch', decoded[::384]))
     for name, packet in [('orphan bottom', skip(3, 1)), ('missing bottom', skip(2, 0)),
-                         ('spatial direct', skip(4, spatial=1)), ('outside anchors', skip(8))]:
+                         ('outside anchors', skip(8))]:
         reject_packet(folder, prefix+anchor, 'PAFF '+name, packet)
+    # Exercise both directions of the frame/field conversion for direct
+    # prediction, including the rounded average of 40 and 201.
+    spatial = skip(2, 0, spatial=1)+skip(3, 1, spatial=1)+skip(4, spatial=1)
+    compare_ordered_planes(folder / 'paff-spatial-frame.mp4', prefix+anchor+spatial, expected[2*768:])
+
+    def pcm_field(bottom):
+        header = ue(0)+ue(7)+ue(0)+f'00011{bottom}{6+bottom:04b}0'+se(0)+ue(1)+ue(25)
+        return nal(0x61, pack(header)+bytes([201])*384+b'\x80')
+
+    paired = prefix+pcm_field(0)+pcm_field(1)
+    compare_ordered_planes(folder / 'paff-spatial-fields.mp4', paired+spatial, expected[2*768:])
     reject_packet(folder, prefix+anchor+skip(2, 0), 'PAFF duplicate POC', skip(2, 1))
     partial = prefix+anchor+skip(4, run=1)
     compare_ordered_planes(folder / 'paff-slices.mp4', partial+skip(4, first=1, run=1),
@@ -1827,7 +1839,7 @@ def check_paff_order(folder):
         reject_packet(folder, timed_anchor, 'unsupported PAFF B offset', skip(4, delta=se(offset)))
     partial = timed_anchor+skip(4, run=1, delta=se(1))
     reject_packet(folder, partial, 'inconsistent PAFF slice offsets', skip(4, first=1, run=1, delta=se(0)))
-    print('PAFF leading P pictures, temporal B averaging, and rejection checks passed')
+    print('PAFF leading P pictures, spatial and temporal B prediction, and rejection checks passed')
 
 
 def check_cabac_pcm(folder):
