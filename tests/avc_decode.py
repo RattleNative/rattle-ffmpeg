@@ -1139,6 +1139,20 @@ def check_baseline_display_order(folder):
         first = prefix+picture(0, 0)
         reject_packet(folder, first, 'unequal progressive field order', picture(1, 1, bad=True))
         reject_packet(folder, first, 'duplicate display order', picture(1, 0))
+        if kind == 0:
+            # Non-reference pictures straddle a wrap and must leave both
+            # the frame number and the latest reference POC unchanged.
+            def skip(poc, delta=0):
+                header = ue(0)+ue(5)+ue(0)+f'0011{poc%16:04b}'+se(delta)+('01'+ue(0)+ue(1)+ue(3) if poc == 12 else '00')
+                return nal(1, pack(header+se(0)+ue(1)+ue(1)+'1'))
+
+            data = first+picture(1, 8)+picture(2, 16)
+            stream = data+skip(12)+skip(18)+picture(3, 20)
+            compare_ordered_planes(folder / 'baseline-queued-p.mp4', stream,
+                                   b''.join(bytes([v])*384 for v in (30, 38, 38, 46, 46, 50)))
+            reject_packet(folder, data, 'non-reference field delta', skip(12, 1))
+            reject_packet(folder, data, 'non-reference duplicate POC', skip(16))
+
 
 
 def check_baseline_non_reference(folder):

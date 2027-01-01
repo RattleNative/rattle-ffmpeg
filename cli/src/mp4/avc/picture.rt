@@ -535,6 +535,17 @@ impl Picture {
         Some(())
     }
 
+    // Type 0 uses the previous reference, even across non-reference pictures.
+    // A half-range tie advances the display order.
+    fn unwrap_poc(&self, low: usize) -> i64 {
+        let modulus = 1i64 << self.poc_bits;
+        let previous = self.absolute_poc & (modulus-1);
+        let mut gap = low as i64-previous;
+        if gap <= -(modulus/2) { gap += modulus; }
+        else if gap > modulus/2 { gap -= modulus; }
+        self.absolute_poc+gap
+    }
+
     #[unconfined]
     fn order_baseline<W: Write + Drop>(&mut self, h: &Header, output: &mut W) -> Option<()> {
         if !h.idr && self.queued.is_empty() { return None; }
@@ -546,14 +557,7 @@ impl Picture {
         }
         if h.reset { return Some(()); }
         if self.poc_bits != 0 {
-            // Type 0 reconstructs the most significant bits relative to the
-            // last reference. A half-range tie advances the display order.
-            let modulus = 1i64 << self.poc_bits;
-            let previous = self.absolute_poc & (modulus-1);
-            let mut gap = h.identity.2 as i64-previous;
-            if gap <= -(modulus/2) { gap += modulus; }
-            else if gap > modulus/2 { gap -= modulus; }
-            self.absolute_poc += gap;
+            self.absolute_poc = self.unwrap_poc(h.identity.2);
         } else {
             // Type 1 accumulates the signed reference offsets over frame_num
             // wraps. Each delta applies only to its own picture.
@@ -831,10 +835,15 @@ impl Picture {
         let poc = bits.take(self.poc_bits)?;
         let distance = if baseline { (poc+modulus-self.current_poc)%modulus }
                        else { (self.current_poc+modulus-poc)%modulus };
-        if distance == 0 || distance > modulus/2 { return None; }
-        if baseline {
-            if distance <= self.baseline_gap { return None; }
-        } else if distance >= self.displayed { return None; }
+        let queued = baseline && self.params.bottom_delta;
+        if queued {
+            if self.queued.is_empty() || bits.se()? != 0 { return None; }
+        } else {
+            if distance == 0 || distance > modulus/2 { return None; }
+            if baseline {
+                if distance <= self.baseline_gap { return None; }
+            } else if distance >= self.displayed { return None; }
+        }
         let active = if bits.take(1)? != 0 { bits.ue()?+1 } else { self.params.default_refs };
         if active > self.buffer.count() { return None; }
         let mut order = [0usize;16];
@@ -848,6 +857,11 @@ impl Picture {
         let mut pixels = super::intra::zeros(self.buffer.latest().len());
         super::motion::decode(&mut bits,&self.buffer,&order[..active],&weights,&mut pixels,self.width,run,qp,
                               self.params.chroma_offset,idc != 1,a,b,&mut [])?;
+        if queued {
+            let order = self.unwrap_poc(poc);
+            self.queued.push((order,pixels));
+            return self.flush_baseline(output,16);
+        }
         if baseline { self.baseline_gap = distance; } else { self.displayed = distance; }
         self.write_pixels(output,&pixels)
     }
@@ -857,7 +871,7 @@ impl Picture {
     // wraparound does not require an unbounded presentation queue.
     #[unconfined]
     pub fn display_b<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
-        if self.profile == 66 && (self.params.bottom_delta || !self.queued.is_empty()) { return None; }
+        if self.profile == 66 && !self.params.bottom_delta && !self.queued.is_empty() { return None; }
         if self.params.bipred == 2 && (self.fields || self.mbaff) { return None; }
         if self.fields { return self.display_paff(nals,output); }
         if self.mbaff && nals.len() == 1 { return self.display_mbaff(nals[0],output); }
