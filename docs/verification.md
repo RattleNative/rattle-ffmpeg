@@ -1,14 +1,16 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `cba7ba4` with a fixed subset of 111 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main, Extended, and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `f04b8ee` with a fixed subset of 113 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main, Extended, and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 111 | 11,803 |
+| Complete byte match and upstream checksum match | 113 | 11,861 |
 | Rejected before successful completion | 0 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/f4ef0d7/docs/fate-h264.json) credited 110 streams and 11,745 frames. All 110 retained their decoded SHA-256 digests. The newly passing MR8_BT_B stream adds 58 frames with Extended profile B fields, temporal direct prediction, and long-term references.
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/a739443/docs/fate-h264.json) credited 111 streams and 11,803 frames. All 111 retained their decoded SHA-256 digests. Two additional streams switch between MBAFF frames and separate fields. CAPAMA3_Sand_F adds 50 CABAC frames and CVMAPAQP3_Sony_E adds eight CAVLC frames.
+
+A handcrafted stream switches from a frame to two P fields and back. Every plane must retain the original alternating rows. A second fixture increases each future sample by 40. Temporal direct B fields must produce the midpoint, an increase of 20, both with and without vertical cropping. Rejection tests cover missing or repeated fields, interrupted pairs, and a direct prediction target evicted from a two-frame buffer. The test first verifies all reference pictures through the eviction against known samples.
 
 A generated B field test starts with identical reference lists. Swapping the first two entries of list 1 makes both output fields average 120 and 160, producing 140. After another short-term pair arrives, the lists differ and the expected field values are 160 and 190. Two more fixtures explicitly select the long-term fields at list positions 4 and 5. The decoder must reject position 6 and unsupported spatial direct prediction.
 
@@ -62,7 +64,7 @@ The generated tests also exercise both entropy modes with row-aligned slices, mi
 
 ## Reproduce the comparison
 
-Build from the repository root using the README instructions. The first comparison downloads about 47 MiB of media and reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
+Build from the repository root using the README instructions. The first comparison downloads about 48.5 MiB of media and reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
 
 ```sh
 ./build.sh
@@ -71,16 +73,14 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and exits successfully only when all 111 streams pass. The legacy `--regression` flag runs the same strict comparison.
+The last command writes `build/fate-h264.json` and exits successfully only when all 113 streams pass. The legacy `--regression` flag runs the same strict comparison.
 
 ### Extended comparison
 
-Run `python3 tests/fate_h264.py --extended` to include the [additional pinned samples](../tests/fate-h264-extra.sha256). The command writes `build/fate-h264-extended.json` and exits with status 1 for the recorded run. **111 of 114 streams passed**. The decoder rejected the other three. Any frames emitted before rejection matched the reference prefix exactly.
+Run `python3 tests/fate_h264.py --extended` to include the [additional pinned samples](../tests/fate-h264-extra.sha256). The command writes `build/fate-h264-extended.json` and exits with status 1 for the recorded run. **113 of 114 streams passed**. The decoder rejected MR9_BT_B before emitting any frames.
 
 | Rejected input | Matching prefix in frames | Total frames |
 | --- | ---: | ---: |
-| CAPAMA3_Sand_F.264 | 1 | 50 |
-| CVMAPAQP3_Sony_E.jsv | 1 | 8 |
 | MR9_BT_B.h264 | 0 | 58 |
 
 ## What counts as a pass
