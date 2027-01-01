@@ -214,19 +214,19 @@ fn predict_row(src: &[u8], dst: &mut [u8], width: usize, bx: usize, by: usize,
 pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usize,
               colocated: &[(i16,i16,u8)], future: usize, direct8: bool,
               scales: &[i64], offset: i64, cabac: bool, presentation: &[usize],
-              implicit: Option<(&[usize;16],usize)>, pair: Option<[usize;2]>,
+              implicit: Option<(&[usize;16],usize)>, selected: Option<[[usize;16];2]>,
               capture: &mut [(i16,i16,u8)]) -> Option<()> {
     let field = slices[0].bits.bottom_field;
-    let mut lists = [[0usize;16];2];
-    for list in 0..2 {
-        for n in 0..buffer.count() {
-            let rank = slot(list,n,buffer.count(),future,field);
-            lists[list][n] = if presentation.is_empty() { rank } else { presentation[rank] };
+    let lists = if let Some(order) = selected { order } else {
+        let mut order = [[0usize;16];2];
+        for list in 0..2 {
+            for n in 0..buffer.count() {
+                let rank = slot(list,n,buffer.count(),future,field);
+                order[list][n] = if presentation.is_empty() { rank } else { presentation[rank] };
+            }
         }
-    }
-    if let Some(selected) = pair {
-        for list in 0..2 { lists[list][0] = selected[list]; }
-    }
+        order
+    };
     let mut weights = [[32i64;16];16];
     if let Some((ages,behind)) = implicit {
         for a in 0..buffer.count() {
@@ -323,8 +323,9 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
                             let weight = if average { weights[(grids[0][pos].2-2) as usize][n] } else { 32 };
                             predict_row(&src[..size],y,width,bx,by,span,4,mx,my,average,weight,
                                         &slice.explicit,list,n,grids[0][pos].2,grids[1][pos].2,0);
-                            let my = if n%2 == 0 { my } else if let Some(bottom) = field {
-                                if bottom { my+2 } else { my-2 }
+                            let my = if let Some(bottom) = field {
+                                if (slot%2 == 0) == bottom { my }
+                                else if bottom { my+2 } else { my-2 }
                             } else { my };
                             predict_row(&src[size..size+size/4],u,width/2,bx,by,span,2,mx,my,average,weight,
                                         &slice.explicit,list,n,grids[0][pos].2,grids[1][pos].2,1);

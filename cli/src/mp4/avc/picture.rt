@@ -945,9 +945,11 @@ impl Picture {
         let mut pixels = super::intra::zeros(self.buffer.latest().len());
         let mut motion = Vec::new();
         if reference { motion.resize(self.width*self.height/16,(0i16,0i16,0u8)); }
+        let mut lists = [[0usize;16];2];
+        for list in 0..2 { lists[list][0] = pair[list]; }
         super::bidirectional::decode(&mut slices,&self.buffer,&mut pixels,self.width,
                                      self.buffer.spatial_motion(pair[1])?,1,self.direct8,&[],
-                                     self.params.chroma_offset,false,&[],None,Some(pair),&mut motion)?;
+                                     self.params.chroma_offset,false,&[],None,Some(lists),&mut motion)?;
         if reference {
             self.buffer.mark(&[],modulus)?;
             self.buffer.advance(Some(pixels.to_vec()),0);
