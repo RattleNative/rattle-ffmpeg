@@ -625,6 +625,7 @@ impl Picture {
                 if matches!(prefix.ue()?,1 | 6) { return self.spatial_b(slices[0],output); }
             }
         }
+        if self.mbaff && self.mb_first_bottom.is_none() && !self.pending_field.is_empty() { return None; }
         if self.fields {
             if !self.pending_field.is_empty() { return None; }
             return self.assemble(slices,output);
@@ -838,10 +839,16 @@ impl Picture {
         let kind = bits.ue()?;
         let is_b = matches!(kind,1 | 6);
         if !is_b && !matches!(kind,0 | 5) { return None; }
-        if bits.ue()? != self.params.pps || Some(bits.take(self.frame_bits)?) != self.next_frame ||
-           bits.take(1)? != 0 { return None; }
+        if bits.ue()? != self.params.pps || Some(bits.take(self.frame_bits)?) != self.next_frame { return None; }
+        let field = bits.take(1)? != 0;
+        if field {
+            let bottom = bits.take(1)? != 0;
+            if !is_b || self.params.constrained || self.max_refs > 8 ||
+               bottom != !self.pending_field.is_empty() { return None; }
+            bits.bottom_field = Some(bottom);
+        } else if !self.pending_field.is_empty() { return None; }
         let poc = bits.take(self.poc_bits)?;
-        let delta = if self.params.bottom_delta { bits.se()? } else { 0i64 };
+        let delta = if !field && self.params.bottom_delta { bits.se()? } else { 0i64 };
         if delta < -1 || delta > 1 { return None; }
         let modulus = 1usize << self.poc_bits;
         let behind = (self.current_poc+modulus-poc)%modulus;
@@ -855,8 +862,9 @@ impl Picture {
         let change = bits.take(1)? != 0;
         let forward = if change { bits.ue()?+1 } else { self.params.default_refs };
         let backward = if !is_b { 0usize } else if change { bits.ue()?+1 } else { self.params.backward_refs };
-        if forward > self.buffer.count() || backward > self.buffer.count() ||
-           bits.take(if is_b { 2 } else { 1 })? != 0 { return None; }
+        let count = self.buffer.count()*(if field { 2usize } else { 1usize });
+        if field && (!temporal || (bits.bottom_field == Some(true) && future != self.pending)) { return None; }
+        if forward > count || backward > count || bits.take(if is_b { 2 } else { 1 })? != 0 { return None; }
         let init = if self.params.cabac { bits.ue()? } else { 0usize };
         if init > 2 { return None; }
         let qp = self.params.qp+bits.se()?;
@@ -870,10 +878,34 @@ impl Picture {
         let (mut head,settings) = self.mbaff_slice(nals[0])?;
         let (behind,delta,temporal,future,active,(idc,a,b)) = settings;
         if head.first != 0 || (idc == 2 && nals.len() > 1) { return None; }
+        if let Some(bottom) = head.bits.bottom_field {
+            if nals.len() != 1 { return None; }
+            self.drain(output,future)?;
+            let fields = self.buffer.separated(self.width,&[])?;
+            let mut pixels = super::intra::zeros(fields.latest().len());
+            let src = if future == 2 { &self.older_motion } else { &self.mb_motion };
+            let mapped = super::mbaff::field_motion(src,self.width,bottom,self.buffer.count()-future);
+            let scales = super::mbaff::scales(&self.distances,&self.mb_delta,self.buffer.count(),behind,0,future);
+            let mut slices = Vec::new();
+            slices.push(super::bidirectional::Slice { first: 0, kind: 1, bits: head.bits, spatial: false,
+                        explicit: Vec::new(), active, init: head.init, qp: head.qp, idc, a, b });
+            super::bidirectional::decode(&mut slices,&fields,&mut pixels,self.width,&mapped,future,
+                                         self.direct8,&scales[1+bottom as usize],self.params.chroma_offset,
+                                         self.params.cabac,&[],None,None,&mut [])?;
+            self.displayed = behind;
+            if bottom {
+                let mut frame = super::dpb::new(0,1);
+                frame.complete_pair(&self.pending_field,&pixels,self.width,false);
+                self.pending_field.clear();
+                return self.write_pixels(output,frame.latest());
+            }
+            self.pending_field = pixels;
+            return Some(());
+        }
         let mut extra = Vec::new();
         for i in 1..nals.len() {
             let (part,other) = self.mbaff_slice(nals[i])?;
-            if other != settings { return None; }
+            if part.bits.bottom_field.is_some() || other != settings { return None; }
             extra.push(part);
         }
         if future > 0 { self.drain(output,future)?; }

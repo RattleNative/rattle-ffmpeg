@@ -1576,11 +1576,11 @@ def check_mbaff_initial_fields(folder):
     pps = pack(ue(0)*2+'01'+ue(0)*3+'000'+ue(0)*3+'1001')
     prefix = nal(0x67, sps)+nal(0x68, pps)
 
-    def field(bottom, poc, idr=False, frame=0):
+    def field(bottom, poc, idr=False, frame=0, offset=0):
         header = ue(0)+ue(7)+ue(0)+f'{frame:04b}1{bottom}'
         header += (ue(0) if idr else '')+f'{poc:04b}'+('00' if idr else '0')
         header += se(0)+ue(1)+ue(25)
-        pixels = b''.join(bytes([value+bottom*80])*size for value, size in
+        pixels = b''.join(bytes([value+bottom*80+offset])*size for value, size in
                           [(30, 256), (60, 64), (90, 64)])
         return nal(0x65 if idr else 0x41, pack(header)+pixels+b'\x80')
 
@@ -1618,6 +1618,23 @@ def check_mbaff_initial_fields(folder):
     reject_packet(folder, data, 'missing P field complement', top)
     reject_packet(folder, data+top, 'repeated top P field', field_skip(2, 0, 5))
     reject_packet(folder, data+top, 'frame interrupts a P field pair', final)
+
+    def b_field(bottom, poc):
+        header = ue(0)+ue(6)+ue(0)+f'00101{bottom}{poc:04b}'
+        return nal(1, pack(header+'0000'+se(0)+ue(1)+ue(1)+'1'))
+
+    # The future pair adds 40 to every plane. Direct B fields must
+    # preserve parity and average the two anchors before weaving.
+    anchors = prefix+field(0, 0, True)+field(1, 1)
+    anchors += field(0, 4, frame=1, offset=40)+field(1, 5, frame=1, offset=40)
+    stream = anchors+b_field(0, 2)+b_field(1, 3)
+    compare_ordered_planes(folder / 'mbaff-b-fields.mp4', stream,
+                           expected+bytes(v+20 for v in expected)+bytes(v+40 for v in expected))
+    reject_packet(folder, anchors, 'bottom B field without top', b_field(1, 3))
+    reject_packet(folder, anchors, 'incomplete B pair', b_field(0, 2))
+    reject_packet(folder, anchors+b_field(0, 2), 'duplicate B field parity', b_field(0, 3))
+    reject_packet(folder, anchors+b_field(0, 2), 'reference interrupts B pair', field_skip(2, 0, 6),
+                  field_skip(2, 1, 7))
 
 
 def check_mbaff_order(folder):
