@@ -1,10 +1,10 @@
 {
   "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
   "upstream": "n7.1",
-  "decoder_sha256": "7d9b9ef3d41ac3c43678431a51bde72100e936a461597933b4f706308207027a",
-  "passed": 103,
-  "total": 103,
-  "passed_frames": 11001,
+  "decoder_sha256": "83dac6fc994e65a5dbae60f6b7575a1cc149638649b976b59bdc6dc4bdb4a8b9",
+  "passed": 106,
+  "total": 106,
+  "passed_frames": 11591,
   "cases": [
     {
       "sample": "AUD_MW_E.264",
@@ -358,6 +358,15 @@
       "yuv_sha256": "89c1c7811864f2e2b93f5845ef6f5213fc92e94f7ce2e1f69da8329150917282"
     },
     {
+      "sample": "CAPA1_TOSHIBA_B.264",
+      "frames": 90,
+      "emitted_bytes": 13685760,
+      "exit_code": 0,
+      "matched_frames": 90,
+      "status": "pass",
+      "yuv_sha256": "60a741603847c186198ac59f8cd0f27632b08196e9ecfadae4461371fdd6b725"
+    },
+    {
       "sample": "CAPCM1_Sand_E.264",
       "frames": 30,
       "emitted_bytes": 4561920,
@@ -689,6 +698,24 @@
       "matched_frames": 100,
       "status": "pass",
       "yuv_sha256": "3c45e87447e01243f7f6cbadb3ad0fd10208d1147d66bbed266f6c088c628a8c"
+    },
+    {
+      "sample": "HCBP2_HHI_A.264",
+      "frames": 250,
+      "emitted_bytes": 38016000,
+      "exit_code": 0,
+      "matched_frames": 250,
+      "status": "pass",
+      "yuv_sha256": "ed8cc49f56e68df5a11b6dde2c6d9d6b270d03f793104c58118314625aaebcc1"
+    },
+    {
+      "sample": "HCMP1_HHI_A.264",
+      "frames": 250,
+      "emitted_bytes": 38016000,
+      "exit_code": 0,
+      "matched_frames": 250,
+      "status": "pass",
+      "yuv_sha256": "9320cb8e1ee8d626c25ccb858c1800db5ad74ed7dcbd234c56258ae5d84aff7a"
     },
     {
       "sample": "LS_SVA_D.264",
