@@ -118,6 +118,7 @@ def check_decode(folder):
     check_fields(folder)
     check_field_boundaries(folder)
     check_field_order_cycles(folder)
+    check_pair_marking(folder)
     check_paff_references(folder)
     check_paff_order(folder)
     check_mbaff_pairs(folder)
@@ -545,11 +546,11 @@ def check_inter_residuals(folder):
     print('Moving x264 texture with luma and chroma residuals matches FFmpeg')
 
 
-def reject_packet(folder, first, name, packet):
+def reject_packet(folder, first, name, packet, suffix=b''):
     path = folder / 'bad-motion.mp4'
     dest = folder / 'bad-motion.yuv'
     subprocess.run(['ffmpeg', '-v', 'fatal', '-y', '-f', 'h264', '-i', '-',
-                    '-c', 'copy', path], input=first+packet, check=True, timeout=5)
+                    '-c', 'copy', path], input=first+packet+suffix, check=True, timeout=5)
     if packet[4:] not in path.read_bytes():
         raise AssertionError(('missing corrupt sample', name))
     result = subprocess.run(command(path, dest), capture_output=True, timeout=5)
@@ -1928,3 +1929,42 @@ def check_field_order_cycles(folder):
             reject_packet(folder, stream+field(18, 0, 170), 'duplicate field order from delta',
                           field(18, 1, 170, -1))
     print('Type 1 field order matches known planes across frame number wrap')
+
+
+def check_pair_marking(folder):
+    cycle = ue(1)+'0'+se(-2)+se(1)+ue(1)+se(2)
+    sps = bytes([88, 0x60, 30])+pack(ue(0)*2+cycle+ue(3)+'0'+ue(0)*2+'001001')
+    pps = pack(ue(0)*2+'01'+ue(0)*3+'000'+ue(0)*3+'1001')
+    start = nal(0x67, sps)+nal(0x68, pps)
+
+    def ops(*values):
+        return '1'+''.join(map(ue, values))+ue(0)
+
+    def pcm(frame, bottom, value, marking='0'):
+        idr = frame == 0 and not bottom
+        header = ue(0)+ue(7)+ue(0)+f'{frame:04b}1{bottom}'
+        header += (ue(0) if idr else '')+se(0)+marking+se(0)+ue(1)+ue(25)
+        return nal(0x65 if idr else 0x41, pack(header)+bytes([value])*384+b'\x80')
+
+    def skip(frame, index, bottom=None, marking='0'):
+        header = ue(0)+ue(5)+ue(0)+f'{frame:04b}'
+        header += '0'+se(0)*2 if bottom is None else f'1{bottom}'+se(0)
+        header += '01'+ue(2)+ue(index)+ue(3)+marking+se(0)+ue(1)
+        return nal(0x41, pack(header+ue(2 if bottom is None else 1)+'1'))
+
+    def rows(top, bottom):
+        return b''.join((bytes([top])*s+bytes([bottom])*s)*s for s in (16, 8, 8))
+
+    # Promote both IDR fields to long-term index 0. LongTermPicNum 0
+    # selects the opposite parity, while a frame reads both fields in order.
+    first = start+pcm(0, 0, 40, '00')+pcm(0, 1, 80, ops(4, 1))
+    pair = first+pcm(1, 0, 120, ops(3, 1, 0, 3, 2, 0))+pcm(1, 1, 160)
+    stream = pair+skip(2, 0, 0)+skip(2, 0, 1)+skip(3, 0)+skip(4, 1, 0)+skip(4, 1, 1)
+    expected = rows(40, 80)+rows(120, 160)+rows(80, 40)+rows(40, 80)*2
+    compare_ordered_planes(folder / 'pair-marking.mp4', stream, expected)
+    reject_packet(folder, first, 'missing field promotion', pcm(1, 0, 120, ops(3, 1, 0)), pcm(1, 1, 160))
+    reject_packet(folder, first, 'mismatched field promotion',
+                  pcm(1, 0, 120, ops(3, 1, 0, 3, 4, 0)), pcm(1, 1, 160))
+    reject_packet(folder, pair, 'absent long-term field', skip(2, 2, 0), skip(2, 0, 1))
+    reject_packet(folder, pair, 'absent long-term frame', skip(2, 1))
+    print('Long-term field parity and woven reference frames match known planes')

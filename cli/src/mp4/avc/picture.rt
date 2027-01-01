@@ -104,7 +104,10 @@ pub fn configure(sets: &[Vec<u8>], expected_width: usize, expected_height: usize
     let factor = if interlaced { 2usize } else { 1usize };
     if width > 8192 || height*factor > 8192 { return None; }
     // Separate fields use one DPB entry per field. MBAFF stores full frames.
-    if interlaced && ((profile != 77 && profile != 100) || (poc_bits == 0 && (mbaff || cycle.is_none())) || (fields && (refs == 0 || refs > 8))) {
+    let extended = profile == 88 && fields && cycle.is_some();
+    if interlaced && ((profile != 77 && profile != 100 && !extended) ||
+                      (poc_bits == 0 && (mbaff || cycle.is_none())) ||
+                      (fields && (refs == 0 || refs > 8))) {
         return None;
     }
     let direct8 = s.take(1)? != 0;
@@ -282,6 +285,10 @@ impl Picture {
         bits.take(self.poc_bits)
     }
 
+    fn extended_fields(&self) -> bool {
+        self.fields && self.profile == 88
+    }
+
     fn hierarchical_b(&self) -> bool {
         self.profile == 77 && !self.fields && !self.mbaff && self.params.bottom_delta
     }
@@ -455,7 +462,7 @@ impl Picture {
             // A pair can precede B fields from the previous interval in
             // decoding order. Keep a second motion grid for each parity.
             if !self.bottom {
-                let keep = if !h.idr && self.max_refs >= 3 && self.buffer.count() >= 4 { 1usize } else { 0usize };
+                let keep = if self.profile != 88 && !h.idr && self.max_refs >= 3 && self.buffer.count() >= 4 { 1usize } else { 0usize };
                 self.drain_pairs(output,keep)?;
                 // Equal top and bottom POCs do not imply frame coding.
                 self.paired[1] = self.paired[0];
@@ -481,6 +488,9 @@ impl Picture {
             if !self.bottom { self.pending += 1; }
         }
         self.next_frame = h.next_frame;
+        if self.extended_fields() && !h.idr {
+            self.buffer.mark_pair(&h.ops,1usize << self.frame_bits,whole)?;
+        }
         if whole { self.buffer.insert_frame(&next,self.width,h.idr); }
         else if h.idr {
             self.buffer.replace_idr(next);
@@ -488,6 +498,9 @@ impl Picture {
         } else {
             if managed { self.buffer.mark(&h.ops,1usize << self.frame_bits)?; }
             self.buffer.advance(Some(next), 0);
+        }
+        if self.extended_fields() && h.idr {
+            self.buffer.start_pair();
         }
         Some(())
     }
@@ -957,6 +970,7 @@ impl Picture {
         }
         if !self.queued.is_empty() && !(self.profile == 66 && self.params.bottom_delta) { return None; }
         if self.params.bipred == 2 && (self.fields || self.mbaff) { return None; }
+        if self.extended_fields() { return None; }
         if self.fields { return self.display_paff(nals,output); }
         if self.mbaff { return self.display_mbaff(nals,output); }
         if nals.len() == 1 && (self.profile == 66 || (self.reorder() && self.buffer.count() == 1)) {
@@ -1087,7 +1101,7 @@ impl Picture {
         if bits.ue()? != self.params.pps { return None; }
         let frame = bits.take(self.frame_bits)?;
         let whole = self.fields && bits.take(1)? == 0;
-        if whole && (self.bottom || self.cycle.is_some()) { return None; }
+        if whole && (self.bottom || (self.cycle.is_some() && self.profile != 88)) { return None; }
         if self.fields && !whole {
             if (bits.take(1)? != 0) != self.bottom || (idr && self.bottom) {
                 return None;
@@ -1121,7 +1135,7 @@ impl Picture {
             let distance = (poc+modulus-self.current_poc)%modulus;
             if (distance == 0 && !(self.bottom && self.profile == 100)) || distance > modulus/2 { return None; }
         }
-        let delta = if (self.poc_delta && !self.fields) || ((self.mbaff || whole) && bits.bottom_field.is_none() && self.params.bottom_delta) { bits.se()? } else { 0i64 };
+        let delta = if (self.poc_delta && !self.fields) || ((self.mbaff || whole) && bits.bottom_field.is_none() && self.params.bottom_delta && (self.poc_bits != 0 || self.poc_delta)) { bits.se()? } else { 0i64 };
         if whole && delta != 0 { return None; }
         if self.queued_output() {
             // Both fields must describe the same progressive presentation time.
@@ -1139,7 +1153,9 @@ impl Picture {
             if inter {
                 active = if bits.take(1)? != 0 { bits.ue()? + 1 } else { self.params.default_refs };
                 if active > 16 { return None; }
-                if whole {
+                if self.extended_fields() {
+                    self.buffer.pair_list(bits,&mut order[..active],1usize << self.frame_bits,whole)?;
+                } else if whole {
                     if active > self.buffer.count()/2 || bits.take(1)? != 0 { return None; }
                     for i in 0..active { order[i] = i; }
                 } else if self.fields {
@@ -1154,7 +1170,7 @@ impl Picture {
                 if self.params.weighted { weights.read(bits, active)?; }
             } else if !matches!(slice, 2 | 7) { return None; }
             if bits.take(1)? != 0 {
-                if self.profile != 66 && !self.hierarchical_b() { return None; }
+                if self.profile != 66 && !self.extended_fields() && !self.hierarchical_b() { return None; }
                 ops = super::dpb::commands(bits)?;
                 if self.hierarchical_b() {
                     for op in ops.iter() { if op.0 > 1 { return None; } }
@@ -1165,6 +1181,7 @@ impl Picture {
             if !matches!(slice, 2 | 7) || frame != 0 { return None; }
             bits.take(2)?
         };
+        if self.extended_fields() && idr && marking & 1 != 0 { return None; }
         let mut reset = false;
         for op in ops.iter() { reset = reset || op.0 == 5; }
         let next_frame = if reset { Some(1usize) }
