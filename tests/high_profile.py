@@ -439,9 +439,9 @@ def check_progressive_order(folder):
         header += f'{4*n:04b}'+se(delta)+('00' if n == 0 else '0')+se(0)+ue(1)+ue(25)
         return nal(0x65 if n == 0 else 0x41, pack(header)+bytes([value])*384+b'\x80')
 
-    def direct(delta):
+    def direct(delta, spatial=1):
         header = ue(0)+ue(6)+ue(0)+'00100010'+se(delta)
-        return nal(1, pack(header+'1000'+se(0)+ue(1)+ue(1)+'1'))
+        return nal(1, pack(header+f'{spatial}000'+se(0)+ue(1)+ue(1)+'1'))
 
     first = prefix+pcm(0, 40)
     anchors = first+pcm(1, 200)
@@ -450,3 +450,12 @@ def check_progressive_order(folder):
     for delta in (-1, 1):
         reject_packet(folder, first, 'unequal progressive High anchor order', pcm(1, 200, delta))
         reject_packet(folder, anchors, 'unequal progressive High B order', direct(delta))
+
+    # With only one reference slot the earlier anchor has already left
+    # the buffer. Both B lists select the picture with value 200.
+    single_sps = bytes([100, 0, 30])+pack(ue(0)+ue(1)+ue(0)*2+'00'+ue(0)*3+ue(1)+'0'+ue(0)*2+'11001')
+    single = nal(0x67, single_sps)+nal(0x68, pps)+pcm(0, 40)+pcm(1, 200)
+    for spatial in (0, 1):
+        compare_ordered_planes(folder / f'high-single-{spatial}.mp4', single+direct(0, spatial),
+                               bytes([40])*384+bytes([200])*768)
+    reject_packet(folder, single+direct(0), 'duplicate single-reference B order', direct(0))

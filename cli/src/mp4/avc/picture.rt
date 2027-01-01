@@ -310,8 +310,12 @@ impl Picture {
         self.hierarchical_b() || (self.profile == 66 && self.params.bottom_delta)
     }
 
+    fn single_anchor(&self) -> bool {
+        self.profile == 100 && self.max_refs == 1 && self.poc_bits != 0
+    }
+
     fn reorder(&self) -> bool {
-        !self.fields && !self.mbaff && self.profile != 66 && self.poc_bits != 0 && self.max_refs >= 2
+        !self.fields && !self.mbaff && self.profile != 66 && self.poc_bits != 0 && (self.max_refs >= 2 || self.single_anchor())
     }
 
     fn anchor(&mut self, h: &Header) {
@@ -1044,10 +1048,13 @@ impl Picture {
         if self.params.bipred == 2 && (self.fields || self.mbaff) { return None; }
         if self.fields { return self.display_paff(nals,output); }
         if self.mbaff { return self.display_mbaff(nals,output); }
+        let single = self.single_anchor() && self.buffer.count() == 1;
         if nals.len() == 1 && (self.profile == 66 || (self.reorder() && self.buffer.count() == 1)) {
-            return self.display_p(nals[0],output);
+            let mut prefix = payload(nals[0])?;
+            prefix.ue()?;
+            if !single || !matches!(prefix.ue()?,1 | 6) { return self.display_p(nals[0],output); }
         }
-        if !self.reorder() || self.buffer.count() < 2 ||
+        if !self.reorder() || (!single && self.buffer.count() < 2) ||
            self.params.constrained { return None; }
         let mut slices = Vec::new();
         let mut poc = 0usize;
@@ -1104,6 +1111,17 @@ impl Picture {
         let modulus = 1usize << self.poc_bits;
         let behind = (self.current_poc+modulus-poc)%modulus;
         if behind == 0 || behind > modulus/2 || behind >= self.displayed { return None; }
+        // With one retained frame, both B lists refer to that frame.
+        // Their temporal distance is zero, so forward motion is unscaled.
+        if single {
+            if self.pending != 1 || mixed || reference || self.params.bipred != 0 { return None; }
+            let mut pixels = super::intra::zeros(self.buffer.latest().len());
+            super::bidirectional::decode(&mut slices,&self.buffer,&mut pixels,self.width,
+                                         &self.colocated,0,self.direct8,&[0,256],self.params.chroma_offset,
+                                         self.params.cabac,&[],None,None,&mut [])?;
+            self.displayed = behind;
+            return self.write_pixels(output,&pixels);
+        }
         let slots = self.buffer.presentation(&self.distances);
         let mut ages = [0usize;16];
         for i in 0..self.buffer.count() { ages[i] = self.distances[slots[i]]; }
