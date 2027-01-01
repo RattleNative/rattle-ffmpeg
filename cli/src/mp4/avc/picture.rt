@@ -158,7 +158,7 @@ fn parameters(nal: &[u8], profile: usize, id: usize, interlaced: bool,
     let cabac = p.take(1)? == 1;
     let bottom_delta = p.take(1)? != 0;
     if cabac && profile != 77 && profile != 100 { return None; }
-    if (bottom_delta && !interlaced && profile != 66) || p.ue()? != 0 { return None; }
+    if (bottom_delta && !interlaced && profile != 66 && (profile != 77 || cabac)) || p.ue()? != 0 { return None; }
     let default_refs = p.ue()? + 1;
     let backward_refs = p.ue()?+1;
     if default_refs > 32 || backward_refs > 32 { return None; }
@@ -281,6 +281,14 @@ impl Picture {
         bits.take(self.poc_bits)
     }
 
+    fn hierarchical_b(&self) -> bool {
+        self.profile == 77 && !self.fields && !self.mbaff && self.params.bottom_delta
+    }
+
+    fn queued_output(&self) -> bool {
+        self.hierarchical_b() || (self.profile == 66 && self.params.bottom_delta)
+    }
+
     fn reorder(&self) -> bool {
         !self.fields && !self.mbaff && self.profile != 66 && self.poc_bits != 0 && self.max_refs >= 2
     }
@@ -327,17 +335,15 @@ impl Picture {
         }
         let mut h = self.header(nals[0], &mut bits)?;
         if h.first != 0 { return None; }
-        if self.profile == 66 {
-            if self.params.bottom_delta {
-                self.order_baseline(&h,output)?;
-            } else if !self.queued.is_empty() {
-                if !h.idr { return None; }
-                self.flush_baseline(output,0)?;
-            }
+        if self.queued_output() {
+            self.order_reference(&h,output)?;
+        } else if !self.queued.is_empty() {
+            if !h.idr { return None; }
+            self.flush_ordered(output,0)?;
         }
         let parity = bits.bottom_field;
         let field = parity.is_some();
-        let managed = self.profile == 66 && (self.buffer.marked() || !h.ops.is_empty() || h.identity.4 & 1 != 0);
+        let managed = self.hierarchical_b() || self.profile == 66 && (self.buffer.marked() || !h.ops.is_empty() || h.identity.4 & 1 != 0);
         if !managed && !field && !self.fields && nals.len() == 1 { return self.decode(bits,h); }
         if !self.fields && self.mb_first_bottom.is_none() { self.anchor(&h); }
         let whole = h.whole;
@@ -518,10 +524,10 @@ impl Picture {
         None
     }
 
-    // Baseline reference marking can evict a picture before its display
+    // Reference marking can evict a picture before its display
     // turn. Retain a separate bounded output queue for explicit field POCs.
     #[unconfined]
-    fn flush_baseline<W: Write + Drop>(&mut self, output: &mut W, keep: usize) -> Option<()> {
+    fn flush_ordered<W: Write + Drop>(&mut self, output: &mut W, keep: usize) -> Option<()> {
         while self.queued.len() > keep {
             let mut first = 0usize;
             for i in 1..self.queued.len() {
@@ -547,10 +553,10 @@ impl Picture {
     }
 
     #[unconfined]
-    fn order_baseline<W: Write + Drop>(&mut self, h: &Header, output: &mut W) -> Option<()> {
+    fn order_reference<W: Write + Drop>(&mut self, h: &Header, output: &mut W) -> Option<()> {
         if !h.idr && self.queued.is_empty() { return None; }
         if h.idr || h.reset {
-            self.flush_baseline(output,0)?;
+            self.flush_ordered(output,0)?;
             self.last_output = None;
             self.absolute_frame = 0;
             self.absolute_poc = 0;
@@ -588,6 +594,14 @@ impl Picture {
 
     #[unconfined]
     pub fn present<W: Write + Drop>(&mut self, slices: &[&[u8]], output: &mut W) -> Option<()> {
+        if self.hierarchical_b() {
+            if self.poc_bits == 0 || self.max_refs < 2 || slices.len() != 1 { return None; }
+            if slices[0][0]&31 == 1 {
+                let mut prefix = payload(slices[0])?;
+                prefix.ue()?;
+                if matches!(prefix.ue()?,1 | 6) { return self.spatial_b(slices[0],output); }
+            }
+        }
         if self.fields {
             if !self.pending_field.is_empty() { return None; }
             return self.assemble(slices,output);
@@ -609,9 +623,14 @@ impl Picture {
             return None;
         }
         self.assemble(slices,output)?;
-        if self.profile == 66 && self.params.bottom_delta {
+        if self.queued_output() {
+            if self.hierarchical_b() {
+                let mut motion = Vec::new();
+                core::mem::swap(&mut motion,&mut self.colocated);
+                self.buffer.save_spatial(self.absolute_poc,motion);
+            }
             self.queued.push((self.absolute_poc,self.buffer.latest().to_vec()));
-            return self.flush_baseline(output,16);
+            return self.flush_ordered(output,16);
         }
         if self.mb_first_bottom.is_some() { return Some(()); }
         self.pending += 1;
@@ -652,7 +671,7 @@ impl Picture {
     pub fn finish<W: Write + Drop>(&mut self, output: &mut W) -> Option<()> {
         if self.mb_first_bottom.is_some() || self.bottom || !self.pending_field.is_empty() { return None; }
         if self.fields { return self.drain_pairs(output,0); }
-        self.flush_baseline(output,0)?;
+        self.flush_ordered(output,0)?;
         self.drain(output,0)
     }
 
@@ -757,7 +776,7 @@ impl Picture {
                                                  self.width/4,pixels.len()/24,future);
             let scales = super::paff::scales(&self.distances,behind,source.count(),parity,future);
             super::bidirectional::decode(&mut slices,source,&mut pixels,self.width,&mapped,future,
-                                         self.direct8,&scales,self.params.chroma_offset,self.params.cabac,&[],None)?;
+                                         self.direct8,&scales,self.params.chroma_offset,self.params.cabac,&[],None,None,&mut [])?;
         } else {
             if nals.len() != 1 { return None; }
             super::paff::predict(&mut slice.bits,source,&mut pixels,self.width,slice.active[0],slice.qp,
@@ -860,10 +879,51 @@ impl Picture {
         if queued {
             let order = self.unwrap_poc(poc);
             self.queued.push((order,pixels));
-            return self.flush_baseline(output,16);
+            return self.flush_ordered(output,16);
         }
         if baseline { self.baseline_gap = distance; } else { self.displayed = distance; }
         self.write_pixels(output,&pixels)
+    }
+
+    #[unconfined]
+    fn spatial_b<W: Write + Drop>(&mut self, nal: &[u8], output: &mut W) -> Option<()> {
+        if self.queued.is_empty() || self.params.bipred != 0 || self.params.constrained ||
+           self.poc_bits == 0 || nal[0]&31 != 1 { return None; }
+        let reference = nal[0]&96 != 0;
+        let mut bits = payload(nal)?;
+        if bits.ue()? != 0 || !matches!(bits.ue()?,1 | 6) || bits.ue()? != self.params.pps { return None; }
+        let frame = bits.take(self.frame_bits)?;
+        if Some(frame) != self.next_frame { return None; }
+        let poc = self.unwrap_poc(bits.take(self.poc_bits)?);
+        if bits.se()? != 0 || bits.take(1)? != 1 { return None; }
+        let change = bits.take(1)? != 0;
+        let forward = if change { bits.ue()?+1 } else { self.params.default_refs };
+        let backward = if change { bits.ue()?+1 } else { self.params.backward_refs };
+        if forward != 1 || backward != 1 { return None; }
+        let modulus = 1usize << self.frame_bits;
+        let pair = self.buffer.spatial_pair(&mut bits,poc,modulus)?;
+        if reference && bits.take(1)? != 0 { return None; }
+        let qp = self.params.qp+bits.se()?;
+        if qp < 0 || qp > 51 { return None; }
+        let (idc,a,b) = filter_settings(&mut bits,self.params.filter_control)?;
+        let mut slices = Vec::new();
+        slices.push(super::bidirectional::Slice { first: 0, kind: 1, bits, spatial: true, explicit: Vec::new(),
+                                                  active: [1,1], init: 0, qp, idc, a, b });
+        let mut pixels = super::intra::zeros(self.buffer.latest().len());
+        let mut motion = Vec::new();
+        if reference { motion.resize(self.width*self.height/16,(0i16,0i16,0u8)); }
+        super::bidirectional::decode(&mut slices,&self.buffer,&mut pixels,self.width,
+                                     self.buffer.spatial_motion(pair[1])?,1,self.direct8,&[],
+                                     self.params.chroma_offset,false,&[],None,Some(pair),&mut motion)?;
+        if reference {
+            self.buffer.mark(&[],modulus)?;
+            self.buffer.advance(Some(pixels.to_vec()),0);
+            self.buffer.save_spatial(poc,motion);
+            self.next_frame = Some((frame+1)%modulus);
+            self.absolute_poc = poc;
+        }
+        self.queued.push((poc,pixels));
+        self.flush_ordered(output,16)
     }
 
     // Non-reference B pictures may precede one or two pending anchors.
@@ -871,7 +931,11 @@ impl Picture {
     // wraparound does not require an unbounded presentation queue.
     #[unconfined]
     pub fn display_b<W: Write + Drop>(&mut self, nals: &[&[u8]], output: &mut W) -> Option<()> {
-        if self.profile == 66 && !self.params.bottom_delta && !self.queued.is_empty() { return None; }
+        if self.hierarchical_b() {
+            if nals.len() != 1 { return None; }
+            return self.spatial_b(nals[0],output);
+        }
+        if !self.queued.is_empty() && !(self.profile == 66 && self.params.bottom_delta) { return None; }
         if self.params.bipred == 2 && (self.fields || self.mbaff) { return None; }
         if self.fields { return self.display_paff(nals,output); }
         if self.mbaff && nals.len() == 1 { return self.display_mbaff(nals[0],output); }
@@ -978,7 +1042,7 @@ impl Picture {
         super::bidirectional::decode(&mut slices, &self.buffer, &mut pixels, self.width,
                                      grid, future, self.direct8, &scales, self.params.chroma_offset,
                                      self.params.cabac,&slots,
-                                     if self.params.bipred == 2 { Some((&self.distances,behind)) } else { None })?;
+                                     if self.params.bipred == 2 { Some((&self.distances,behind)) } else { None },None,&mut [])?;
         self.displayed = behind;
         self.write_pixels(output,&pixels)?;
         if reference {
@@ -1039,7 +1103,7 @@ impl Picture {
         }
         let delta = if (self.poc_delta && !self.fields) || ((self.mbaff || whole) && bits.bottom_field.is_none() && self.params.bottom_delta) { bits.se()? } else { 0i64 };
         if whole && delta != 0 { return None; }
-        if self.profile == 66 && self.params.bottom_delta {
+        if self.queued_output() {
             // Both fields must describe the same progressive presentation time.
             if self.poc_bits != 0 {
                 if bits.se()? != 0 { return None; }
@@ -1070,8 +1134,11 @@ impl Picture {
                 if self.params.weighted { weights.read(bits, active)?; }
             } else if !matches!(slice, 2 | 7) { return None; }
             if bits.take(1)? != 0 {
-                if self.profile != 66 { return None; }
+                if self.profile != 66 && !self.hierarchical_b() { return None; }
                 ops = super::dpb::commands(bits)?;
+                if self.hierarchical_b() {
+                    for op in ops.iter() { if op.0 > 1 { return None; } }
+                }
             }
             0usize
         } else {

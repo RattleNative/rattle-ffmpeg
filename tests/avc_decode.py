@@ -114,6 +114,7 @@ def check_decode(folder):
     check_baseline_non_reference(folder)
     check_baseline_display_order(folder)
     check_b_order(folder)
+    check_hierarchical_b(folder)
     check_fields(folder)
     check_field_boundaries(folder)
     check_field_order_cycles(folder)
@@ -1182,6 +1183,43 @@ def check_baseline_non_reference(folder):
             ('frame gap', skip(0, 4)), ('unavailable reference', skip(0, refs='1'+ue(2)+'0')),
             ('out-of-order anchor', anchor(3, 13, 201))]:
         reject_packet(folder, stream+older, 'Baseline non-reference P '+name, packet)
+
+
+def check_hierarchical_b(folder):
+    # The reference B at POC 4 must supply opposite lists for POCs 2 and 6.
+    sps = bytes([77, 0x40, 30])+pack(ue(0)*4+ue(4)+'0'+ue(0)*2+'11001')
+    pps = pack(ue(0)*2+'01'+ue(0)*3+'000'+ue(0)*3+'1001')
+    prefix = nal(0x67, sps)+nal(0x68, pps)
+
+    def anchor(frame, poc, level):
+        header = ue(0)+ue(7)+ue(0)+f'{frame:04b}'
+        header += (ue(0) if frame == 0 else '')+f'{poc:04b}'+se(0)
+        header += ('00' if frame == 0 else '0')+se(0)+ue(1)+ue(25)
+        return nal(0x65 if frame == 0 else 0x41, pack(header)+bytes([level])*384+b'\x80')
+
+    def direct(frame, poc, reference=False, lists='00', spatial=1):
+        header = ue(0)+ue(6)+ue(0)+f'{frame:04b}{poc:04b}'+se(0)+f'{spatial}0'+lists
+        header += ('0' if reference else '')+se(0)+ue(1)
+        return nal(0x21 if reference else 1, pack(header+ue(1)+'1'))
+
+    anchors = prefix+anchor(0, 0, 40)+anchor(1, 8, 200)
+    middle = anchors+direct(2, 4, reference=True)
+    data = middle+direct(3, 2)+direct(3, 6)
+    compare_ordered_planes(folder / 'hierarchical-b.mp4', data,
+                           b''.join(bytes([v])*384 for v in (40, 80, 120, 160, 200)))
+    # Select the original anchors instead of the nearest reference B.
+    def select(distance):
+        return '1'+ue(0)+ue(distance-1)+ue(3)
+
+    data = middle+direct(3, 2, lists='0'+select(2))+direct(3, 6, lists=select(3)+'0')
+    compare_ordered_planes(folder / 'hierarchical-lists.mp4', data,
+                           b''.join(bytes([v])*384 for v in (40, 120, 120, 120, 200)))
+    for name, packet in [
+            ('unavailable list entry', direct(3, 2, lists=select(4)+'0')),
+            ('duplicate reference POC', direct(3, 4)),
+            ('invalid frame number', direct(4, 2)),
+            ('unsupported temporal hierarchy', direct(3, 2, spatial=0))]:
+        reject_packet(folder, middle, name, packet)
 
 
 def check_b_order(folder):

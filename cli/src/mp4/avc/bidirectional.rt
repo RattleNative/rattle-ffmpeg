@@ -214,7 +214,8 @@ fn predict_row(src: &[u8], dst: &mut [u8], width: usize, bx: usize, by: usize,
 pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usize,
               colocated: &[(i16,i16,u8)], future: usize, direct8: bool,
               scales: &[i64], offset: i64, cabac: bool, presentation: &[usize],
-              implicit: Option<(&[usize;16],usize)>) -> Option<()> {
+              implicit: Option<(&[usize;16],usize)>, pair: Option<[usize;2]>,
+              capture: &mut [(i16,i16,u8)]) -> Option<()> {
     let field = slices[0].bits.bottom_field;
     let mut lists = [[0usize;16];2];
     for list in 0..2 {
@@ -222,6 +223,9 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
             let rank = slot(list,n,buffer.count(),future,field);
             lists[list][n] = if presentation.is_empty() { rank } else { presentation[rank] };
         }
+    }
+    if let Some(selected) = pair {
+        for list in 0..2 { lists[list][0] = selected[list]; }
     }
     let mut weights = [[32i64;16];16];
     if let Some((ages,behind)) = implicit {
@@ -349,6 +353,12 @@ pub fn decode(slices: &mut [Slice], buffer: &Buffer, dst: &mut [u8], width: usiz
             bits.finish()?;
             if bits.transform_mode { context.merge_counts(pitch,&quantizers,first,end); }
         }
+    }
+    // Spatial direct prediction needs the colocated zero flag before
+    // deblocking changes list indices into physical reference identities.
+    for i in 0..capture.len() {
+        let (x,y,tag) = if grids[0][i].2 == 255 { grids[1][i] } else { grids[0][i] };
+        if tag == 2 && x >= -1 && x <= 1 && y >= -1 && y <= 1 { capture[i].2 = 128; }
     }
     if filter {
         for list in 0..2 {

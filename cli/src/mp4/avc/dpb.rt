@@ -4,6 +4,7 @@
 pub struct Buffer {
     frames: Vec<Vec<u8>>,
     slots: [usize;16],
+    spatial: Vec<(i64,Vec<(i16,i16,u8)>)>,
     count: usize,
     limit: usize,
     names: [usize;16],
@@ -15,7 +16,7 @@ pub fn new(size: usize, limit: usize) -> Buffer {
     pixels.resize(size, 0u8);
     let mut frames = Vec::new();
     frames.push(pixels);
-    Buffer { frames, names: [0usize;16], long_limit: 0, slots: [0usize;16], count: 0, limit }
+    Buffer { frames, spatial: Vec::new(), names: [0usize;16], long_limit: 0, slots: [0usize;16], count: 0, limit }
 }
 
 // Interpreted after the last slice, so every slice sees the original references.
@@ -129,6 +130,7 @@ impl Buffer {
     pub fn reset(&mut self) -> &mut [u8] {
         self.names = [0usize;16];
         self.long_limit = 0;
+        self.spatial.clear();
         self.frames.truncate(1);
         self.slots[0] = 0;
         self.count = 1;
@@ -193,6 +195,49 @@ impl Buffer {
             }
             for i in 0..order.len().min(self.count) { order[i] = slots[i]; }
         }
+        self.modify(bits,order,modulus)
+    }
+
+    // Hierarchical spatial B pictures can reference another B picture.
+    // Keep display order and motion with the physical sample allocation.
+    pub fn save_spatial(&mut self, order: i64, motion: Vec<(i16,i16,u8)>) {
+        let index = self.slots[0];
+        if index == self.spatial.len() { self.spatial.push((order,motion)); }
+        else { self.spatial[index] = (order,motion); }
+    }
+
+    pub fn spatial_motion(&self, index: usize) -> Option<&[(i16,i16,u8)]> {
+        if index >= self.count { return None; }
+        Some(&self.spatial.get(self.slots[index])?.1)
+    }
+
+    // Build the first entry of each default B list, then apply the signaled
+    // PicNum changes independently. Identical lists swap the first two L1 entries.
+    pub fn spatial_pair(&self, bits: &mut super::bits::Bits, poc: i64, modulus: usize) -> Option<[usize;2]> {
+        if self.count < 2 { return None; }
+        let mut slots = [0usize;16];
+        let mut future = 0usize;
+        for i in 0..self.count {
+            let order = self.spatial.get(self.slots[i])?.0;
+            if order == poc { return None; }
+            if order > poc { future += 1; }
+            let mut j = i;
+            while j > 0 && self.spatial[self.slots[slots[j-1]]].0 < order {
+                slots[j] = slots[j-1];
+                j -= 1;
+            }
+            slots[j] = i;
+        }
+        let mut pair = [0usize;2];
+        for list in 0..2 {
+            let n = if list == 1 && (future == 0 || future == self.count) { 1usize } else { 0usize };
+            pair[list] = slots[super::bidirectional::slot(list,n,self.count,future,None)];
+            self.modify(bits,&mut pair[list..list+1],modulus)?;
+        }
+        Some(pair)
+    }
+
+    fn modify(&self, bits: &mut super::bits::Bits, order: &mut [usize], modulus: usize) -> Option<()> {
         if bits.take(1)? == 0 { return Some(()); }
         let mut distance = 0usize;
         let mut pos = 0usize;
