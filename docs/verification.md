@@ -1,19 +1,16 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `590b2c2` with a fixed subset of 110 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main, Extended, and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `cba7ba4` with a fixed subset of 111 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main, Extended, and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 110 | 11,745 |
+| Complete byte match and upstream checksum match | 111 | 11,803 |
 | Rejected before successful completion | 0 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/4bab6e7/docs/fate-h264.json) credited 108 streams and 11,625 frames. All 108 retained their decoded SHA-256 digests. Two previously rejected inputs contribute 120 frames to the default run.
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/f4ef0d7/docs/fate-h264.json) credited 110 streams and 11,745 frames. All 110 retained their decoded SHA-256 digests. The newly passing MR8_BT_B stream adds 58 frames with Extended profile B fields, temporal direct prediction, and long-term references.
 
-| Newly passing input | Coverage | Frames |
-| --- | --- | ---: |
-| MR6_BT_B | Extended profile field pairs with reference list changes and long-term marking | 60 |
-| MR7_BT_B | Long-term references across transitions between fields and frames | 60 |
+A generated B field test starts with identical reference lists. Swapping the first two entries of list 1 makes both output fields average 120 and 160, producing 140. After another short-term pair arrives, the lists differ and the expected field values are 160 and 190. Two more fixtures explicitly select the long-term fields at list positions 4 and 5. The decoder must reject position 6 and unsupported spatial direct prediction.
 
 A handcrafted stream assigns sample values 40 and 80 to the two IDR fields and 120 and 160 to the next pair. After promotion of the IDR pair, a field lookup of long-term picture number 0 must produce rows of 80 and 40. A frame lookup of index 0 must restore rows of 40 and 80. A separate short-term lookup must produce 160 in both fields. Rejection tests cover incomplete and mismatched promotions, missing long-term references, and a short-term field distance of 65,537 that could collide with a long-term identifier.
 
@@ -74,17 +71,16 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and exits successfully only when all 110 streams pass. The legacy `--regression` flag runs the same strict comparison.
+The last command writes `build/fate-h264.json` and exits successfully only when all 111 streams pass. The legacy `--regression` flag runs the same strict comparison.
 
 ### Extended comparison
 
-Run `python3 tests/fate_h264.py --extended` to include the [additional pinned samples](../tests/fate-h264-extra.sha256). The command writes `build/fate-h264-extended.json` and exits with status 1 for the recorded run. **110 of 114 streams passed**. The decoder rejected the other four. Any frames emitted before rejection matched the reference prefix exactly.
+Run `python3 tests/fate_h264.py --extended` to include the [additional pinned samples](../tests/fate-h264-extra.sha256). The command writes `build/fate-h264-extended.json` and exits with status 1 for the recorded run. **111 of 114 streams passed**. The decoder rejected the other three. Any frames emitted before rejection matched the reference prefix exactly.
 
 | Rejected input | Matching prefix in frames | Total frames |
 | --- | ---: | ---: |
 | CAPAMA3_Sand_F.264 | 1 | 50 |
 | CVMAPAQP3_Sony_E.jsv | 1 | 8 |
-| MR8_BT_B.h264 | 1 | 58 |
 | MR9_BT_B.h264 | 0 | 58 |
 
 ## What counts as a pass
