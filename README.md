@@ -174,7 +174,7 @@ Progressive CAVLC reference P pictures also support constrained intra prediction
 
 ### Non-reference B pictures
 
-For progressive streams, the decoder supports spatial and temporal direct prediction with CAVLC in Main, Extended and High profiles and with CABAC in Main and High profiles. Use picture order count type 0, at least two short-term reference slots, default reference list ordering for B slices, and unweighted, implicit, or explicit weighted biprediction. Explicit weights apply separately to luma, Cb, and Cr. A single-slice CAVLC P picture can precede the IDR in display order when it uses the IDR as its only reference. Mixed CABAC pictures containing B slices can become short-term references when they arrive in display order between pending anchors. The hierarchical mode below also accepts pictures made entirely of reference B slices.
+For progressive streams, the decoder supports spatial and temporal direct prediction with CAVLC in Main, Extended and High profiles and with CABAC in Main and High profiles. Use picture order count type 0, at least two short-term reference slots, default reference list ordering for B slices, and unweighted, implicit, or explicit weighted biprediction. High profile also supports a single reference slot for unweighted non-reference B pictures. Both lists then use the same retained frame. Explicit weights apply separately to luma, Cb, and Cr. A single-slice CAVLC P picture can precede the IDR in display order when it uses the IDR as its only reference. Mixed CABAC pictures containing B slices can become short-term references when they arrive in display order between pending anchors. The hierarchical mode below also accepts pictures made entirely of reference B slices.
 
 With default B lists and no explicit bottom field counts, the decoder can hold up to two future reference pictures for display. B pictures must arrive in increasing display order. Each partition can use one reference list or the rounded average of both predictions. Temporal direct prediction scales the colocated motion vector using the distances between pictures. The decoder drains pending pictures at IDR boundaries and at the end of the stream.
 
@@ -199,6 +199,8 @@ This mode queues up to 16 pictures for display independently of reference evicti
 Picture-adaptive frame/field coding (PAFF) lets a stream switch between full frames and complementary fields. Use Main profile, picture order count type 0, default reference lists, and one to eight short-term reference frames. Each MP4 sample carries a frame or a single field. Fields must arrive top first, share a frame number, and advance in display order.
 
 Both CAVLC and CABAC support I and P references, single-slice leading non-reference P pictures, and spatial or temporal direct B pictures. Spatial direct B frames require 8x8 direct inference. The bottom field of a frame can share the top field’s picture order count or follow it by one. Frame prediction interleaves the rows of each reference pair before sampling.
+
+High profile also supports unweighted B fields with one retained reference pair and picture order count type 0. Both reference fields must have the same order count. Each list has one active field, and the two lists select opposite parities.
 
 Extended profile PAFF supports CAVLC I and P references with picture order count type 1 and a single positive offset per cycle. Frames and top-first field pairs can share a reference buffer. List changes can select short-term and long-term references. Field commands that remove a short-term reference or promote it to a long-term index must cover both fields in the pair. Non-reference B fields support temporal direct prediction with one future field pair, default B reference lists, and unweighted prediction. Spatial direct prediction and full-frame B pictures remain unsupported in this mode.
 
@@ -230,7 +232,7 @@ ffmpeg -v error -i mbaff.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvi
 
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **126 of 126 complete streams** in the pinned subset. All 12,279 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **151 of 151 complete streams** in the pinned subset. All 16,182 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The extended comparison passes 151 of 160 streams and exits with status 1 for nine rejected inputs. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 

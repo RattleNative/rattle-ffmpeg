@@ -1,10 +1,10 @@
 {
   "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
   "upstream": "n7.1",
-  "decoder_sha256": "09d1c46ca9cb802d33c01a405a757854baf4b4cb71c3792b96df06f6e142e78d",
-  "passed": 126,
-  "total": 126,
-  "passed_frames": 12279,
+  "decoder_sha256": "6b78c572243f7f0d131ad4640c17f13abe160fc915c5ec9fefe4a4ebebc7a858",
+  "passed": 151,
+  "total": 151,
+  "passed_frames": 16182,
   "cases": [
     {
       "sample": "AUD_MW_E.264",
@@ -772,6 +772,60 @@
       "yuv_sha256": "3c45e87447e01243f7f6cbadb3ad0fd10208d1147d66bbed266f6c088c628a8c"
     },
     {
+      "sample": "HCAFF1_HHI.264",
+      "frames": 10,
+      "emitted_bytes": 1520640,
+      "exit_code": 0,
+      "matched_frames": 10,
+      "status": "pass",
+      "yuv_sha256": "42c3043b9c15d0241d6280cbcb6c88817b65929b7b0f219517b1ac13ff7ef65f"
+    },
+    {
+      "sample": "HCAFR1_HHI.264",
+      "frames": 10,
+      "emitted_bytes": 1520640,
+      "exit_code": 0,
+      "matched_frames": 10,
+      "status": "pass",
+      "yuv_sha256": "0df5e4159c0eb2cf35887bed1a360b07f5eac989ec55d2f39055a62f9f7ed853"
+    },
+    {
+      "sample": "HCAFR2_HHI.264",
+      "frames": 10,
+      "emitted_bytes": 1520640,
+      "exit_code": 0,
+      "matched_frames": 10,
+      "status": "pass",
+      "yuv_sha256": "411dc20c40ccb57a382b63281e16bf28f2a2bd0f7651f51fa2c5b9e4af69e23a"
+    },
+    {
+      "sample": "HCAFR3_HHI.264",
+      "frames": 10,
+      "emitted_bytes": 1520640,
+      "exit_code": 0,
+      "matched_frames": 10,
+      "status": "pass",
+      "yuv_sha256": "5da77d38be4eb74f63b6587f781c725faf05e88c478a93333d114b337cc31358"
+    },
+    {
+      "sample": "HCAFR4_HHI.264",
+      "frames": 10,
+      "emitted_bytes": 1520640,
+      "exit_code": 0,
+      "matched_frames": 10,
+      "status": "pass",
+      "yuv_sha256": "13659955dee5fb54162659d3f94211d3cfb410a85158bf36299d2b255dcaf695"
+    },
+    {
+      "sample": "HCAMFF1_HHI.264",
+      "frames": 10,
+      "emitted_bytes": 1520640,
+      "exit_code": 0,
+      "matched_frames": 10,
+      "status": "pass",
+      "yuv_sha256": "9b7ccb3954946bd35be6a6be56e0eb724aac760039054248f13fa1a6748166ea"
+    },
+    {
       "sample": "HCBP2_HHI_A.264",
       "frames": 250,
       "emitted_bytes": 38016000,
@@ -788,6 +842,96 @@
       "matched_frames": 250,
       "status": "pass",
       "yuv_sha256": "9320cb8e1ee8d626c25ccb858c1800db5ad74ed7dcbd234c56258ae5d84aff7a"
+    },
+    {
+      "sample": "HPCADQ_BRCM_B.264",
+      "frames": 300,
+      "emitted_bytes": 45619200,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "920d4cab6b6093e9d7b6ac1d36967120b5031c7dac4bb65dc629dd9b34e8233f"
+    },
+    {
+      "sample": "HPCAFLNL_BRCM_C.264",
+      "frames": 300,
+      "emitted_bytes": 45619200,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "67df2c18aac5a090562522607c827211e9833608272ad7f6453096387364508b"
+    },
+    {
+      "sample": "HPCAFL_BRCM_C.264",
+      "frames": 300,
+      "emitted_bytes": 45619200,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "2a66ff1f727382d4a124e6953edfeb0b77b7dbacf0e89139a0daa88781750182"
+    },
+    {
+      "sample": "HPCALQ_BRCM_B.264",
+      "frames": 300,
+      "emitted_bytes": 45619200,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "920d4cab6b6093e9d7b6ac1d36967120b5031c7dac4bb65dc629dd9b34e8233f"
+    },
+    {
+      "sample": "HPCANL_BRCM_C.264",
+      "frames": 300,
+      "emitted_bytes": 45619200,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "e3a7054b389407734d08a768ee919a584649d24daf261aa7f754236bc78fa1d3"
+    },
+    {
+      "sample": "HPCA_BRCM_C.264",
+      "frames": 300,
+      "emitted_bytes": 45619200,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "c086e5b18e0406064eec25c31ca36721ef7c0b1466e570082acef53c49417479"
+    },
+    {
+      "sample": "HPCVFLNL_BRCM_A.264",
+      "frames": 300,
+      "emitted_bytes": 45619200,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "67df2c18aac5a090562522607c827211e9833608272ad7f6453096387364508b"
+    },
+    {
+      "sample": "HPCVFL_BRCM_A.264",
+      "frames": 300,
+      "emitted_bytes": 45619200,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "2a66ff1f727382d4a124e6953edfeb0b77b7dbacf0e89139a0daa88781750182"
+    },
+    {
+      "sample": "HPCVNL_BRCM_A.264",
+      "frames": 300,
+      "emitted_bytes": 45619200,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "e3a7054b389407734d08a768ee919a584649d24daf261aa7f754236bc78fa1d3"
+    },
+    {
+      "sample": "HPCV_BRCM_A.264",
+      "frames": 300,
+      "emitted_bytes": 45619200,
+      "exit_code": 0,
+      "matched_frames": 300,
+      "status": "pass",
+      "yuv_sha256": "c086e5b18e0406064eec25c31ca36721ef7c0b1466e570082acef53c49417479"
     },
     {
       "sample": "LS_SVA_D.264",
@@ -1139,6 +1283,87 @@
       "matched_frames": 30,
       "status": "pass",
       "yuv_sha256": "d5fbeb6a91bcb6f520d17fab46bd50620690c969ee3a2d33aa3ace9e76d286f7"
+    },
+    {
+      "sample": "freh10.264",
+      "frames": 100,
+      "emitted_bytes": 15206400,
+      "exit_code": 0,
+      "matched_frames": 100,
+      "status": "pass",
+      "yuv_sha256": "bd9f46343c10a380f1d381e5a0e36867341e9848504ae8caca0474928aaf992b"
+    },
+    {
+      "sample": "freh11.264",
+      "frames": 100,
+      "emitted_bytes": 15206400,
+      "exit_code": 0,
+      "matched_frames": 100,
+      "status": "pass",
+      "yuv_sha256": "020b906dd1899f377b077572a0f09bc902ce4e0fbf06bef516e7f139df4c6138"
+    },
+    {
+      "sample": "freh3.264",
+      "frames": 100,
+      "emitted_bytes": 15206400,
+      "exit_code": 0,
+      "matched_frames": 100,
+      "status": "pass",
+      "yuv_sha256": "98e9530a8b7c73dcf6e607e021a64ec97aa6fb1fa59e140e72e20fc8354de614"
+    },
+    {
+      "sample": "freh4.264",
+      "frames": 100,
+      "emitted_bytes": 15206400,
+      "exit_code": 0,
+      "matched_frames": 100,
+      "status": "pass",
+      "yuv_sha256": "d2fa32bd2870405b944ee2c037e11e9ed68037473a8583375d4391693bc3f7de"
+    },
+    {
+      "sample": "freh5.264",
+      "frames": 100,
+      "emitted_bytes": 15206400,
+      "exit_code": 0,
+      "matched_frames": 100,
+      "status": "pass",
+      "yuv_sha256": "f5692a6696e80b74b37364b3f47c53ea1bda6b21f60259ab29756ec27e0c769e"
+    },
+    {
+      "sample": "freh6.264",
+      "frames": 100,
+      "emitted_bytes": 15206400,
+      "exit_code": 0,
+      "matched_frames": 100,
+      "status": "pass",
+      "yuv_sha256": "3c181b8a0bb05a0c768db68fdfe4c64953acf69e27e6f2b2ffab7b9c27dcb17d"
+    },
+    {
+      "sample": "freh8.264",
+      "frames": 100,
+      "emitted_bytes": 15206400,
+      "exit_code": 0,
+      "matched_frames": 100,
+      "status": "pass",
+      "yuv_sha256": "fe1987a04e1001ab8bb8e241b45c551c0c4309aa9f0a44cb6015db636459448e"
+    },
+    {
+      "sample": "freh9.264",
+      "frames": 100,
+      "emitted_bytes": 15206400,
+      "exit_code": 0,
+      "matched_frames": 100,
+      "status": "pass",
+      "yuv_sha256": "69a7c8af0cda84a6ee238d707a8350637bccbfd6885f056d4307151949469417"
+    },
+    {
+      "sample": "test8b43.264",
+      "frames": 43,
+      "emitted_bytes": 33684480,
+      "exit_code": 0,
+      "matched_frames": 43,
+      "status": "pass",
+      "yuv_sha256": "50b3826175c3f47dcfe24b6985e1c04f2ab0761bf5cb9bfe562d8091d9631bc7"
     }
   ]
 }

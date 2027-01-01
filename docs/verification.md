@@ -1,16 +1,18 @@
 # Verifying H.264 output
 
-The [recorded run](fate-h264.json) tests decoder source at commit `a0ed55d` with a fixed subset of 126 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main, Extended, and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
+The [recorded run](fate-h264.json) tests decoder source at commit `c20cbd5` with a fixed subset of 151 [FFmpeg FATE H.264 samples](https://fate-suite.ffmpeg.org/h264-conformance/). The sample list includes Baseline, Main, Extended, and High profiles, including interlaced Main, Extended, and High profile inputs. It is a development corpus selected by filename, not a random sample of videos or the full FATE suite.
 
 | Result | Streams | Frames credited |
 | --- | ---: | ---: |
-| Complete byte match and upstream checksum match | 126 | 12,279 |
+| Complete byte match and upstream checksum match | 151 | 16,182 |
 | Rejected before successful completion | 0 | 0 |
 | Successful exit with different output | 0 | 0 |
 
-The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/70b3900/docs/fate-h264.json) credited 114 streams and 11,919 frames. All 114 retained their decoded SHA-256 digests. The 12 Motorola `.26l` streams add 360 frames across frame, field, MBAFF, and PAFF coding. The harness uses the checksum names from [FFmpeg n7.1's H.264 test definitions](https://github.com/FFmpeg/FFmpeg/blob/n7.1/tests/fate/h264.mak). Eight full streams use the entropy coder in the checksum name. The four level-specific streams keep their filename stems.
+The [previous report](https://github.com/RattleNative/rattle-ffmpeg/blob/888a798/docs/fate-h264.json) credited 126 streams and 12,279 frames. All 126 retained their decoded SHA-256 digests. The 25 additional FRext streams contribute 3,903 frames. The harness uses the case names in [FFmpeg n7.1's H.264 test definitions](https://github.com/FFmpeg/FFmpeg/blob/n7.1/tests/fate/h264.mak), including spelling differences between sample filenames and checksum records.
 
-Both PAFF streams signal a one-tick difference between the fields of a full frame. The CABAC stream uses temporal direct prediction and the CAVLC stream uses spatial direct prediction. Handcrafted fixtures check that spatial prediction rounds the average of 40 and 201 to 121 with either a future frame or a future field pair. The decoder rejects inconsistent offsets across slices and offsets outside the supported range.
+High profile fixtures check explicit zero field order deltas and reject nonzero deltas in progressive pictures. With one retained frame, spatial and temporal direct B pictures must reproduce the newer anchor value of 200. With one retained field pair, the two reference lists select opposite parities. The expected B fields average 120 and 160 to 140. Negative tests cover duplicate picture order, repeated field parity, and unequal reference field order.
+
+The two Motorola PAFF streams signal a one-tick difference between the fields of a full frame. The CABAC stream uses temporal direct prediction and the CAVLC stream uses spatial direct prediction. Handcrafted fixtures check that spatial prediction rounds the average of 40 and 201 to 121 with either a future frame or a future field pair. The decoder rejects inconsistent offsets across slices and offsets outside the supported range.
 
 A 52-frame fixture inserts two B pictures between consecutive anchors across a four-bit frame number wrap. Every B picture must equal the midpoint of its anchors. A second fixture promotes the IDR to long-term index 0, evicts a newer short-term frame, and checks temporal prediction against sample values 40, 80, 120, 40, and 40 in display order. Negative cases cover a duplicate picture order count, an unallocated long-term index, a missing long-term reference, and an inactive temporal reference.
 
@@ -68,7 +70,7 @@ The generated tests also exercise both entropy modes with row-aligned slices, mi
 
 ## Reproduce the comparison
 
-Build from the repository root using the README instructions. The first comparison downloads about 53.9 MiB of media and reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
+Build from the repository root using the README instructions. The first comparison downloads about 80.2 MiB of media and reference files into `build/fate`. The [manifest](../tests/fate-h264.sha256) pins both inputs and expected results by SHA-256. Subsequent runs verify the cache and can run offline.
 
 ```sh
 ./build.sh
@@ -77,11 +79,23 @@ python3 tests/test_fate_h264.py
 python3 tests/fate_h264.py
 ```
 
-The last command writes `build/fate-h264.json` and exits successfully only when all 126 streams pass. The legacy `--regression` flag runs the same strict comparison.
+The last command writes `build/fate-h264.json` and exits successfully only when all 151 streams pass. The legacy `--regression` flag runs the same strict comparison.
 
 ### Extended comparison
 
-Run `python3 tests/fate_h264.py --extended` to include any [additional pinned samples](../tests/fate-h264-extra.sha256). The extra manifest is currently empty. Both commands checked the same 126 streams and produced identical reports. The extended command writes `build/fate-h264-extended.json`.
+Run `python3 tests/fate_h264.py --extended` to include [nine additional pinned streams](../tests/fate-h264-extra.sha256) and write `build/fate-h264-extended.json`. This run passed 151 of 160 streams and exited with status 1. The decoder rejected the following inputs. Partial matches earn no credit. No stream exited successfully with different pixels.
+
+| Sample | Matching frames before rejection | Total frames |
+| --- | ---: | ---: |
+| `FRExt1_Panasonic.avc` | 3 | 8 |
+| `FRExt2_Panasonic.avc` | 1 | 15 |
+| `FRExt3_Panasonic.avc` | 3 | 11 |
+| `FRExt4_Panasonic.avc` | 1 | 10 |
+| `FRExt_MMCO4_Sony_B.264` | 0 | 60 |
+| `HPCAMAPALQ_BRCM_B.264` | 1 | 300 |
+| `HPCAMOLQ_BRCM_B.264` | 0 | 100 |
+| `HPCAQ2LQ_BRCM_B.264` | 0 | 100 |
+| `HPCVMOLQ_BRCM_B.264` | 0 | 100 |
 
 ## What counts as a pass
 
