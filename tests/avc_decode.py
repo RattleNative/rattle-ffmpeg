@@ -1778,14 +1778,17 @@ def check_paff_order(folder):
     idr = ue(0)+ue(7)+ue(0)+'000010'+ue(0)+'000000'+se(0)+ue(1)+ue(25)
     prefix = nal(0x67, sps)+nal(0x68, pps)
     prefix += nal(0x65, pack(idr)+bytes([40])*384+b'\x80')+field_p(0, 1, 1)
-    header = ue(0)+ue(7)+ue(0)+'00010'+'0110'+'0'+se(0)+ue(1)+ue(25)
-    anchor = nal(0x61, pack(header)+bytes([201])*384+pack(ue(25))+bytes([201])*384+b'\x80')
+    def reference(delta=''):
+        header = ue(0)+ue(7)+ue(0)+'00010'+'0110'+delta+'0'+se(0)+ue(1)+ue(25)
+        return nal(0x61, pack(header)+bytes([201])*384+pack(ue(25))+bytes([201])*384+b'\x80')
 
-    def skip(poc, bottom=None, spatial=0, leading=False, first=0, run=None):
+    anchor = reference()
+
+    def skip(poc, bottom=None, spatial=0, leading=False, first=0, run=None, delta=''):
         mode = '0' if bottom is None else f'1{bottom}'
         frame = 1 if leading else 2
         flags = '00' if leading else f'{spatial}000'
-        header = ue(first)+ue(5 if leading else 6)+ue(0)+f'{frame:04b}{mode}{poc:04b}'
+        header = ue(first)+ue(5 if leading else 6)+ue(0)+f'{frame:04b}{mode}{poc:04b}'+delta
         if run is None:
             run = 2 if bottom is None else 1
         return nal(1, pack(header+flags+se(0)+ue(1)+ue(run)+'1'))
@@ -1810,6 +1813,20 @@ def check_paff_order(folder):
                          bytes([40])*768+bytes([121])*768+bytes([201])*768)
     reject_packet(folder, partial, 'PAFF slice past end', skip(4, first=2, run=1))
     reject_packet(folder, partial, 'PAFF inconsistent slice POC', skip(5, first=1, run=1))
+
+    # The frame at POC 6 contains fields at 6 and 7. The B frame at 4
+    # also signals a one-tick offset between its two fields.
+    pps = pack(ue(0)*2+'01'+ue(0)*3+'000'+ue(0)*3+'1001')
+    timed = nal(0x67, sps)+nal(0x68, pps)
+    timed += nal(0x65, pack(idr)+bytes([40])*384+b'\x80')+field_p(0, 1, 1)
+    timed_anchor = timed+reference(se(1))
+    data = timed_anchor+skip(2, 0)+skip(3, 1)+skip(4, delta=se(1))
+    compare_ordered_planes(folder / 'paff-offset.mp4', data, expected[2*768:])
+    for offset in (-1, 2):
+        reject_packet(folder, timed, 'unsupported PAFF anchor offset', reference(se(offset)))
+        reject_packet(folder, timed_anchor, 'unsupported PAFF B offset', skip(4, delta=se(offset)))
+    partial = timed_anchor+skip(4, run=1, delta=se(1))
+    reject_packet(folder, partial, 'inconsistent PAFF slice offsets', skip(4, first=1, run=1, delta=se(0)))
     print('PAFF leading P pictures, temporal B averaging, and rejection checks passed')
 
 
