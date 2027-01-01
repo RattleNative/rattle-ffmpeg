@@ -4,6 +4,24 @@ use super::{arithmetic, cabac, bidirectional, deblock, intra, motion, picture};
 use super::dpb::Buffer;
 use super::bits::Bits;
 
+// Store each field in the same pair-major layout as field-coded MBAFF
+// macroblocks. Motion tags arrive in physical field slot order. The second
+// field can also refer to the first field of its own pair.
+const COMPLEMENT: u8 = 63;
+
+pub fn capture_field(dst: &mut Vec<(i16,i16,u8)>, src: &[(i64,i64,u8)], width: usize, bottom: bool) {
+    let pitch = width/4;
+    dst.resize(src.len()*2,(0i16,0i16,0u8));
+    for i in 0..src.len() {
+        let (x,y,tag) = src[i];
+        let slot = if tag < 2 { 0u8 } else if !bottom { ((tag-2)^1)+1 }
+                   else if tag == 2 { COMPLEMENT } else { tag-2 };
+        let pair = (i/pitch/4)*(width/16)+(i%pitch)/4;
+        let at = pair*32+(bottom as usize)*16+(i/pitch%4)*4+i%4;
+        dst[at] = (x as i16,y as i16,slot|64);
+    }
+}
+
 // One row for frames and one per field parity. Field list indices alternate
 // between the same and opposite parity for each past reference frame.
 pub fn scales(ages: &[usize;16], deltas: &[i64;16], count: usize, behind: usize, delta: i64, anchors: usize) -> Vec<[i64;33]> {

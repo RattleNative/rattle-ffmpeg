@@ -1601,6 +1601,24 @@ def check_mbaff_initial_fields(folder):
                 ('backward field order', field(1-bottom, 15))]:
             reject_packet(folder, prefix+first, 'MBAFF '+name, packet)
 
+    # Decode a second reference pair from the woven P frame. A skip in
+    # each field selects the same parity of the previous frame.
+    def field_skip(frame, bottom, poc):
+        header = ue(0)+ue(5)+ue(0)+f'{frame:04b}1{bottom}{poc:04b}'
+        return nal(0x41, pack(header+'000'+se(0)+ue(1)+ue(1)+'1'))
+
+    data = prefix+field(0, 0, True)+field(1, 1)
+    header = ue(0)+ue(5)+ue(0)+'000100010'+se(1)
+    data += nal(0x41, pack(header+'000'+se(0)+ue(1)+ue(2)+'1'))
+    top = field_skip(2, 0, 4)
+    pair = data+top+field_skip(2, 1, 5)
+    header = ue(0)+ue(5)+ue(0)+'001100110'+se(1)
+    final = nal(0x41, pack(header+'000'+se(0)+ue(1)+ue(2)+'1'))
+    compare_ordered_planes(folder / 'mbaff-field-switch.mp4', pair+final, expected*4)
+    reject_packet(folder, data, 'missing P field complement', top)
+    reject_packet(folder, data+top, 'repeated top P field', field_skip(2, 0, 5))
+    reject_packet(folder, data+top, 'frame interrupts a P field pair', final)
+
 
 def check_mbaff_order(folder):
     # One macroblock pair per picture. Decode the IDR before two leading P

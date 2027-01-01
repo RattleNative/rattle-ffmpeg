@@ -358,7 +358,9 @@ impl Picture {
         }
         if !self.fields && self.mb_first_bottom.is_none() { self.anchor(&h); }
         let whole = h.whole;
-        let frames = if whole && h.inter { Some(self.buffer.woven(self.width)?) } else { None };
+        let frames = if whole && h.inter { Some(self.buffer.woven(self.width)?) }
+                     else if self.mbaff && field && h.inter { Some(self.buffer.separated(self.width,&self.pending_field)?) }
+                     else { None };
         let source = if let Some(view) = &frames { view } else { &self.buffer };
         let rows = if whole { self.height*2 } else if self.mbaff { self.height/2 } else { self.height };
         let size = self.width*rows;
@@ -440,8 +442,11 @@ impl Picture {
             super::deblock::slice(v,self.width/2,8,&quantizers,offset,a,b,&strengths,first,last,idc == 2);
         }
         if self.mbaff {
-            // An IDR field and its complement form one anchor for subsequent
-            // MBAFF frames. Keep the first field available for P prediction.
+            if self.mb_first_bottom.is_none() { self.mb_motion.clear(); }
+            let motion = if cabac { grids.motion() } else { &vectors[..] };
+            super::mbaff::capture_field(&mut self.mb_motion,motion,self.width,parity?);
+            // Only complete pairs become frame references. Keep earlier
+            // anchors available to both fields until the second is decoded.
             self.next_frame = h.next_frame;
             if let Some(bottom) = self.mb_first_bottom {
                 let modulus = 1usize << self.poc_bits;
@@ -449,12 +454,13 @@ impl Picture {
                 if gap > 1 { return None; }
                 self.mb_delta[0] = if bottom { -(gap as i64) } else { gap as i64 };
                 if bottom { self.current_poc = h.identity.2; }
-                self.buffer.complete_pair(&next,self.width,bottom);
+                self.buffer.complete_pair(&self.pending_field,&next,self.width,bottom);
+                self.pending_field.clear();
                 self.mb_first_bottom = None;
             } else {
-                self.mb_motion.clear();
                 self.mb_first_bottom = parity;
-                self.buffer.replace_idr(next);
+                if h.idr { self.buffer.begin_pair(); }
+                self.pending_field = next;
             }
             return Some(());
         }
@@ -823,7 +829,7 @@ impl Picture {
     // B pictures use one or two future anchors and default list ordering.
     #[unconfined]
     fn mbaff_slice(&self, nal: &[u8]) -> Option<(Slice,(usize,i64,bool,usize,[usize;2],(usize,i64,i64)))> {
-        if self.pending == 0 || nal[0] != 1 || !self.direct8 { return None; }
+        if self.mb_first_bottom.is_some() || self.pending == 0 || nal[0] != 1 || !self.direct8 { return None; }
         let mut bits = payload(nal)?;
         bits.constrained = self.params.constrained;
         bits.transform_mode = self.params.transform_mode;
@@ -1124,7 +1130,7 @@ impl Picture {
                 let bottom = bits.take(1)? != 0;
                 if let Some(first) = self.mb_first_bottom {
                     if idr || bottom == first { return None; }
-                } else if !idr || self.max_refs == 0 { return None; }
+                } else if self.max_refs == 0 || self.max_refs > 8 || (!idr && bottom) { return None; }
                 bits.bottom_field = Some(bottom);
             } else if self.mb_first_bottom.is_some() { return None; }
         }
@@ -1170,7 +1176,13 @@ impl Picture {
                     for i in 0..active { order[i] = i; }
                 } else if self.fields {
                     if bits.take(1)? != 0 { return None; }
-                    self.buffer.field_list(&mut order[..active],self.bottom)?;
+                    let count = self.buffer.count().min(2*self.max_refs-self.bottom as usize);
+                    super::dpb::field_list(&mut order[..active],count)?;
+                } else if self.mbaff && bits.bottom_field.is_some() {
+                    if bits.take(1)? != 0 { return None; }
+                    let second = self.mb_first_bottom.is_some() as usize;
+                    let count = (2*self.buffer.count()+second).min(2*self.max_refs-second);
+                    super::dpb::field_list(&mut order[..active],count)?;
                 } else if self.mbaff {
                     if active > self.buffer.count() || bits.take(1)? != 0 { return None; }
                     for i in 0..active { order[i] = i; }

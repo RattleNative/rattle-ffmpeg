@@ -43,6 +43,16 @@ pub fn commands(bits: &mut super::bits::Bits) -> Option<Vec<(usize,usize,usize)>
 const LONG: usize = 131073;
 const MISSING: usize = 16;
 
+// Top-first field pairs occupy consecutive slots in reverse decode order.
+// Alternate same and opposite parity, then append any unpaired top field.
+pub fn field_list(order: &mut [usize], available: usize) -> Option<()> {
+    if order.len() > available { return None; }
+    for i in 0..order.len() {
+        order[i] = if i%2 == 1 { i-1 } else { (i+1).min(available-1) };
+    }
+    Some(())
+}
+
 impl Buffer {
     pub fn marked(&self) -> bool { self.names[0] != 0 }
 
@@ -177,17 +187,6 @@ impl Buffer {
         Some(&self.frames[self.slots[index]])
     }
 
-    // Top-first field pairs occupy consecutive slots in reverse decode order.
-    // Alternate same and opposite parity, then append any unpaired top field.
-    pub fn field_list(&self, order: &mut [usize], bottom: bool) -> Option<()> {
-        let available = if bottom && self.count == self.limit { self.count-1 } else { self.count };
-        if order.len() > available { return None; }
-        for i in 0..order.len() {
-            order[i] = if i%2 == 1 { i-1 } else { (i+1).min(available-1) };
-        }
-        Some(())
-    }
-
     // Consecutive frame numbers let us express PicNum as a distance from
     // the current picture. Commands 0 and 1 subtract and add modulo MaxPicNum.
     pub fn list(&self, bits: &mut super::bits::Bits, order: &mut [usize], modulus: usize) -> Option<()> {
@@ -306,11 +305,25 @@ impl Buffer {
 // PAFF stores references as fields in reverse decode order. A frame slice
 // needs a view with the rows of each complete pair interleaved per plane.
 impl Buffer {
-    pub fn complete_pair(&mut self, second: &[u8], width: usize, first_bottom: bool) {
+    // Expose each woven reference as two field slots. A pending first
+    // field occupies the newest slot until its complement is decoded.
+    pub fn separated(&self, width: usize, first: &[u8]) -> Option<Buffer> {
+        if self.limit > 8 { return None; }
+        let mut fields = empty(2*self.limit);
+        for i in 0..self.count {
+            fields.insert_frame(self.get(self.count-1-i)?,width,false);
+        }
+        if !first.is_empty() { fields.advance(Some(first.to_vec()),0); }
+        Some(fields)
+    }
+
+    pub fn begin_pair(&mut self) { self.count = 0; }
+
+    pub fn complete_pair(&mut self, first: &[u8], second: &[u8], width: usize, first_bottom: bool) {
         let mut pixels = super::intra::zeros(second.len()*2);
-        rows(&mut pixels,self.latest(),width,if first_bottom { 1 } else { 0 });
+        rows(&mut pixels,first,width,if first_bottom { 1 } else { 0 });
         rows(&mut pixels,second,width,if first_bottom { 0 } else { 1 });
-        self.replace_idr(pixels);
+        self.advance(Some(pixels),0);
     }
 
     // Extended profile I/P pictures keep one name per pair. Use the
