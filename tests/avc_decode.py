@@ -1933,7 +1933,7 @@ def check_field_order_cycles(folder):
 
 def check_pair_marking(folder):
     cycle = ue(1)+'0'+se(-2)+se(1)+ue(1)+se(2)
-    sps = bytes([88, 0x60, 30])+pack(ue(0)*2+cycle+ue(3)+'0'+ue(0)*2+'001001')
+    sps = bytes([88, 0x60, 30])+pack(ue(0)+ue(12)+cycle+ue(3)+'0'+ue(0)*2+'001001')
     pps = pack(ue(0)*2+'01'+ue(0)*3+'000'+ue(0)*3+'1001')
     start = nal(0x67, sps)+nal(0x68, pps)
 
@@ -1942,14 +1942,14 @@ def check_pair_marking(folder):
 
     def pcm(frame, bottom, value, marking='0'):
         idr = frame == 0 and not bottom
-        header = ue(0)+ue(7)+ue(0)+f'{frame:04b}1{bottom}'
+        header = ue(0)+ue(7)+ue(0)+f'{frame:016b}1{bottom}'
         header += (ue(0) if idr else '')+se(0)+marking+se(0)+ue(1)+ue(25)
         return nal(0x65 if idr else 0x41, pack(header)+bytes([value])*384+b'\x80')
 
-    def skip(frame, index, bottom=None, marking='0'):
-        header = ue(0)+ue(5)+ue(0)+f'{frame:04b}'
+    def skip(frame, index, bottom=None, op=2):
+        header = ue(0)+ue(5)+ue(0)+f'{frame:016b}'
         header += '0'+se(0)*2 if bottom is None else f'1{bottom}'+se(0)
-        header += '01'+ue(2)+ue(index)+ue(3)+marking+se(0)+ue(1)
+        header += '01'+ue(op)+ue(index)+ue(3)+'0'+se(0)+ue(1)
         return nal(0x41, pack(header+ue(2 if bottom is None else 1)+'1'))
 
     def rows(top, bottom):
@@ -1962,6 +1962,14 @@ def check_pair_marking(folder):
     stream = pair+skip(2, 0, 0)+skip(2, 0, 1)+skip(3, 0)+skip(4, 1, 0)+skip(4, 1, 1)
     expected = rows(40, 80)+rows(120, 160)+rows(80, 40)+rows(40, 80)*2
     compare_ordered_planes(folder / 'pair-marking.mp4', stream, expected)
+    # Select the preceding bottom field, then the current top field.
+    short = pair+skip(2, 2, 0, op=0)+skip(2, 0, 1, op=0)
+    compare_ordered_planes(folder / 'short-field-list.mp4', short,
+                           rows(40, 80)+rows(120, 160)+rows(160, 160))
+    # A 16-bit frame number permits field distances above 65536. A missing
+    # short-term field at distance 65537 must never resolve to long-term 0.
+    reject_packet(folder, pair, 'short field distance aliases long-term index',
+                  skip(2, 65536, 0, op=0), skip(2, 0, 1))
     reject_packet(folder, first, 'missing field promotion', pcm(1, 0, 120, ops(3, 1, 0)), pcm(1, 1, 160))
     reject_packet(folder, first, 'mismatched field promotion',
                   pcm(1, 0, 120, ops(3, 1, 0, 3, 4, 0)), pcm(1, 1, 160))
