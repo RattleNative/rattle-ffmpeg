@@ -41,7 +41,8 @@ class ManifestTest(unittest.TestCase):
         names = [name for _, name in fate.parse_manifest(manifest)]
         self.assertIn('cama1_vtc_c.avc', names)
         self.assertIn('MR9_BT_B.h264', names)
-        self.assertGreaterEqual(len(names)//2, 114)
+        self.assertGreaterEqual(len(names)//2, 126)
+        self.assertEqual(sum(name.endswith('.26l') for name in names), 12)
         self.assertEqual(names, sorted(names))
 
     def test_extended_manifest_is_disjoint(self):
