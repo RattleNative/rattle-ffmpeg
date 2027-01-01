@@ -1988,4 +1988,19 @@ def check_pair_marking(folder):
     compare_ordered_planes(folder / 'marked-b-fields.mp4', data, expected)
     reject_packet(folder, pair, 'unsupported spatial B fields with marking',
                   direct(2, 0, 1), direct(2, 1, 1))
+
+    def long_field(bottom, index):
+        header = ue(0)+ue(6)+ue(0)+f'{3:016b}1{bottom}'+se(0)
+        header += '01'+ue(5)+ue(0)+'00'+se(0)+ue(1)
+        block = ue(0)+ue(1)+ue(index)+se(0)*2+ue(0)
+        return nal(1, pack(header+block+'1'))
+
+    # The long-term IDR follows the past and future short-term pairs.
+    anchors = pair+pcm(2, 0, 200)+pcm(2, 1, 220)
+    for index, values in [(4, (40, 80)), (5, (80, 40))]:
+        data = anchors+long_field(0, index)+long_field(1, index)
+        expected = rows(40, 80)+rows(120, 160)+rows(*values)+rows(200, 220)
+        compare_ordered_planes(folder / f'long-b-field-{index}.mp4', data, expected)
+    reject_packet(folder, anchors, 'B field index exceeds reference list',
+                  long_field(0, 6), long_field(1, 4))
     print('Long-term field parity and woven reference frames match known planes')
