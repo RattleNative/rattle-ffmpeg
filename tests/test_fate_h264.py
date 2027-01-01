@@ -20,6 +20,22 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(fate.upstream_url(sample), fate.BASE+source)
             self.assertEqual(fate.upstream_url(sample+'.crc'), fate.REF+case)
 
+    def test_motion_stream_paths(self):
+        cases = {f'camp_mot_{mode}0_full.26l': f'cabac_mot_{mode}0_full'
+                 for mode in ('fld', 'frm', 'mbaff', 'picaff')}
+        cases.update({f'cvmp_mot_{mode}0_full_B.26l': f'cavlc_mot_{mode}0_full_b'
+                      for mode in ('fld', 'frm', 'mbaff', 'picaff')})
+        for sample in ('CAMP_MOT_MBAFF_L30.26l', 'CAMP_MOT_MBAFF_L31.26l',
+                       'CVMP_MOT_FLD_L30_B.26l', 'CVMP_MOT_FRM_L31_B.26l'):
+            cases[sample] = Path(sample).stem.lower()
+        for sample, case in cases.items():
+            with self.subTest(sample=sample):
+                self.assertEqual(fate.upstream_url(sample), fate.BASE+sample)
+                self.assertEqual(fate.upstream_url(sample+'.crc'), fate.REF+case)
+                digest = 'a'*64
+                pair = f'{digest} {sample}\n{digest} {sample}.crc'
+                self.assertEqual(len(fate.parse_manifest(pair)), 2)
+
     def test_default_manifest(self):
         manifest = Path(__file__).with_name('fate-h264.sha256').read_text()
         names = [name for _, name in fate.parse_manifest(manifest)]

@@ -23,7 +23,7 @@ def parse_manifest(text):
     for line in text.splitlines():
         digest, name = line.split()
         if not re.fullmatch(r'[0-9a-f]{64}', digest) or not re.fullmatch(
-                r'[a-zA-Z0-9_-]+[.](264|jsv|avc|h264)([.]crc)?', name):
+                r'[a-zA-Z0-9_-]+[.](264|jsv|avc|h264|26l)([.]crc)?', name):
             raise ValueError(f'Invalid manifest entry: {line}')
         if name in entries:
             raise ValueError(f'Duplicate manifest entry: {name}')
@@ -39,7 +39,14 @@ def upstream_url(name):
     sample = name.removesuffix('.crc')
     frext = sample.startswith(('Freh', 'FREXT'))
     if name.endswith('.crc'):
-        return REF + ('frext-' if frext else '') + Path(sample).stem.lower()
+        case = Path(sample).stem.lower()
+        # FATE names the full Motorola streams by entropy coder. Level
+        # variants retain the original CAMP and CVMP filename prefixes.
+        if sample.endswith('_full.26l'):
+            case = case.replace('camp_mot_', 'cabac_mot_', 1)
+        elif sample.endswith('_full_B.26l'):
+            case = case.replace('cvmp_mot_', 'cavlc_mot_', 1)
+        return REF + ('frext-' if frext else '') + case
     return BASE + ('FRext/' if frext else '') + sample
 
 
