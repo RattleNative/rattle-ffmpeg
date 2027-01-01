@@ -25,8 +25,9 @@ fn planar(plane: &mut [u8], stride: usize, x: usize, y: usize, size: usize) -> O
     Some(())
 }
 
-pub fn predict16(plane: &mut [u8], stride: usize, x: usize, y: usize, kind: usize, first: usize, edges: &[bool;4]) -> Option<()> {
+pub fn predict16(plane: &mut [u8], stride: usize, x: usize, y: usize, kind: usize, first: usize, edges: &[bool;6]) -> Option<()> {
     let (left,top,corner) = small::samples(x,y,stride,16,first,edges);
+    let left = left && edges[4];
     if kind == 4 && !(corner && left && top) { return None; }
     if kind == 4 { return planar(plane, stride, x, y, 16); }
     if (kind == 1 && !top) || (kind == 2 && !left) { return None; }
@@ -60,12 +61,14 @@ pub fn chroma_qp(qp: i64) -> usize {
     q as usize
 }
 
-pub fn predict8(plane: &mut [u8], stride: usize, x: usize, y: usize, mode: usize, first: usize, edges: &[bool;4]) -> Option<()> {
+pub fn predict8(plane: &mut [u8], stride: usize, x: usize, y: usize, mode: usize, first: usize, edges: &[bool;6]) -> Option<()> {
     let (left,top,corner) = small::samples(x,y,stride,8,first,edges);
-    if (mode == 1 && !left) || (mode == 2 && !top) || (mode == 3 && !(corner && left && top)) { return None; }
+    let (lower,_,_) = small::samples(x,y+4,stride,8,first,edges);
+    if (mode == 1 && !(left && lower)) || (mode == 2 && !top) || (mode == 3 && !(corner && left && lower && top)) { return None; }
     if mode == 3 { return planar(plane, stride, x, y, 8); }
     let base = y * stride + x;
     for by in 0..2 {
+        let left = if by == 0 { left } else { lower };
         for bx in 0..2 {
             let mut sum = 0i64;
             let mut count = 0i64;
@@ -96,7 +99,7 @@ pub fn predict8(plane: &mut [u8], stride: usize, x: usize, y: usize, mode: usize
 #[derive(Drop)]
 pub struct Context {
     pub first: usize,
-    pub edges: [bool;4],
+    pub edges: [bool;6],
     pub modes: Vec<u8>,
     pub y: Vec<u8>,
     pub u: Vec<u8>,
@@ -112,7 +115,7 @@ pub fn zeros(size: usize) -> Vec<u8> {
 pub fn context(pixels: usize) -> Context {
     let mut modes = zeros(pixels/16);
     modes.fill(2);
-    Context { first: 0, edges: [true;4], modes, y: zeros(pixels/16), u: zeros(pixels/64), v: zeros(pixels/64) }
+    Context { first: 0, edges: [true;6], modes, y: zeros(pixels/16), u: zeros(pixels/64), v: zeros(pixels/64) }
 }
 
 fn neighbor(grid: &[u8], width: usize, at: usize, side: usize, first: usize) -> usize {

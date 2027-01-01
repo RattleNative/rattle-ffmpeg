@@ -260,10 +260,11 @@ pub fn slice(bits: &mut super::bits::Bits, buffer: &super::dpb::Buffer, order: &
             if bits.constrained {
                 let pitch = width/4;
                 let at = row*4*pitch+col*4;
-                context.edges = [col > 0 && vectors[at-1].2 == 1,
+                let left = col > 0 && vectors[at-1].2 == 1;
+                context.edges = [left,
                                  row > 0 && vectors[at-pitch].2 == 1,
                                  col > 0 && row > 0 && vectors[at-pitch-1].2 == 1,
-                                 row > 0 && col+1 < cols && vectors[at-pitch+4].2 == 1];
+                                 row > 0 && col+1 < cols && vectors[at-pitch+4].2 == 1,left,left];
             }
             let eight = context.reconstruct(bits, y, u, v, width, col*16, row*16, kind-5, &mut qp, offset)?;
             quantizers.push(super::deblock::mark(qp, eight));

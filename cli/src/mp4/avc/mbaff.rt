@@ -202,6 +202,22 @@ impl Block {
         ctx
     }
 
+    // An intra macroblock has motion tag 1 even in a B picture. Constrain
+    // prediction samples without hiding neighbors from entropy decoding.
+    fn intra_edges(&self, fields: &[u8], grid: &[(i64,i64,u8)]) -> [bool;6] {
+        let (x,y,step) = self.origin(16);
+        let mode = x > 0 && grid[grid_index(fields,self.cols,16,x-1,y)].2 == 1;
+        let left = mode && grid[grid_index(fields,self.cols,16,x-1,y+step)].2 == 1;
+        let lower = x > 0 && grid[grid_index(fields,self.cols,16,x-1,y+8*step)].2 == 1 &&
+                    grid[grid_index(fields,self.cols,16,x-1,y+9*step)].2 == 1;
+        if !self.has_top() { return [left,false,false,false,lower,mode]; }
+        let top = grid[grid_index(fields,self.cols,16,x,y-step)].2 == 1;
+        let corner = x > 0 && grid[grid_index(fields,self.cols,16,x-1,y-step)].2 == 1;
+        let right = x+16 < self.cols*16 && (self.field || self.member == 0) &&
+                    grid[grid_index(fields,self.cols,16,x+16,y-step)].2 == 1;
+        [left,top,corner,right,lower,mode]
+    }
+
     fn load_diffs(&self, fields: &[u8], grid: &[(i64,i64,u8)], tile: &mut [(i64,i64,u8)]) {
         let (x,y,step) = self.origin(16);
         let (u,v,pitch) = self.local(4);
@@ -442,6 +458,11 @@ pub fn decode(bits: &mut Bits, pixels: &mut [u8], width: usize, mut qp: i64,
                 let mut allow8 = false;
                 if kind >= base {
                     if inter {
+                        if bits.constrained {
+                            let edges = block.intra_edges(&fields,&vectors[0]);
+                            local.edges = edges;
+                            ctx.edges = edges;
+                        }
                         for list in 0..lists { motion::fill(&mut tiles[list],pitch,tx,ty,4,4,(0,0,1)); }
                     }
                 } else if let Some(source) = buffer {

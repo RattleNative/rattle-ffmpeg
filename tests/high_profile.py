@@ -30,7 +30,8 @@ def promote(stream, extension):
 def check_high(folder):
     check_scaling_lists(folder)
     check_interlaced(folder)
-    check_mbaff_slices(folder)
+    for constrained in (0, 1):
+        check_mbaff_slices(folder, constrained)
     check_prediction(folder)
     check_pipeline(folder)
     check_post_idr_slots(folder)
@@ -391,11 +392,12 @@ def check_interlaced(folder):
     print('MBAFF intra, P, spatial B, and temporal B pictures match FFmpeg in both field orders')
 
 
-def check_mbaff_slices(folder):
+def check_mbaff_slices(folder, constrained):
     for cabac in (0, 1):
-        path = folder / f'mbaff-slices-{cabac}.mp4'
+        path = folder / f'mbaff-slices-{cabac}-{constrained}.mp4'
         params = (f'threads=1:ref=2:keyint=24:scenecut=0:cabac={cabac}:tff=1:'
-                  'weightp=0:weightb=0:bframes=2:b-pyramid=none:b-adapt=0:direct=temporal:slices=4')
+                  'weightp=0:weightb=0:bframes=2:b-pyramid=none:b-adapt=0:direct=temporal:slices=4:'
+                  f'constrained-intra={constrained}')
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
                         'testsrc2=s=192x108:r=16:d=1', '-vf', 'interlace=scan=tff:lowpass=off',
                         '-c:v', 'libx264', '-profile:v', 'main', '-x264-params', params, path],
@@ -405,6 +407,8 @@ def check_mbaff_slices(folder):
                                check=True, capture_output=True, text=True, timeout=15).stderr
         starts = [int(row.split()[-1]) for row in trace.splitlines() if ' first_mb_in_slice ' in row]
         assert starts == [0, 12, 24, 36]*8
+        flags = {int(row.split()[-1]) for row in trace.splitlines() if ' constrained_intra_pred_flag ' in row}
+        assert flags == {constrained}
         expected = reference(path)
         assert len(expected) == 8*192*108*3//2
         assert subprocess.check_output(command(path), timeout=10) == expected, path.name

@@ -18,18 +18,25 @@ pub fn available(x: usize, y: usize, stride: usize, side: usize, first: usize) -
 
 // Constrained prediction excludes inter neighbors from sample and mode
 // prediction only. Entropy contexts still see every block in the slice.
-// Edges are ordered left, top, top-left, top-right.
+// Slots hold the upper left edge, top, corner, top-right, lower left edge,
+// and the mode availability of the first block on the left.
 pub fn samples(x: usize, y: usize, stride: usize, side: usize, first: usize,
-               edges: &[bool;4]) -> (bool,bool,bool) {
+               edges: &[bool;6]) -> (bool,bool,bool) {
     let (left,top,corner) = available(x,y,stride,side,first);
     let west = x%side == 0;
     let north = y%side == 0;
-    let diagonal = if west && north { edges[2] } else if west { edges[0] }
+    // In 4x4 grid coordinates a frame block uses its first line's
+    // neighbor for mode prediction. Pixel prediction needs both fields.
+    let half = y%side;
+    let edge = if side == 4 && edges[5] && !edges[0] { true }
+               else if half < side/2 { edges[0] } else { edges[4] };
+    let diagonal = if west && north { edges[2] }
+                   else if west { if half <= side/2 { edges[0] } else { edges[4] } }
                    else if north { edges[1] } else { true };
-    (left && (!west || edges[0]),top && (!north || edges[1]),corner && diagonal)
+    (left && (!west || edge),top && (!north || edges[1]),corner && diagonal)
 }
 
-pub fn modes(bits: &mut Bits, grid: &mut [u8], stride: usize, x: usize, y: usize, first: usize, eight: bool, edges: &[bool;4]) -> Option<()> {
+pub fn modes(bits: &mut Bits, grid: &mut [u8], stride: usize, x: usize, y: usize, first: usize, eight: bool, edges: &[bool;6]) -> Option<()> {
     let step = if eight { 2usize } else { 1usize };
     for i in 0..16/(step*step) {
         let (bx, by) = position(i*step*step);
@@ -63,7 +70,7 @@ fn diagonal(line: &[i64;26], x: usize, y: usize, reverse: bool, side: usize) -> 
 }
 
 pub fn predict(plane: &mut [u8], stride: usize, x: usize, y: usize,
-               block: usize, mode: u8, first: usize, side: usize, edges: &[bool;4]) -> Option<()> {
+               block: usize, mode: u8, first: usize, side: usize, edges: &[bool;6]) -> Option<()> {
     let (left,top,corner) = samples(x,y,stride,16,first,edges);
     if !(corner && left && top) && matches!(mode, 4 | 5 | 6) { return None; }
     if !top && !matches!(mode, 1 | 2 | 8) { return None; }

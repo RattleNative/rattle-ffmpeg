@@ -801,8 +801,9 @@ impl Picture {
     // B pictures use one or two future anchors and default list ordering.
     #[unconfined]
     fn mbaff_slice(&self, nal: &[u8]) -> Option<(Slice,(usize,i64,bool,usize,[usize;2],(usize,i64,i64)))> {
-        if self.pending == 0 || nal[0] != 1 || self.params.constrained || !self.direct8 { return None; }
+        if self.pending == 0 || nal[0] != 1 || !self.direct8 { return None; }
         let mut bits = payload(nal)?;
+        bits.constrained = self.params.constrained;
         bits.transform_mode = self.params.transform_mode;
         bits.scaling = self.params.scaling;
         let first = bits.ue()?;
@@ -1132,7 +1133,7 @@ impl Picture {
         let marking = if !idr {
             if self.max_refs == 0 || Some(frame) != self.next_frame { return None; }
             if self.params.constrained {
-                if self.params.cabac || self.fields || self.mbaff { return None; }
+                if self.fields || bits.bottom_field.is_some() || (self.params.cabac && !self.mbaff) { return None; }
                 bits.constrained = true;
             }
             if inter {
