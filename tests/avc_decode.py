@@ -1619,8 +1619,8 @@ def check_mbaff_initial_fields(folder):
     reject_packet(folder, data+top, 'repeated top P field', field_skip(2, 0, 5))
     reject_packet(folder, data+top, 'frame interrupts a P field pair', final)
 
-    def b_field(bottom, poc):
-        header = ue(0)+ue(6)+ue(0)+f'00101{bottom}{poc:04b}'
+    def b_field(bottom, poc, frame=2):
+        header = ue(0)+ue(6)+ue(0)+f'{frame:04b}1{bottom}{poc:04b}'
         return nal(1, pack(header+'0000'+se(0)+ue(1)+ue(1)+'1'))
 
     # The future pair adds 40 to every plane. Direct B fields must
@@ -1630,6 +1630,23 @@ def check_mbaff_initial_fields(folder):
     stream = anchors+b_field(0, 2)+b_field(1, 3)
     compare_ordered_planes(folder / 'mbaff-b-fields.mp4', stream,
                            expected+bytes(v+20 for v in expected)+bytes(v+40 for v in expected))
+    window = '1'+ue(0)*2+ue(1)*2
+    cropped_sps = sps[:3]+pack(ue(0)*4+ue(2)+'0'+ue(0)*2+'011'+window+'01')
+    cropped = nal(0x67, cropped_sps)+nal(0x68, pps)+stream[len(prefix):]
+    visible = b''.join((bytes([v])*side+bytes([v+80])*side)*(side*3//4)
+                       for v, side in [(30, 16), (60, 8), (90, 8)])
+    compare_ordered_planes(folder / 'cropped-mbaff-b-fields.mp4', cropped,
+                           visible+bytes(v+20 for v in visible)+bytes(v+40 for v in visible))
+    # The next top P field uses the oldest pair, which leaves the two-slot
+    # buffer before a direct B field tries to use that motion.
+    header = ue(0)+ue(5)+ue(0)+'0010101000'+'1'+ue(3)+'00'+se(0)+ue(1)
+    block = ue(0)+ue(0)+ue(2)+se(0)*2+ue(0)
+    older = anchors+nal(0x41, pack(header+block+'1'))+field_skip(2, 1, 9)
+    retained = bytes(v+40 for v in expected)
+    mixed = b''.join((bytes([v])*side+bytes([v+120])*side)*side
+                     for v, side in [(30, 16), (60, 8), (90, 8)])
+    compare_ordered_planes(folder / 'mbaff-before-eviction.mp4', older, expected+retained+mixed)
+    reject_packet(folder, older, 'evicted MBAFF field reference', b_field(0, 6, 3), b_field(1, 7, 3))
     reject_packet(folder, anchors, 'bottom B field without top', b_field(1, 3))
     reject_packet(folder, anchors, 'incomplete B pair', b_field(0, 2))
     reject_packet(folder, anchors+b_field(0, 2), 'duplicate B field parity', b_field(0, 3))

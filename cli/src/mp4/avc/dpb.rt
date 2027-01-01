@@ -308,8 +308,8 @@ impl Buffer {
     // Expose each woven reference as two field slots. A pending first
     // field occupies the newest slot until its complement is decoded.
     pub fn separated(&self, width: usize, first: &[u8]) -> Option<Buffer> {
-        if self.limit > 8 { return None; }
-        let mut fields = empty(2*self.limit);
+        if self.count > 8 { return None; }
+        let mut fields = empty(2*self.limit.min(8));
         for i in 0..self.count {
             fields.insert_frame(self.get(self.count-1-i)?,width,false);
         }

@@ -676,17 +676,19 @@ impl Picture {
     #[unconfined]
     fn write_fields<W: Write + Drop>(&self, output: &mut W, top: &[u8], bottom: &[u8]) -> Option<()> {
         let pair = [top,bottom];
+        // MBAFF dimensions describe a full frame, PAFF dimensions one field.
+        let factor = if self.mbaff { 2usize } else { 1usize };
         let mut plane = 0usize;
         for divisor in [1usize,2,2].iter() {
             let stride = self.width / *divisor;
-            let start = plane+(self.top / *divisor)*stride+self.left / *divisor;
+            let start = plane+(self.top / factor / *divisor)*stride+self.left / *divisor;
             for row in 0..self.visible_height / *divisor / 2 {
                 let at = start+row*stride;
                 for field in pair.iter() {
                     output.write_all(&field[at..at+self.visible_width / *divisor]).ok()?;
                 }
             }
-            plane += stride*(self.height / *divisor);
+            plane += stride*(self.height / factor / *divisor);
         }
         Some(())
     }
@@ -894,10 +896,9 @@ impl Picture {
                                          self.params.cabac,&[],None,None,&mut [])?;
             self.displayed = behind;
             if bottom {
-                let mut frame = super::dpb::new(0,1);
-                frame.complete_pair(&self.pending_field,&pixels,self.width,false);
+                self.write_fields(output,&self.pending_field,&pixels)?;
                 self.pending_field.clear();
-                return self.write_pixels(output,frame.latest());
+                return Some(());
             }
             self.pending_field = pixels;
             return Some(());
@@ -1162,7 +1163,7 @@ impl Picture {
                 let bottom = bits.take(1)? != 0;
                 if let Some(first) = self.mb_first_bottom {
                     if idr || bottom == first { return None; }
-                } else if self.max_refs == 0 || self.max_refs > 8 || (!idr && bottom) { return None; }
+                } else if self.max_refs == 0 || (!idr && (self.max_refs > 8 || bottom)) { return None; }
                 bits.bottom_field = Some(bottom);
             } else if self.mb_first_bottom.is_some() { return None; }
         }

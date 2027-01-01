@@ -22,6 +22,15 @@ pub fn capture_field(dst: &mut Vec<(i16,i16,u8)>, src: &[(i64,i64,u8)], width: u
     }
 }
 
+// A reference to the complementary top field follows the past pairs
+// in list 0. Evicted references must never alias a future list entry.
+fn direct_slot(slot: u8, other: bool, field: bool, past: usize) -> u8 {
+    if slot == COMPLEMENT && field { return (2*past+2) as u8; }
+    if slot as usize > past*(if other { 2usize } else { 1usize }) { return 127; }
+    if slot == 0 || field == other { slot }
+    else if field { 2*slot-1 } else { (slot+1)/2 }
+}
+
 // Convert pair-major motion to the raster grid of a separate B field.
 pub fn field_motion(src: &[(i16,i16,u8)], width: usize, bottom: bool, past: usize) -> Vec<(i16,i16,u8)> {
     let mut grid = Vec::new();
@@ -33,9 +42,7 @@ pub fn field_motion(src: &[(i16,i16,u8)], width: usize, bottom: bool, past: usiz
         let row = if field { (bottom as usize)*4+y } else { 2*y };
         let (x,dy,tag) = src[pair*32+row*4+i%4];
         let slot = tag&63;
-        let index = if slot == COMPLEMENT { (2*past+2) as u8 }
-                    else if slot as usize > past*(if field { 2usize } else { 1usize }) { 127 }
-                    else if field || slot == 0 { slot } else { 2*slot-1 };
+        let index = direct_slot(slot,field,true,past);
         grid.push((x,if field { dy } else { dy/2 },index));
     }
     grid
@@ -313,13 +320,15 @@ impl Block {
                         let slot = tag & 63;
                         mapped[(ty+j)*pitch+tx+i] = if scales.is_empty() {
                             (0i16,0i16,if zero { 128u8 } else { 0u8 })
-                        } else if slot == COMPLEMENT && self.field { (dx,dy,(2*past+2) as u8) }
-                        else if slot as usize > past*(if other { 2usize } else { 1usize }) { (0,0,127) }
-                        else if slot == 0 || self.field == other { (dx,dy,slot) }
-                        else if self.field { (dx,dy/2,2*slot-1) }
-                        else {
-                            if dy < -16384 || dy > 16383 { return None; }
-                            (dx,dy*2,(slot+1)/2)
+                        } else {
+                            let index = direct_slot(slot,other,self.field,past);
+                            let vertical = if self.field == other || slot == 0 || index == 127 { dy }
+                                           else if self.field { dy/2 }
+                                           else {
+                                               if dy < -16384 || dy > 16383 { return None; }
+                                               dy*2
+                                           };
+                            (dx,vertical,index)
                         };
                     }
                 }
