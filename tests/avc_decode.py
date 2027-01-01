@@ -1866,6 +1866,22 @@ def check_cabac_fields(folder):
     compare_ordered_planes(path, stream, expected)
     reject_packet(folder, anchors, 'invalid field initialization', field(2, 0, 2, init=3))
     reject_packet(folder, anchors+field(2, 0, 2), 'truncated bottom field', field(2, 1, 3)[:-1])
+    # Both leading fields and the following full frame use P skip. A second
+    # full frame becomes a reference after the complementary IDR pair.
+    def skip(poc, parity=None, reference=False):
+        flags = '0' if parity is None else f'1{parity}'
+        header = ue(0)+ue(5)+ue(0)+f'0001{flags}{poc:04b}00'
+        header += ('0' if reference else '')+ue(0)+se(0)+ue(1)
+        header += '1'*(-len(header)%8)
+        body = bytes.fromhex('feb0' if parity is None else 'fef0')
+        return nal(0x41 if reference else 1, pack(header)+body)
+
+    initial = prefix+field(0, 0, 0, 40)+field(0, 1, 1, 60)
+    leading = initial+skip(12, 0)+skip(13, 1)+skip(14)
+    compare_ordered_planes(folder / 'cabac-paff.mp4', leading+skip(4, reference=True),
+                           expected[:768]*4)
+    reject_packet(folder, initial+skip(12, 0), 'missing CABAC complement', skip(14))
+    reject_packet(folder, initial, 'truncated CABAC frame', skip(14)[:-1])
     # Field parity stays distinct even when both members have the same POC.
     high = bytes([100, 0, 30])+pack(ue(0)+ue(1)+ue(0)*2+'00'+ue(0)*3+ue(2)+'0'+ue(0)*2+'001001')
     pair = nal(0x67, high)+nal(0x68, pps)+field(0, 0, 0, 40)+field(0, 1, 0, 60)

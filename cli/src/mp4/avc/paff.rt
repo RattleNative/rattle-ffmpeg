@@ -4,23 +4,32 @@ use super::bits::Bits;
 use super::dpb::Buffer;
 
 pub fn predict(bits: &mut Bits, source: &Buffer, pixels: &mut [u8], width: usize,
-               active: usize, qp: i64, offset: i64, idc: usize, a: i64, b: i64) -> Option<()> {
+               active: usize, qp: i64, offset: i64, idc: usize, a: i64, b: i64, init: Option<usize>) -> Option<()> {
     let size = pixels.len()/3*2;
     let (y,chroma) = pixels.split_at_mut(size);
     let (u,v) = chroma.split_at_mut(size/4);
-    let mut context = intra::context(size);
     let mut quantizers = Vec::new();
-    let mut vectors = Vec::new();
-    vectors.resize(size/16,(0i64,0i64,0u8));
     let mut order = [0usize;16];
     for i in 0..active { order[i] = if bits.bottom_field == Some(false) { i^1 } else { i }; }
-    let run = bits.ue()?;
-    motion::slice(bits,source,&order[..active],&weight::identity(),y,u,v,width,run,qp,offset,
-                  0,size/256,&mut context,&mut vectors,&mut quantizers)?;
+    let mut context = intra::context(if init.is_some() { 0 } else { size });
+    let mut vectors = Vec::new();
+    let mut history = super::arithmetic::history(if init.is_some() { size/256 } else { 0 },true);
+    if let Some(index) = init {
+        let decoder = super::cabac::start_inter(bits,qp,index)?;
+        super::arithmetic::slice(bits,y,u,v,width,qp,offset,&mut quantizers,Some(source),
+                                 &order[..active],&weight::identity(),decoder,&mut [],None,
+                                 &mut history,0,size/256,None)?;
+    } else {
+        vectors.resize(size/16,(0i64,0i64,0u8));
+        let run = bits.ue()?;
+        motion::slice(bits,source,&order[..active],&weight::identity(),y,u,v,width,run,qp,offset,
+                      0,size/256,&mut context,&mut vectors,&mut quantizers)?;
+    }
     if idc != 1 {
-        let counts = context.luma_counts();
-        let strengths = if bits.bottom_field.is_some() { deblock::field_strengths(&vectors,counts,width/4) }
-                        else { deblock::strengths(&vectors,counts,width/4) };
+        let counts = if init.is_some() { history.luma_counts() } else { context.luma_counts() };
+        let vectors = if init.is_some() { history.motion() } else { &vectors[..] };
+        let strengths = if bits.bottom_field.is_some() { deblock::field_strengths(vectors,counts,width/4) }
+                        else { deblock::strengths(vectors,counts,width/4) };
         deblock::plane(y,width,16,&quantizers,0,a,b,&strengths);
         deblock::plane(u,width/2,8,&quantizers,offset,a,b,&strengths);
         deblock::plane(v,width/2,8,&quantizers,offset,a,b,&strengths);

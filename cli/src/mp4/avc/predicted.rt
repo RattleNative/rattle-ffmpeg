@@ -96,7 +96,7 @@ pub fn predict(dec: &mut Decoder, bits: &mut Bits, buffer: Option<&super::dpb::B
             };
             motion::fill(diffs, pitch, bx, by, bw, bh, (dx.max(-dx),dy.max(-dy),index as u8));
             let shift = if let Some(bottom) = bits.bottom_field {
-                if order[index]%2 == 1 { 0i64 } else if bottom { 2 } else { -2 }
+                if order[index]%2 == (if bottom && bits.non_reference { 0 } else { 1 }) { 0i64 } else if bottom { 2 } else { -2 }
             } else { 0i64 };
             let tag = 2+index as u8;
             let (mx,my) = motion::vector(dx,dy,width,vectors,bx,by,bw,bh,skip,tag,first)?;

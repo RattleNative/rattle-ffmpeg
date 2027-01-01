@@ -389,8 +389,8 @@ impl Picture {
             if cabac {
                 let dec = if h.inter { super::cabac::start_inter(&mut bits, h.qp, h.init)? }
                           else { super::cabac::start(&mut bits, h.qp)? };
-                let buffer = if h.inter { Some(&self.buffer) } else { None };
-                let motion = if field { &mut [][..] } else { &mut self.colocated[..] };
+                let buffer = if h.inter { Some(source) } else { None };
+                let motion = if self.fields || field { &mut [][..] } else { &mut self.colocated[..] };
                 super::arithmetic::slice(&mut bits, luma, u, v, self.width, h.qp,
                                          self.params.chroma_offset, &mut quantizers,
                                          buffer, &h.order[..h.active], &h.weights, dec, motion, None,
@@ -713,7 +713,7 @@ impl Picture {
         } else if !matches!(kind,0 | 5) || self.params.weighted || self.buffer.count() != 2 { return None; }
         if bits.ue()? != self.params.pps || Some(bits.take(self.frame_bits)?) != self.next_frame { return None; }
         let field = bits.take(1)? != 0;
-        if (!field && self.cycle.is_some()) || (self.params.cabac && (!field || !is_b)) { return None; }
+        if !field && self.cycle.is_some() { return None; }
         let bottom = field && bits.take(1)? != 0;
         if bottom != !self.pending_field.is_empty() || (bottom && self.pending_b != is_b) { return None; }
         if field { bits.bottom_field = Some(bottom); }
@@ -780,7 +780,8 @@ impl Picture {
         } else {
             if nals.len() != 1 { return None; }
             super::paff::predict(&mut slice.bits,source,&mut pixels,self.width,slice.active[0],slice.qp,
-                                 self.params.chroma_offset,slice.idc,slice.a,slice.b)?;
+                                 self.params.chroma_offset,slice.idc,slice.a,slice.b,
+                                 if self.params.cabac { Some(slice.init) } else { None })?;
         }
         self.drain_pairs(output,future)?;
         self.displayed = behind;
@@ -1067,7 +1068,7 @@ impl Picture {
         if bits.ue()? != self.params.pps { return None; }
         let frame = bits.take(self.frame_bits)?;
         let whole = self.fields && bits.take(1)? == 0;
-        if whole && (self.bottom || self.params.cabac || self.cycle.is_some()) { return None; }
+        if whole && (self.bottom || self.cycle.is_some()) { return None; }
         if self.fields && !whole {
             if (bits.take(1)? != 0) != self.bottom || (idr && self.bottom) {
                 return None;
