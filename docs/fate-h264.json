@@ -1,10 +1,10 @@
 {
   "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
   "upstream": "n7.1",
-  "decoder_sha256": "9ce0fbd9f027909fa602472ebc1cc3e3dd047cd7b521d9158d1457e426ce86ec",
-  "passed": 113,
-  "total": 113,
-  "passed_frames": 11861,
+  "decoder_sha256": "c74541d99cbaf5c03060b644ca18ac22ac20bddfcf01553f7a724a326235d9ee",
+  "passed": 114,
+  "total": 114,
+  "passed_frames": 11919,
   "cases": [
     {
       "sample": "AUD_MW_E.264",
@@ -869,6 +869,15 @@
       "matched_frames": 58,
       "status": "pass",
       "yuv_sha256": "325d35f1d3bf46803c28872e78d6b39c6b48d92fbe8f9a15003b0ad6a8fc34ea"
+    },
+    {
+      "sample": "MR9_BT_B.h264",
+      "frames": 58,
+      "emitted_bytes": 2138112,
+      "exit_code": 0,
+      "matched_frames": 58,
+      "status": "pass",
+      "yuv_sha256": "0545d0104f14cab87cbe432e85e34fb6bc715f42e5bee6fb842582693785e60d"
     },
     {
       "sample": "NL1_Sony_D.jsv",

@@ -208,13 +208,15 @@ The decoder adjusts chroma motion for opposite-parity references and filters eac
 
 ### MBAFF pictures
 
-Macroblock-adaptive frame/field coding (MBAFF) lets each vertical pair of macroblocks use frame rows or alternating field rows. Use Main or High profile, picture order count type 0, CAVLC or CABAC, and default reference lists. The decoder supports I and unweighted P pictures, including leading non-reference P pictures that precede the IDR in display order. Non-reference B pictures support spatial and temporal direct prediction. They require 8x8 direct inference, unweighted prediction, and one or two future reference frames.
+Macroblock-adaptive frame/field coding (MBAFF) lets each vertical pair of macroblocks use frame rows or alternating field rows. Use Main or High profile with CAVLC or CABAC. For picture order count type 0, use default reference lists. The decoder supports I and unweighted P pictures, including leading non-reference P pictures that precede the IDR in display order. With type 0, non-reference B pictures support spatial and temporal direct prediction. They require 8x8 direct inference, unweighted prediction, and one or two future reference frames.
 
 The decoder reads alternate rows for field motion compensation, adjusts chroma for the reference field's parity, and filters mixed boundaries using both neighboring quantizers. It can hold two reference frames for display when the buffer has at least three slots. Weighted prediction and reference B pictures remain unsupported.
 
 MBAFF frames support constrained intra prediction and multiple slices starting on macroblock pair row boundaries. Slices must arrive in order and share the same picture type, active reference counts, direct prediction mode, and deblocking settings. Each slice resets prediction and entropy state. Deblocking must either span slice boundaries or be disabled.
 
-An MBAFF sequence can switch between full frames and complementary I, P, or non-reference B fields. Use one slice per field and up to eight reference frames. An IDR pair may start with either parity. Other pairs must start with the top field. Both reference fields share a frame number, and their picture order counts must be equal or advance by one. Separate B fields require temporal direct prediction. The decoder weaves each completed reference pair into a frame and splits earlier frames into fields when needed.
+Picture order count type 1 requires a single positive reference offset per cycle. I and P references must be full frames. P slices may reorder short-term and long-term references. Adaptive marking supports operations 1 through 4. Non-reference B frames and fields require temporal direct prediction, default lists, one future anchor, and at least one past short-term anchor.
+
+A type 0 MBAFF sequence can switch between full frames and complementary I, P, or non-reference B fields. Use one slice per field and up to eight reference frames. An IDR pair may start with either parity. Other pairs must start with the top field. Both reference fields share a frame number, and their picture order counts must be equal or advance by one. Separate B fields require temporal direct prediction. The decoder weaves each completed reference pair into a frame and splits earlier frames into fields when needed.
 
 This example interlaces moving frames, encodes runs of two B pictures, and compares the complete output against FFmpeg.
 
@@ -228,7 +230,7 @@ ffmpeg -v error -i mbaff.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvi
 
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **113 of 113 complete streams** in the pinned subset. All 11,861 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The extended comparison includes one more stream, MR9_BT_B, that the decoder rejects. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **114 of 114 complete streams** in the pinned subset. All 11,919 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 
