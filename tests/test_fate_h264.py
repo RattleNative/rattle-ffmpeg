@@ -24,14 +24,16 @@ class ManifestTest(unittest.TestCase):
         manifest = Path(__file__).with_name('fate-h264.sha256').read_text()
         names = [name for _, name in fate.parse_manifest(manifest)]
         self.assertIn('cama1_vtc_c.avc', names)
+        self.assertIn('MR9_BT_B.h264', names)
+        self.assertGreaterEqual(len(names)//2, 114)
         self.assertEqual(names, sorted(names))
 
     def test_extended_manifest_is_disjoint(self):
         root = Path(__file__).parent
         default = (root / 'fate-h264.sha256').read_text()
         extra = (root / 'fate-h264-extra.sha256').read_text()
-        self.assertEqual(fate.parse_manifest(default+extra),
-                         fate.parse_manifest(default)+fate.parse_manifest(extra))
+        additions = fate.parse_manifest(extra) if extra else []
+        self.assertEqual(fate.parse_manifest(default+extra), fate.parse_manifest(default)+additions)
 
     def test_manifest_pairs(self):
         digest = 'a'*64

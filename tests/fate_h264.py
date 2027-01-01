@@ -107,7 +107,7 @@ def main():
     parser.add_argument('--regression', action='store_true',
                         help='Run the same strict checks as the default command')
     parser.add_argument('--extended', action='store_true',
-                        help='Check additional pinned inputs and write the extended report')
+                        help='Include any extra pinned inputs and write the extended report')
     args = parser.parse_args()
     manifest = Path(__file__).with_name('fate-h264.sha256').read_text()
     if args.extended:
