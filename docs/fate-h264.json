@@ -1,10 +1,10 @@
 {
   "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
   "upstream": "n7.1",
-  "decoder_sha256": "83dac6fc994e65a5dbae60f6b7575a1cc149638649b976b59bdc6dc4bdb4a8b9",
-  "passed": 106,
-  "total": 106,
-  "passed_frames": 11591,
+  "decoder_sha256": "4ee8c47ca7300ceb71f1fddce4988d5bb33e4fecdee956e013ddb68f8f8e281d",
+  "passed": 108,
+  "total": 108,
+  "passed_frames": 11625,
   "cases": [
     {
       "sample": "AUD_MW_E.264",
@@ -241,6 +241,15 @@
       "yuv_sha256": "c40faafe26fd13666fa7f103356af8b57a3db9e92f90cc6c6bef1fde3622c847"
     },
     {
+      "sample": "CAMACI3_Sony_C.jsv",
+      "frames": 17,
+      "emitted_bytes": 626688,
+      "exit_code": 0,
+      "matched_frames": 17,
+      "status": "pass",
+      "yuv_sha256": "1eb1c1ebe5ee9276aeda294fa742e9ea3a88e26d8e269a05cfdcda73bd3d46a3"
+    },
+    {
       "sample": "CAMANL1_TOSHIBA_B.264",
       "frames": 90,
       "emitted_bytes": 13685760,
@@ -266,6 +275,15 @@
       "matched_frames": 50,
       "status": "pass",
       "yuv_sha256": "60df1a46389eb861eee9fc71e0fd8d88cdf2123c7d27211d602dfbdd5702bc05"
+    },
+    {
+      "sample": "CAMASL3_Sony_B.jsv",
+      "frames": 17,
+      "emitted_bytes": 626688,
+      "exit_code": 0,
+      "matched_frames": 17,
+      "status": "pass",
+      "yuv_sha256": "23d354481f7f238c8d9a412b0d324a810d3328746023e71b86fc34cb5eae2343"
     },
     {
       "sample": "CANL1_SVA_B.264",

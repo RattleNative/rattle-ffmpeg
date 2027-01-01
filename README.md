@@ -206,9 +206,11 @@ The decoder adjusts chroma motion for opposite-parity references and filters eac
 
 ### MBAFF pictures
 
-Macroblock-adaptive frame/field coding (MBAFF) lets each vertical pair of macroblocks use frame rows or alternating field rows. Use Main or High profile, picture order count type 0, one CAVLC or CABAC slice per picture, and default reference lists. The decoder supports I and unweighted P pictures, including leading non-reference P pictures that precede the IDR in display order. Non-reference B pictures support spatial and temporal direct prediction. They require 8x8 direct inference, unweighted prediction, and one or two future reference frames.
+Macroblock-adaptive frame/field coding (MBAFF) lets each vertical pair of macroblocks use frame rows or alternating field rows. Use Main or High profile, picture order count type 0, CAVLC or CABAC, and default reference lists. The decoder supports I and unweighted P pictures, including leading non-reference P pictures that precede the IDR in display order. Non-reference B pictures support spatial and temporal direct prediction. They require 8x8 direct inference, unweighted prediction, and one or two future reference frames.
 
-The decoder reads alternate rows for field motion compensation, adjusts chroma for the reference field's parity, and filters mixed boundaries using both neighboring quantizers. It can hold two reference frames for display when the buffer has at least three slots. An IDR field can start a complementary reference pair in either field order before MBAFF frames. The second field must share the frame number and have the same picture order count or advance by one. Weighted prediction, reference B pictures, and multiple slices per picture remain unsupported.
+The decoder reads alternate rows for field motion compensation, adjusts chroma for the reference field's parity, and filters mixed boundaries using both neighboring quantizers. It can hold two reference frames for display when the buffer has at least three slots. An IDR field can start a complementary reference pair in either field order before MBAFF frames. The second field must share the frame number and have the same picture order count or advance by one. Weighted prediction and reference B pictures remain unsupported.
+
+MBAFF frames support constrained intra prediction and multiple slices starting on macroblock pair row boundaries. Slices must arrive in order and share the same picture type, active reference counts, direct prediction mode, and deblocking settings. Each slice resets prediction and entropy state. Deblocking must either span slice boundaries or be disabled. Complementary fields that precede MBAFF frames still require one slice per field.
 
 This example interlaces moving frames, encodes runs of two B pictures, and compares the complete output against FFmpeg.
 
@@ -222,7 +224,7 @@ ffmpeg -v error -i mbaff.mp4 -an -fps_mode passthrough -pix_fmt yuv420p -f rawvi
 
 ### Decoder tests
 
-The [H.264 FATE comparison report](docs/fate-h264.json) records **106 of 106 complete streams** in the pinned subset. All 11,591 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The extended comparison includes eight more streams that the decoder rejects. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
+The [H.264 FATE comparison report](docs/fate-h264.json) records **108 of 108 complete streams** in the pinned subset. All 11,625 frames match both FFmpeg n7.1 upstream frame checksums and local FFmpeg n9.1 output bytes. The extended comparison includes six more streams that the decoder rejects. See the [verification procedure and limitations](docs/verification.md) to reproduce the comparison.
 
 The tests compare raw output byte for byte with FFmpeg for moving 1080p pictures, gradients, color bars, and deterministic noise at eight quantizer settings. Filter tests compare all 52 luma quantizers and use FFmpeg with filtering disabled to verify that the fixtures exercise the filter. Reference tests cover all 16 slots, list changes across frame number wraparound, and missing references. Handcrafted streams cover mixed PCM and predicted blocks, asymmetric cropping, escaped payload bytes, and failures in later samples.
 
